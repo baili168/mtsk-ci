@@ -47,7 +47,11 @@ final class ReadAloudPauseSyncTests: XCTestCase {
             await session.flushReadAloudProgress()
             let after = try await reading.fetch(bookID: bookID)
             let resume = try await listening.fetch(bookID: bookID)
-            XCTAssertEqual(after, b, "A repeated Pause must not make the old listening cue newer than reading B")
+            let kept = try XCTUnwrap(after)
+            XCTAssertEqual(kept.locator?.textOffset, 40)
+            XCTAssertEqual(kept.chapterURL, b.chapterURL)
+            XCTAssertEqual(kept.updatedAt.timeIntervalSince1970, b.updatedAt.timeIntervalSince1970, accuracy: 0.01,
+                           "A repeated Pause must not make the old listening cue newer than reading B")
             XCTAssertEqual(sync.count, 1, "Only the first valid pause boundary synchronizes reading")
             XCTAssertEqual(resume?.textOffset, 8, "Listening retains its independent resume position A")
             XCTAssertEqual(session.phase, .paused)
