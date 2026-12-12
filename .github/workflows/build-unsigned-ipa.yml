@@ -5,6 +5,15 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Run both jobs, simulator tests only, or the unsigned IPA build only
+        type: choice
+        default: all
+        options:
+          - all
+          - tests
+          - build
 
 permissions:
   contents: read
@@ -16,6 +25,7 @@ concurrency:
 jobs:
   source-import:
     name: Test self-signed features on iPhone simulator
+    if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all' || inputs.mode == 'tests'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -48,6 +58,7 @@ jobs:
 
   build:
     name: Build iPhone IPA without signing
+    if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all' || inputs.mode == 'build'
     runs-on: macos-15
     timeout-minutes: 90
     env:
