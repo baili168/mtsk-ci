@@ -32,8 +32,14 @@ final class BackupPickerSmokeTests: XCTestCase {
         tap("local.backup.export")
         let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["存储", "保存", "Save", "移动", "Move"])).firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 20), app.debugDescription)
-        tap("local.backup.cancelExport")
-        XCTAssertTrue(app.buttons["local.backup.cancelExport"].waitForNonExistence(timeout: 8))
+        if cancel.exists && cancel.isHittable {
+            cancel.tap()
+        } else {
+            // iOS 26 can use an icon-only close control. The sheet also supports standard drag dismissal.
+            let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.07))
+            top.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)))
+        }
+        XCTAssertTrue(save.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(export.waitForExistence(timeout: 8), "Export cancellation must keep the local snapshot")
         tap("local.backup.restore")
         tap("local.backup.cancelRestore")
