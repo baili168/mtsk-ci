@@ -138,11 +138,19 @@ extension View {
     }
 }
 
+private struct ThemedGroupedCanvas: View {
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        (theme ?? AppTheme.current).palette[.groupedCanvas].ignoresSafeArea()
+    }
+}
+
 extension View {
     /// 分组列表 / 表单页：宽屏上限制宽度并居中，两侧补上分组底色，手机上无变化。
     func appReadableListWidth(_ maxWidth: CGFloat = AppWideLayout.listWidth) -> some View {
         frame(maxWidth: maxWidth)
             .frame(maxWidth: .infinity)
-            .background(InkPaper.groupedCanvas.ignoresSafeArea())
+            .background(ThemedGroupedCanvas())
     }
 }

@@ -32,7 +32,7 @@ final class SourceImportSmokeTests: XCTestCase {
         tapButton("source.import.cancel.button")
 
         tapButton("source.import.empty.button")
-        let field = app.descendants(matching: .any)["source.urlimport.field"].firstMatch
+        let field = app.textViews["source.urlimport.field"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("invalid") // No HTTP request: exercise the URL validation error inside the sheet.

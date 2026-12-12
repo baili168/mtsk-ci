@@ -113,6 +113,7 @@ struct SourceImportSheet: View {
                                 Text("每行一个链接，可粘贴多行或连续扫码添加")
                                     .foregroundStyle(.secondary).padding(.horizontal, 13).padding(.vertical, 16)
                                     .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .accessibilityLabel("书源网址，每行一个链接")

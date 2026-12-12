@@ -7,7 +7,7 @@ import UIKit
 ///
 /// 这里的颜色读当前皮肤的 `AppSkinPalette`（`ink*` 角色），只在各组件族的 `.ink` 布局变体里使用；
 /// 走哪个变体由 `AppSkinLayout` 决定，页面里不再按皮肤名分支。
-/// 切换皮肤时 RootView 会重建内容树，所以直接读 `AppSkin.current` 就能拿到新值。
+/// 首页在换肤时刷新，保留的导航页则通过环境里的主题实例更新外观。
 enum InkPaper {
 
     // MARK: - 色彩（读当前皮肤色板；原始值在 `InkPaperRaw`）

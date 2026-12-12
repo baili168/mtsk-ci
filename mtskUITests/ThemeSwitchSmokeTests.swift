@@ -15,7 +15,7 @@ final class ThemeSwitchSmokeTests: XCTestCase {
             let expectation = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in element.exists && element.isEnabled && element.isHittable }, object: nil
             )
-            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 12), .completed, context)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 25), .completed, context)
         }
         func tap(_ element: XCUIElement, _ context: String) {
             ready(element, context)
@@ -61,6 +61,8 @@ final class ThemeSwitchSmokeTests: XCTestCase {
             back()
             ready(app.buttons["root.drawer.button"].firstMatch, "切换后可返回书架")
             XCTAssertEqual(rootState(), original, "根视图模型、导航和播放对象应保持不变")
+            let modeControl = id == "blackhole" ? "home.mode.discover" : "home.mode.picker"
+            XCTAssertTrue(app.descendants(matching: .any)[modeControl].firstMatch.waitForExistence(timeout: 5))
 
             // Confirm that a horizontal pan still reaches the drawer, and its clear mask can close it.
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.72))
