@@ -14,6 +14,7 @@ struct SiteManagerReplicaView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: SourceLibraryViewModel
     var onImportDismissed: () -> Void = {}
+    var onImportPresentationChanged: (Bool) -> Void = { _ in }
 
     @State private var filterState: SiteReplicaStateFilter = .all
     @State private var filterFormat: SiteReplicaFormatFilter = .all
@@ -127,10 +128,13 @@ struct SiteManagerReplicaView: View {
             .sheet(isPresented: $isImportPresented, onDismiss: {
                 importDraft.cancel()
                 viewModel.cancelImportPreview()
+                onImportPresentationChanged(false)
                 onImportDismissed()
             }) {
                 SourceImportSheet(viewModel: viewModel, draft: importDraft)
+                    .onAppear { onImportPresentationChanged(true) }
             }
+            .onDisappear { onImportPresentationChanged(false) }
             .sheet(item: $selectedDetailSource) { source in
                 CompatibleNavigationRoot {
                     SourceDetailView(viewModel: viewModel.makeSourceDetailViewModel(source: source))

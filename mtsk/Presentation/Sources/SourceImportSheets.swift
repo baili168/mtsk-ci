@@ -297,6 +297,7 @@ struct SourceImportPreviewSheet: View {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("共 \(preview.items.count) 个书源：\(preview.newCount) 个新增，\(preview.updateCount) 个更新")
+                        .accessibilityIdentifier("source.import.preview.summary")
                         .appFont(size: 15, weight: .semibold)
                         .foregroundStyle(Color.primary)
                     if let formats = formatSummary {

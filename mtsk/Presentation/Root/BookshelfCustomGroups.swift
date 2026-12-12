@@ -57,6 +57,16 @@ struct BookshelfCustomGroups {
         (try? BookshelfCustomGroups(json: json).groups) ?? []
     }
 
+    /// Groups are identities, not ordinary preferences. Keep local order and names for shared IDs;
+    /// append backup-only IDs even when their display names happen to match another group.
+    static func mergingBackup(_ backup: String, into local: String) throws -> String {
+        var merged = try BookshelfCustomGroups(json: local)
+        let incoming = try BookshelfCustomGroups(json: backup)
+        var ids = Set(merged.groups.map(\.id))
+        for group in incoming.groups where ids.insert(group.id).inserted { merged.groups.append(group) }
+        return try merged.encoded()
+    }
+
     /// 解析单本书当前有效的自定义分组 ID；nil 或指向已删分组时归入「默认书架」。
     static func resolvedGroupID(_ rawGroupID: String?, validGroupIDs: Set<String>?) -> String? {
         guard let trimmed = rawGroupID?.trimmingCharacters(in: .whitespacesAndNewlines),

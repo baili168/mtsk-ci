@@ -2,6 +2,29 @@ import XCTest
 
 final class SourceImportSmokeTests: XCTestCase {
     @MainActor
+    func testFailedDeepLinkResumesQueuedFilesWithoutAnotherOpen() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-external-source-queue"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "external-source-queue-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+        let summary = app.staticTexts["source.import.preview.summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertTrue(summary.label.contains("共 2 个书源"), summary.label)
+        let cancel = app.buttons["source.import.preview.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+        let empty = app.buttons["source.import.empty.button"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 8), "Cancelling preview must not save either source")
+        let back = app.buttons["source.manager.back.button"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(app.buttons["root.drawer.button"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testCancelSlowBatchAndReturnWithoutWaitingForNetwork() {
         continueAfterFailure = false
         let app = XCUIApplication()

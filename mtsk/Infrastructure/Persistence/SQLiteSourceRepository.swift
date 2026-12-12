@@ -115,7 +115,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         return !rows.isEmpty
     }
 
-    private func upsertLocked(_ storedSource: StoredSource) async throws -> Bool {
+    private func upsertLocked(_ storedSource: StoredSource, identityResolved: Bool = false,
+                              existingIdentity: StoredSource? = nil, restoredUpdatedAt: Date? = nil) async throws -> Bool {
         // 香色以 sourceName 为主键（白皮书 §3.1），同一站点的多个香色源共用 sourceUrl 是常态：
         // 不按网址找已有行，`book_source_url` 也留空，避开按网址的唯一索引（`WHERE book_source_url <> ''`）。
         // 网址照样存在 `source_url`，按网址查找仍然可用。
@@ -123,7 +124,9 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         let bookSourceURL = isNativeXBS ? "" : storedSource.source.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing: StoredSource?
         // 按网址查找会同时命中 `source_url`，同网址的香色行不能被当成这条 Legado 源的旧版本。
-        if !isNativeXBS, let source = try await fetchSource(bookSourceUrl: bookSourceURL),
+        if identityResolved {
+            existing = existingIdentity
+        } else if !isNativeXBS, let source = try await fetchSource(bookSourceUrl: bookSourceURL),
            !SourceRuntimeEngine.isNativeXiangse(source.normalized.ruleEngine) {
             existing = source
         } else {
@@ -179,7 +182,7 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
                 .text(finalRawJSON),
                 .text(String(bytes: normalizedData, encoding: .utf8) ?? ""),
                 .double(existing?.importedAt.timeIntervalSince1970 ?? storedSource.importedAt.timeIntervalSince1970),
-                .double(Date().timeIntervalSince1970),
+                .double((restoredUpdatedAt ?? Date()).timeIntervalSince1970),
                 .text(String(decoding: listMetadata, as: UTF8.self))
             ]
         ))
@@ -471,6 +474,119 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         )
     }
 
+}
+
+/// Each import/restore owns the same gate as explicit source writes. Identity reads
+/// inside this section must never call upsert(), which would reacquire the gate.
+extension SQLiteSourceRepository: SourceImportCommitting {
+    private struct ImportIdentity {
+        let alias: String
+        let existing: StoredSource?
+    }
+
+    private func strictImportSource(alias: String) async throws -> StoredSource? {
+        let rows = try await database.query("SELECT * FROM sources WHERE alias = ? OR id = ? LIMIT 1;",
+                                            bindings: [.text(alias), .text(alias)])
+        guard let row = rows.first else { return nil }
+        do { return try Self.decodeStoredSourceRow(row) }
+        catch { throw ReaderError.storageFailure("书源“\(row.string("alias"))”的已存规则无法读取，未覆盖原记录。\(error.localizedDescription)") }
+    }
+
+    private func resolveImportIdentityLocked(preferredAlias: String, sourceURL: String,
+                                             native: Bool) async throws -> ImportIdentity {
+        let url = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !native, !url.isEmpty {
+            let rows = try await database.query("SELECT * FROM sources WHERE book_source_url = ? LIMIT 1;", bindings: [.text(url)])
+            if let row = rows.first {
+                do {
+                    let existing = try Self.decodeStoredSourceRow(row)
+                    return .init(alias: existing.alias, existing: existing)
+                } catch {
+                    throw ReaderError.storageFailure("书源“\(row.string("alias"))”的已存规则无法读取，未覆盖原记录。\(error.localizedDescription)")
+                }
+            }
+        }
+        let trimmed = preferredAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.isEmpty ? url : trimmed
+        guard !base.isEmpty else { throw ReaderError.invalidSource("书源缺少身份标识") }
+        var candidate = base
+        var suffix = 2
+        while let existing = try await strictImportSource(alias: candidate) {
+            if native && SourceRuntimeEngine.isNativeXiangse(existing.normalized.ruleEngine) {
+                return .init(alias: existing.alias, existing: existing)
+            }
+            if !native, !SourceRuntimeEngine.isNativeXiangse(existing.normalized.ruleEngine),
+               existing.source.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines) == url {
+                return .init(alias: existing.alias, existing: existing)
+            }
+            candidate = "\(base)#\(suffix)"
+            suffix += 1
+        }
+        return .init(alias: candidate, existing: nil)
+    }
+
+    func commitImportedSource(preferredAlias: String, source: BookSource, rawJSON: String,
+                              isNativeXBS: Bool, selectedAliases: Set<String>?) async throws -> SourceImportCommitResult {
+        try await operationGate.acquire()
+        do {
+            let identity = try await resolveImportIdentityLocked(preferredAlias: preferredAlias,
+                sourceURL: source.sourceUrl, native: isNativeXBS)
+            if let selectedAliases, !selectedAliases.contains(preferredAlias), !selectedAliases.contains(identity.alias) {
+                await operationGate.release()
+                return .skipped
+            }
+            if let existing = identity.existing,
+               BookSourceImportComparator.isEquivalent(existing.source, source),
+               !isNativeXBS || existing.rawJSON == rawJSON {
+                await operationGate.release()
+                return .unchanged
+            }
+            let stored = StoredSource(alias: identity.alias, rawJSON: rawJSON,
+                importedAt: Date(), updatedAt: Date(), source: source,
+                normalized: SourceNormalizer().normalize(alias: identity.alias, source: source))
+            let inserted = try await upsertLocked(stored, identityResolved: true, existingIdentity: identity.existing)
+            invalidateExecutionIndex()
+            await operationGate.release()
+            return inserted ? .inserted : .updated
+        } catch {
+            await operationGate.release()
+            throw error
+        }
+    }
+
+    /// Restore keeps the local identity for the same source; callers remap incoming book
+    /// and note references using the returned alias. Compare against the actual matched
+    /// row, not merely against a dictionary indexed by the incoming backup alias.
+    func restoreSourcePreservingIdentity(_ incoming: StoredSource, policy: SourceRestorePolicy) async throws -> SourceRestoreResult {
+        try await operationGate.acquire()
+        do {
+            let identity = try await resolveImportIdentityLocked(preferredAlias: incoming.alias,
+                sourceURL: incoming.source.sourceUrl,
+                native: SourceRuntimeEngine.isNativeXiangse(incoming.normalized.ruleEngine))
+            let shouldWrite: Bool
+            switch policy {
+            case .skip: shouldWrite = false
+            case .localWins: shouldWrite = identity.existing == nil
+            case .remoteWins: shouldWrite = true
+            case .keepNewer: shouldWrite = identity.existing.map { incoming.updatedAt >= $0.updatedAt } ?? true
+            }
+            if shouldWrite {
+                let stored = StoredSource(alias: identity.alias, rawJSON: incoming.rawJSON,
+                    importedAt: incoming.importedAt, updatedAt: incoming.updatedAt, source: incoming.source,
+                    normalized: SourceNormalizer().normalize(alias: identity.alias, source: incoming.source))
+                _ = try await upsertLocked(stored, identityResolved: true,
+                    existingIdentity: identity.existing, restoredUpdatedAt: incoming.updatedAt)
+                invalidateExecutionIndex()
+            }
+            let result = SourceRestoreResult(alias: identity.alias, didWrite: shouldWrite,
+                                             matchedExisting: identity.existing != nil)
+            await operationGate.release()
+            return result
+        } catch {
+            await operationGate.release()
+            throw error
+        }
+    }
 }
 
 /// 旧库存储的是「别名 → 原始书源」时，完整解码、搜索调度与香色内核使用相同的匹配顺序。

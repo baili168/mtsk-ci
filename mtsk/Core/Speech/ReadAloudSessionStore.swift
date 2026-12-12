@@ -2230,6 +2230,9 @@ final class ReadAloudSessionStore: ObservableObject {
     }
 
     func pause() {
+        // As with stop(), only a live playback boundary may update the reading position.
+        // A repeated Pause can arrive after the reader has moved elsewhere while this cue stayed paused.
+        let wasPlaying = phase == .playing || phase == .transitioningChapter
         pauseAfterLoad = true
         playbackController.pause()
         setPhase(.paused)
@@ -2238,7 +2241,7 @@ final class ReadAloudSessionStore: ObservableObject {
         // 暂停是同步用户动作：当下捕获快照入队（完成顺序由串行链保证）。
         // 需要 durability 的后台路径用 flushReadAloudProgress（真等待）。
         enqueueCurrentResumeSave()
-        if let entry = makeResumeEntry() { enqueueReadingProgressSync(entry) }
+        if wasPlaying, let entry = makeResumeEntry() { enqueueReadingProgressSync(entry) }
     }
 
     func togglePlayPause() {

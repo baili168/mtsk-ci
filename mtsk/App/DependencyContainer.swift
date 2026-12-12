@@ -110,7 +110,7 @@ final class DependencyContainer: ObservableObject {
             fetchChapterContentUseCase: self.fetchChapterContentUseCase, appLogger: self.logger,
             bookDataStore: self.backupBookDataStore, premiumGate: self.premiumGate
         )
-    })
+    }, annotationRepository: self.bookAnnotationRepository)
 
     // MARK: - Eager (lightweight, needed for bookshelf display)
 

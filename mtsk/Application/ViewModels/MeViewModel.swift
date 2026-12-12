@@ -354,6 +354,9 @@ struct BackupPackage: Codable, Sendable {
                     return false
                 }
             }
+            if setting.key == BookshelfCustomGroups.storageKey {
+                return (try? BookshelfCustomGroups(json: setting.value)) != nil
+            }
             return true
         case .bool:
             return setting.value == "true" || setting.value == "false"
@@ -1009,7 +1012,7 @@ final class MeViewModel: ObservableObject {
         isSyncingBackup = true
         defer { isSyncingBackup = false }
 
-        let sources = category == nil || category == .sources ? try await sourceRepository.fetchAll() : []
+        let sources = category == nil || category == .sources ? try await sourceRepository.fetchAllForBackup() : []
         let progressEntries: [ReadingProgressEntry]
         if category == .sources {
             progressEntries = []
@@ -1572,11 +1575,13 @@ final class MeViewModel: ObservableObject {
         try await restoreICloudBackup(package: package, localBooks: localBooks)
     }
 
-    func restoreICloudBackup(package: BackupPackage, localBooks: [LocalBook] = []) async throws {
+    func restoreICloudBackup(package: BackupPackage, localBooks: [LocalBook] = [],
+                             strategy: BackupRestoreMergeStrategy = .keepNewer,
+                             recordDecisions: [String: WebDAVRestoreRecordDecision] = [:]) async throws {
         guard !isSyncingBackup else { throw ICloudBackupError.busy }
         isSyncingBackup = true
         defer { isSyncingBackup = false }
-        try await restoreValidatedBackupPackage(package, strategy: .keepNewer)
+        let package = try await restoreValidatedBackupPackage(package, strategy: strategy, recordDecisions: recordDecisions)
         // Notes have their own modification dates. A newer reading position must not suppress them.
         if let bookDataStore {
             let annotatedIDs = Set((package.bookData?.annotations ?? []).map(\.bookID))
@@ -1614,16 +1619,19 @@ final class MeViewModel: ObservableObject {
 
     private func makeRestorePreview(file: WebDAVBackupRemoteFile, data: Data) async throws -> WebDAVRestorePreview {
         let package = try Self.decodeValidatedBackupPackage(from: data)
-        let localSources = try await sourceRepository.fetchAll()
-        let localByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
-        let localSourceByAlias = Dictionary(localSources.map { ($0.alias, $0) }, uniquingKeysWith: { _, latest in latest })
+        let localSources = try await sourceRepository.fetchAllForBackup()
+        let aliases = Dictionary(uniqueKeysWithValues: package.sources.map { source in
+            (source.alias, BackupRestoreIdentityMap.matchingSource(source, in: localSources)?.alias ?? source.alias)
+        })
+        let identityMap = BackupRestoreIdentityMap(aliases: aliases)
+        let localByID = try await progressRepository.progressDates(for: package.readingProgress.map { identityMap.reference($0.bookID) })
         var localNewer = 0
         var remoteNewer = 0
         var onlyRemote = 0
         var sameOrOlderRemote = 0
         var details: [WebDAVRestoreConflictDetail] = []
         for source in package.sources {
-            guard let local = localSourceByAlias[source.alias] else {
+            guard let local = BackupRestoreIdentityMap.matchingSource(source, in: localSources) else {
                 details.append(
                     WebDAVRestoreConflictDetail(
                         recordID: source.alias,
@@ -1661,7 +1669,7 @@ final class MeViewModel: ObservableObject {
             }
         }
         for entry in package.readingProgress {
-            guard let local = localByID[entry.bookID] else {
+            guard let local = localByID[identityMap.reference(entry.bookID)] else {
                 onlyRemote += 1
                 details.append(
                     WebDAVRestoreConflictDetail(
@@ -1726,32 +1734,62 @@ final class MeViewModel: ObservableObject {
         )
     }
 
+    private struct SourceRestoreMapping {
+        let package: BackupPackage
+        let decisions: [String: WebDAVRestoreRecordDecision]
+        let written: Int
+        let skipped: Int
+    }
+
+    /// Match and mutate each source under the repository's identity gate. In particular, a backup
+    /// alias is never allowed to replace another local source or rename the source under a local shelf.
+    private func restoreSourcesAndMap(_ package: BackupPackage, strategy: BackupRestoreMergeStrategy,
+                                     recordDecisions: [String: WebDAVRestoreRecordDecision]) async throws -> SourceRestoreMapping {
+        // Validate the local group definition before any mutation, rather than after a half restore.
+        if let groups = package.settings.first(where: { $0.key == BookshelfCustomGroups.storageKey }) {
+            _ = try BookshelfCustomGroups.mergingBackup(groups.value,
+                into: userDefaults.string(forKey: BookshelfCustomGroups.storageKey) ?? "")
+        }
+        var aliases: [String: String] = [:]
+        var written = 0
+        for source in package.sources {
+            let policy: SourceRestorePolicy
+            switch recordDecisions["source::\(source.alias)"] ?? .useGlobal {
+            case .useRemote: policy = .remoteWins
+            case .keepLocal, .skip: policy = .skip
+            case .useGlobal:
+                switch strategy {
+                case .keepNewer: policy = .keepNewer
+                case .localWins: policy = .localWins
+                case .remoteWins: policy = .remoteWins
+                }
+            }
+            let result = try await sourceRepository.restoreSourcePreservingIdentity(source, policy: policy)
+            aliases[source.alias] = result.alias
+            if result.didWrite { written += 1 }
+        }
+        let map = BackupRestoreIdentityMap(aliases: aliases)
+        return SourceRestoreMapping(package: try map.package(package), decisions: try map.decisions(recordDecisions),
+            written: written, skipped: package.sources.count - written)
+    }
+
+    @discardableResult
     private func restoreCategoryPackage(
         _ package: BackupPackage,
         category: BackupContentCategory,
         strategy: BackupRestoreMergeStrategy,
         recordDecisions: [String: WebDAVRestoreRecordDecision]
-    ) async throws {
+    ) async throws -> BackupPackage {
+        let sourceRestore = try await restoreSourcesAndMap(package, strategy: strategy, recordDecisions: recordDecisions)
+        let package = sourceRestore.package
+        let recordDecisions = sourceRestore.decisions
         var restoredCount = 0
         var skippedCount = 0
 
         switch category {
         case .sources:
-            let localSources = try await sourceRepository.fetchAll()
-            let localByAlias = Dictionary(localSources.map { ($0.alias, $0) }, uniquingKeysWith: { _, latest in latest })
-            for source in package.sources {
-                if shouldSkipRestore(
-                    decision: recordDecisions["source::\(source.alias)"],
-                    strategy: strategy,
-                    localUpdatedAt: localByAlias[source.alias]?.updatedAt,
-                    remoteUpdatedAt: source.updatedAt
-                ) {
-                    skippedCount += 1
-                    continue
-                }
-                _ = try await sourceRepository.upsert(source)
-                restoredCount += 1
-            }
+            restoredCount = sourceRestore.written
+            skippedCount = sourceRestore.skipped
         case .bookshelf, .readingHistory:
             var restoredBookIDs = Set<String>()
             let localByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
@@ -1795,6 +1833,7 @@ final class MeViewModel: ObservableObject {
             skipped = String(localized: "，按“\(strategy.title)”跳过 \(skippedCount) 项")
         }
         actionMessage = restored + skipped + String(localized: "。", comment: "Sentence terminator")
+        return package
     }
 
     private func restoreBackupPackage(
@@ -1808,40 +1847,26 @@ final class MeViewModel: ObservableObject {
         try await restoreValidatedBackupPackage(package, strategy: strategy, recordDecisions: recordDecisions)
     }
 
+    @discardableResult
     private func restoreValidatedBackupPackage(
         _ package: BackupPackage,
         strategy: BackupRestoreMergeStrategy,
         recordDecisions: [String: WebDAVRestoreRecordDecision] = [:]
-    ) async throws {
+    ) async throws -> BackupPackage {
         if let category = package.category {
-            try await restoreCategoryPackage(
+            return try await restoreCategoryPackage(
                 package,
                 category: category,
                 strategy: strategy,
                 recordDecisions: recordDecisions
             )
-            return
         }
 
-        let localSources = try await sourceRepository.fetchAll()
-        let localSourceByAlias = Dictionary(localSources.map { ($0.alias, $0) }, uniquingKeysWith: { _, latest in latest })
-        var restoredSourceCount = 0
-        var skippedSourceCount = 0
-        for source in package.sources {
-            let local = localSourceByAlias[source.alias]
-            let recordKey = "source::\(source.alias)"
-            if shouldSkipRestore(
-                decision: recordDecisions[recordKey],
-                strategy: strategy,
-                localUpdatedAt: local?.updatedAt,
-                remoteUpdatedAt: source.updatedAt
-            ) {
-                skippedSourceCount += 1
-                continue
-            }
-            _ = try await sourceRepository.upsert(source)
-            restoredSourceCount += 1
-        }
+        let sourceRestore = try await restoreSourcesAndMap(package, strategy: strategy, recordDecisions: recordDecisions)
+        let package = sourceRestore.package
+        let recordDecisions = sourceRestore.decisions
+        let restoredSourceCount = sourceRestore.written
+        let skippedSourceCount = sourceRestore.skipped
 
         let localProgressByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
         var restoredProgressCount = 0
@@ -1881,6 +1906,7 @@ final class MeViewModel: ObservableObject {
         } else {
             actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，策略：\(strategy.title)。")
         }
+        return package
     }
 
     func decodeValidatedICloudBackup(from data: Data) throws -> BackupPackage {
@@ -2104,7 +2130,10 @@ final class MeViewModel: ObservableObject {
         for item in ordinarySettings {
             switch item.kind {
             case .string:
-                userDefaults.set(item.value, forKey: item.key)
+                let value = item.key == BookshelfCustomGroups.storageKey
+                    ? try BookshelfCustomGroups.mergingBackup(item.value, into: userDefaults.string(forKey: item.key) ?? "")
+                    : item.value
+                userDefaults.set(value, forKey: item.key)
             case .bool:
                 userDefaults.set(item.value == "true", forKey: item.key)
             case .int:

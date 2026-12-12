@@ -69,6 +69,63 @@ final class SourceBatchImportTests: XCTestCase {
         func trigger() { cancel() }
     }
 
+    @MainActor func testArrayNamesWithGeneratedSuffixesNeverOverwriteInputRows() async throws {
+        for names in [["甲", "甲#2", "甲"], ["甲", "甲", "甲#2"], ["甲#2", "甲", "甲"]] {
+            let repository = Repository()
+            let useCase = importer(repository)
+            let input = names.enumerated().map { ["bookSourceName": $0.element, "bookSourceUrl": "https://collision.example/\($0.offset)"] }
+            let data = try JSONSerialization.data(withJSONObject: input)
+            let preview = try await useCase.previewImport(rawData: data, fileExtension: "json")
+            XCTAssertEqual(preview.items.count, 3)
+            XCTAssertEqual(Set(preview.items.map(\.selectionAlias)).count, 3)
+            XCTAssertEqual(Set(preview.items.map(\.sourceUrl)).count, 3)
+            let result = try await useCase.execute(rawData: data, fileExtension: "json",
+                                                 selectedInputAliases: Set(preview.items.map(\.selectionAlias)))
+            XCTAssertEqual(result.importedCount, 3)
+            let saved = try await repository.fetchAll()
+            XCTAssertEqual(Set(saved.map { $0.source.sourceUrl }), Set(input.map { $0["bookSourceUrl"]! }))
+            XCTAssertEqual(saved.map { $0.source.sourceName }.sorted(), names.sorted())
+        }
+    }
+
+    @MainActor func testTwoWindowImportsAllocateIdentityInsideTheSharedWriteGate() async throws {
+        let filename = "source-atomic-\(UUID().uuidString).sqlite"
+        let database = Database(filename: filename)
+        let first = SQLiteSourceRepository(database: database)
+        let second = SQLiteSourceRepository(database: database)
+        let useCaseA = importer(first), useCaseB = importer(second)
+        let gate = database.chapterCacheOperationGate
+        try await gate.acquire()
+        let tasks = [useCaseA, useCaseB].enumerated().map { index, useCase in
+            Task { @MainActor in
+                let data = Data("{\"bookSourceName\":\"相同名称\",\"bookSourceUrl\":\"https://window.example/\(index)\"}".utf8)
+                return try await useCase.execute(rawData: data, fileExtension: "json")
+            }
+        }
+        // Both windows are admitted before either is permitted to resolve an identity.
+        // No timeout sleeps: the gate exposes its queue for deterministic scheduling.
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while await gate.queuedOperationCount() < 2, ProcessInfo.processInfo.systemUptime < deadline { await Task.yield() }
+        let waiting = await gate.queuedOperationCount()
+        await gate.release()
+        XCTAssertEqual(waiting, 2, "Both window imports must reach the same gate before identity allocation")
+        for task in tasks {
+            let result = try await task.value
+            XCTAssertEqual(result.importedCount, 1)
+            XCTAssertEqual(result.failedCount, 0)
+        }
+        let saved = try await first.fetchAllForBackup()
+        XCTAssertEqual(Set(saved.map(\.alias)), ["相同名称", "相同名称#2"])
+        XCTAssertEqual(Set(saved.map { $0.source.sourceUrl }), ["https://window.example/0", "https://window.example/1"])
+        // Normal reimport of the same Legado URL preserves the established local identity.
+        let update = try await useCaseB.execute(rawData: Data(#"{"bookSourceName":"changed name","bookSourceUrl":"https://window.example/0"}"#.utf8), fileExtension: "json")
+        XCTAssertEqual(update.updatedCount, 1)
+        let updated = try await first.fetchAllForBackup()
+        XCTAssertEqual(updated.count, 2)
+        let beforeAlias = saved.first { $0.source.sourceUrl == "https://window.example/0" }?.alias
+        XCTAssertEqual(updated.first { $0.source.sourceUrl == "https://window.example/0" }?.alias, beforeAlias)
+    }
+
     @MainActor func testLargeDictionaryPreviewUsesBoundedDatabaseWindows() async throws {
         let repository = Repository()
         let useCase = importer(repository)

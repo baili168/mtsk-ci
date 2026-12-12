@@ -122,6 +122,143 @@ struct LocalBackupControllerTests {
         #expect(target.library.books.first?.groupID == "local-group")
     }
 
+    @Test func customTXTCatalogueRestoresNotesIntoTheNewRevision() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let source = f.side("txt-notes-source")
+        let original = f.root.appendingPathComponent("custom.txt")
+        let text = (1...3).map { "卷\($0) 自定义标题\n这是第\($0)卷的独立前文。需要恢复的划线\($0)。这是第\($0)卷的独立后文。\n" }.joined()
+        try Data(text.utf8).write(to: original)
+        try await source.library.importFile(original)
+        let id = try #require(source.library.books.first?.id)
+        try await source.library.rebuildTXTChapters(id: id, pattern: "^卷[0-9]+.*$")
+        let saved = try #require(source.library.books.first)
+        #expect(saved.chapters.count == 3)
+        let reader = LocalBookPublicationReader(book: saved, directoryURL: source.library.rootURL.appendingPathComponent(id))
+        let chapterText = try await reader.chapter(at: 1).text
+        let note = Self.note(book: saved, index: 1, text: chapterText, quote: "需要恢复的划线2")
+        try await SQLiteBookAnnotationRepository(database: source.database).save(note)
+        let backup = try await source.controller.create(includeBooks: true)
+        let target = f.side("txt-notes-target")
+        _ = try await target.controller.prepareRestore(url: backup.url)
+        try await target.controller.confirmRestore()
+        let restored = try #require(target.library.books.first)
+        #expect(restored.chapters[1].path != saved.chapters[1].path)
+        let entries = try await SQLiteBookAnnotationRepository(database: target.database).fetch(bookID: note.bookID)
+        let entry = try #require(entries.first)
+        #expect(entry.id == note.id)
+        #expect(entry.createdAt == note.createdAt && entry.updatedAt == note.updatedAt)
+        #expect(entry.chapterURL == restored.chapters[1].path)
+        #expect(entry.chapterID == note.bookID + "::" + restored.chapters[1].path)
+        let targetReader = LocalBookPublicationReader(book: restored, directoryURL: target.library.rootURL.appendingPathComponent(id))
+        let targetText = try await targetReader.chapter(at: 1).text
+        let items = BookAnnotationAnchorResolver.resolvedChapterItems(from: entries, chapterID: entry.chapterID,
+            chapterURL: restored.chapters[1].path, chapterIndex: 1, sourceID: "local", chapterText: targetText)
+        #expect(items.count == 1)
+        let item = try #require(items.first)
+        #expect((targetText as NSString).substring(with: item.range) == note.quoteText)
+        // Simulate a prior Build 29 restore: same ID/date/content, but the persisted anchor still uses the old UUID.
+        let targetNotes = SQLiteBookAnnotationRepository(database: target.database)
+        try await targetNotes.save(note)
+        _ = try await target.controller.prepareRestore(url: backup.url)
+        try await target.controller.confirmRestore()
+        let repairedEntries = try await targetNotes.fetch(bookID: note.bookID)
+        let repaired = try #require(repairedEntries.first)
+        #expect(repaired.chapterURL == restored.chapters[1].path)
+        #expect(repaired.updatedAt == note.updatedAt)
+        // A user edit after the backup is newer and must not be replaced, even if its anchor is old.
+        for date in [note.updatedAt, Date(timeIntervalSince1970: 300)] {
+            var edited = note
+            edited.noteText = "本机后来修改"
+            edited.updatedAt = date
+            try await targetNotes.save(edited)
+            _ = try await target.controller.prepareRestore(url: backup.url)
+            try await target.controller.confirmRestore()
+            let kept = try await targetNotes.fetch(bookID: note.bookID)
+            #expect(kept == [edited])
+        }
+    }
+
+    @Test func existingTXTMetadataIsKeptAndDifferentCataloguesRequireUniqueExactContext() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let source = f.side("existing-source")
+        let original = f.root.appendingPathComponent("different.txt")
+        let text = (1...3).map { "卷\($0) 自定义标题\n卷\($0)第一段特有前文。这里有足够长的唯一上下文用于精确判断段落位置。这是一句要恢复的划线\($0)。这是足够长的特有后文\($0)，保证前后锚点都处于同一个正文段落。\n\n分节\($0) 第二段\n另一处完全不同的正文\($0)。\n" }.joined()
+        try Data(text.utf8).write(to: original)
+        try await source.library.importFile(original)
+        let id = try #require(source.library.books.first?.id)
+        try await source.library.rebuildTXTChapters(id: id, pattern: "^卷[0-9]+.*$")
+        let saved = try #require(source.library.books.first)
+        let sourceReader = LocalBookPublicationReader(book: saved, directoryURL: source.library.rootURL.appendingPathComponent(id))
+        let sourceText = try await sourceReader.chapter(at: 1).text
+        let note = Self.note(book: saved, index: 1, text: sourceText, quote: "这是一句要恢复的划线2")
+        try await SQLiteBookAnnotationRepository(database: source.database).save(note)
+        let missing = BookAnnotationEntry(bookID: note.bookID, sourceID: "local", chapterID: note.chapterID,
+            chapterURL: note.chapterURL, chapterIndex: 1, utf16Location: 0, utf16Length: 4,
+            quoteText: "不存在的引用", prefixContext: "不匹配前文", suffixContext: "不匹配后文")
+        try await SQLiteBookAnnotationRepository(database: source.database).save(missing)
+        let wrongContext = BookAnnotationEntry(bookID: note.bookID, sourceID: "local", chapterID: note.chapterID,
+            chapterURL: note.chapterURL, chapterIndex: 1, utf16Location: note.utf16Location,
+            utf16Length: note.utf16Length, quoteText: note.quoteText,
+            prefixContext: "不匹配的前文", suffixContext: note.suffixContext)
+        try await SQLiteBookAnnotationRepository(database: source.database).save(wrongContext)
+        let backup = try await source.controller.create(includeBooks: true)
+        let target = f.side("existing-target")
+        try await target.library.importFile(original)
+        try await target.library.rebuildTXTChapters(id: id, pattern: "^(卷|分节)[0-9]+.*$")
+        try await target.library.edit(id: id, title: "本机书名保留", coverData: nil, removeCustomCover: false)
+        try await target.library.move(id: id, toGroupID: "local-group")
+        let before = try #require(target.library.books.first)
+        _ = try await target.controller.prepareRestore(url: backup.url)
+        try await target.controller.confirmRestore()
+        let after = try #require(target.library.books.first)
+        #expect(after.title == before.title && after.groupID == before.groupID)
+        #expect(after.chapters == before.chapters && after.txtChapterPattern == before.txtChapterPattern)
+        let entries = try await SQLiteBookAnnotationRepository(database: target.database).fetch(bookID: note.bookID)
+        let restored = try #require(entries.first { $0.id == note.id })
+        #expect(restored.chapterIndex != note.chapterIndex)
+        let chapter = after.chapters[restored.chapterIndex]
+        let reader = LocalBookPublicationReader(book: after, directoryURL: target.library.rootURL.appendingPathComponent(id))
+        let restoredText = try await reader.chapter(at: restored.chapterIndex).text
+        #expect(BookAnnotationAnchorResolver.belongs(restored, toChapterID: note.bookID + "::" + chapter.path,
+            chapterURL: chapter.path, chapterIndex: restored.chapterIndex, sourceID: "local"))
+        #expect(BookAnnotationAnchorResolver.resolveRange(for: restored, in: restoredText) != nil)
+        #expect(entries.first { $0.id == missing.id } == missing)
+        #expect(entries.first { $0.id == wrongContext.id } == wrongContext)
+        #expect(target.controller.message?.contains("未猜测划线位置") == true)
+    }
+
+    @Test func ambiguousTXTQuoteIsNotAttachedToAnArbitraryChapter() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let side = f.side("ambiguous")
+        let original = f.root.appendingPathComponent("ambiguous.txt")
+        try Data("卷1 章\n相同引用。\n卷2 章\n相同引用。\n".utf8).write(to: original)
+        try await side.library.importFile(original)
+        let id = try #require(side.library.books.first?.id)
+        try await side.library.rebuildTXTChapters(id: id, pattern: "^卷[0-9]+.*$")
+        let book = try #require(side.library.books.first)
+        let note = BookAnnotationEntry(bookID: LocalBookReadAloudSource.bookID(for: book), sourceID: "local",
+            chapterID: "old-id", chapterURL: "catalog-old/chapter", chapterIndex: 0,
+            utf16Location: 0, utf16Length: 4, quoteText: "相同引用")
+        let result = try await LocalBookAnnotationRestore.remap(entries: [note], archivedBooks: [],
+            restoredBooks: [book], root: side.library.rootURL)
+        #expect(result.entries == [note])
+        #expect(result.unresolvedCount == 1)
+    }
+
+    private static func note(book: LocalBook, index: Int, text: String, quote: String) -> BookAnnotationEntry {
+        let range = (text as NSString).range(of: quote)
+        let context = BookAnnotationAnchorResolver.captureContext(in: text, range: range)
+        let bookID = LocalBookReadAloudSource.bookID(for: book)
+        return BookAnnotationEntry(bookID: bookID, sourceID: "local", chapterID: bookID + "::" + book.chapters[index].path,
+            chapterURL: book.chapters[index].path, chapterTitle: book.chapters[index].title, chapterIndex: index,
+            utf16Location: range.location, utf16Length: range.length, quoteText: context.quote,
+            prefixContext: context.prefix, suffixContext: context.suffix, noteText: "保留的笔记",
+            createdAt: Date(timeIntervalSince1970: 100), updatedAt: Date(timeIntervalSince1970: 200))
+    }
+
     @Test func corruptOuterPayloadAndInnerBookHashNeverWriteData() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
@@ -227,7 +364,8 @@ struct LocalBackupControllerTests {
                     cacheRepository: cache, runner: runner, contentCleaner: ContentCleaner()),
                 userDefaults: defaults, bookDataStore: bookData, premiumGate: gate)
             let controller = LocalBackupController(library: library, makeViewModel: { model },
-                directory: root.appendingPathComponent("backups-" + name), defaults: defaults)
+                directory: root.appendingPathComponent("backups-" + name), defaults: defaults,
+                annotationRepository: SQLiteBookAnnotationRepository(database: database))
             return Side(database: database, library: library, model: model, controller: controller)
         }
         func cleanup() {

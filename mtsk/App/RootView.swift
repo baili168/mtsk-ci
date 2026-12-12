@@ -224,6 +224,7 @@ struct RootView: View {
     @State private var showsWiFiTransfer = false
     @State private var externalSourceFiles: [(url: URL, didAccess: Bool)] = []
     @State private var externalSourceImportTask: Task<Void, Never>?
+    @State private var sourceImportPresentationActive = false
     @SceneStorage("root.navigation.path.snapshot") private var rootNavigationPathSnapshot = ""
     private let isUITesting: Bool = {
         #if DEBUG
@@ -506,7 +507,9 @@ struct RootView: View {
             .compatibleNavigationDestination(item: $navigationCoordinator.route) { route in
                 switch route {
                 case .siteManager:
-                    SiteManagerReplicaView(viewModel: sourceLibraryViewModel, onImportDismissed: processExternalSourceFilesIfNeeded)
+                    SiteManagerReplicaView(viewModel: sourceLibraryViewModel,
+                        onImportDismissed: processExternalSourceFilesIfNeeded,
+                        onImportPresentationChanged: { sourceImportPresentationActive = $0 })
                         .environmentObject(container)
                 case .sourceDetail(let alias):
                     SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
@@ -709,6 +712,11 @@ struct RootView: View {
             defer {
                 didCompleteBootstrap = true
                 processExternalSourceFilesIfNeeded()
+                #if DEBUG && targetEnvironment(simulator)
+                if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue") {
+                    exerciseExternalSourceQueueFixture()
+                }
+                #endif
                 openPendingSpotlightItem()
                 scheduleSpotlightReindex()
             }
@@ -897,6 +905,9 @@ struct RootView: View {
                     category: "bookshelf"
                 )
             }
+        }
+        .onChangeCompat(of: sourceLibraryViewModel.isImporting) { importing in
+            if !importing { processExternalSourceFilesIfNeeded() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mtskOpenAppDeepLink)) { notification in
             guard let url = notification.object as? URL else { return }
@@ -1659,6 +1670,7 @@ struct RootView: View {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
                     appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源下载失败"))
+                    processExternalSourceFilesIfNeeded()
                 }
             }
         case "sources", "site", "site-manager":
@@ -1757,8 +1769,33 @@ struct RootView: View {
         )
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private func exerciseExternalSourceQueueFixture() {
+        Task { @MainActor in
+            guard let link = URL(string: "mtsk://import?src=https%3A%2F%2Fqueue-fail.invalid%2Fsources.json") else { return }
+            handleOpenURL(link)
+            // Wait for the real deep-link task to enter preparation before sharing files.
+            for _ in 0..<100 {
+                if sourceLibraryViewModel.isImporting { break }
+                await Task.yield()
+            }
+            do {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("queue-fixture-\(UUID())", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                for index in 1...2 {
+                    let url = folder.appendingPathComponent("source-\(index).json")
+                    let object = ["bookSourceName": "队列书源\(index)", "bookSourceUrl": "https://queue-book.invalid/\(index)"]
+                    try JSONSerialization.data(withJSONObject: object).write(to: url)
+                    handleOpenURL(url)
+                }
+            } catch { appState.showToast(error.localizedDescription) }
+        }
+    }
+    #endif
+
     private func processExternalSourceFilesIfNeeded() {
         guard didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
+              !sourceImportPresentationActive,
               sourceLibraryViewModel.importPreview == nil, !sourceLibraryViewModel.isImporting else { return }
         externalSourceImportTask = Task { @MainActor in
             defer { externalSourceImportTask = nil }

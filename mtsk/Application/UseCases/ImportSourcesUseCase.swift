@@ -251,20 +251,25 @@ private struct SourceImportWorker: Sendable {
                     continue
                 }
 
-                let identity = try await resolveImportIdentity(
-                    preferredAlias: alias, sourceURL: source.sourceUrl,
-                    xbsIdentity: XBSImportCompatibility.isXBSSourceObject(importObject) ? alias : nil
-                )
-                if let selectedAliases,
-                   !selectedAliases.contains(alias),
-                   !selectedAliases.contains(identity.alias) {
-                    continue
-                }
                 guard let prettyRaw = JSONSafeValue.data(from: importObject, options: [.prettyPrinted, .sortedKeys]) else {
                     throw ReaderError.invalidSource("顶层书源对象不是合法 JSON 结构")
                 }
                 let rawJSONString = String(decoding: prettyRaw, as: UTF8.self)
                 let isNativeXBS = XBSImportCompatibility.isXBSSourceObject(importObject)
+                if let atomic = repository as? SourceImportCommitting {
+                    let result = try await atomic.commitImportedSource(preferredAlias: alias, source: source,
+                        rawJSON: rawJSONString, isNativeXBS: isNativeXBS, selectedAliases: selectedAliases)
+                    switch result {
+                    case .inserted: imported += 1
+                    case .updated: updated += 1
+                    case .unchanged, .skipped: break
+                    }
+                    continue
+                }
+                // Non-persistent/test repositories retain their existing sequential contract.
+                let identity = try await resolveImportIdentity(preferredAlias: alias, sourceURL: source.sourceUrl,
+                    xbsIdentity: isNativeXBS ? alias : nil)
+                if let selectedAliases, !selectedAliases.contains(alias), !selectedAliases.contains(identity.alias) { continue }
                 if let existing = identity.existing,
                    Self.isImportUnchanged(
                        existing: existing,
@@ -562,20 +567,29 @@ private struct SourceImportWorker: Sendable {
 
     private func normalizeArraySources(_ list: [Any]) throws -> [String: Any] {
         var normalized: [String: Any] = [:]
-        var aliasCount: [String: Int] = [:]
-
-        for (index, item) in list.enumerated() {
+        var nextSuffix: [String: Int] = [:]
+        // Reserve real input names first. Automatic suffixes may never consume the
+        // identity of a later row whose actual name already contains that suffix.
+        let named: [(String, [String: Any])] = try list.enumerated().map { index, item in
             try Task.checkCancellation()
-            guard let sourceObject = item as? [String: Any] else {
+            guard let object = item as? [String: Any] else {
                 throw ReaderError.invalidSource("批量导入第 \(index + 1) 项不是书源对象")
             }
-            var alias = try inferAlias(from: sourceObject)
-            let current = aliasCount[alias, default: 0]
-            aliasCount[alias] = current + 1
-            if current > 0 {
-                alias = "\(alias)#\(current + 1)"
+            return (try inferAlias(from: object), object)
+        }
+        let reserved = Set(named.map { $0.0 })
+        for (base, object) in named {
+            try Task.checkCancellation()
+            var alias = base
+            if normalized[alias] != nil {
+                var suffix = nextSuffix[base, default: 2]
+                repeat {
+                    alias = "\(base)#\(suffix)"
+                    suffix += 1
+                } while reserved.contains(alias) || normalized[alias] != nil
+                nextSuffix[base] = suffix
             }
-            normalized[alias] = sourceObject
+            normalized[alias] = object
         }
 
         if normalized.isEmpty {

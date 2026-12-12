@@ -129,6 +129,27 @@ struct BackupConsistencyTests {
         }
     }
 
+    @Test func restoreMergesGroupIDsAndKeepsLocalNamesAndOrdinaryPreferencesRestore() async throws {
+        try await withFixture { _, model, defaults in
+            let local = "[{\"id\":\"new-local\",\"name\":\"本机新分组\"},{\"id\":\"shared\",\"name\":\"本机名称\"}]"
+            let remote = "[{\"id\":\"shared\",\"name\":\"旧名称\"},{\"id\":\"backup-only\",\"name\":\"备份分组\"}]"
+            defaults.set(local, forKey: BookshelfCustomGroups.storageKey)
+            defaults.set(1, forKey: "tr_turnPageType")
+            let settings = [BackupSettingRecord(key: BookshelfCustomGroups.storageKey, kind: .string, value: remote),
+                            BackupSettingRecord(key: "tr_turnPageType", kind: .int, value: "3")]
+            let package = BackupPackage(version: BackupConstants.version, exportedAt: Date(), sources: [],
+                readingProgress: [], searchHistory: [], settings: settings)
+            try await model.restoreICloudBackup(package: package)
+            let groups = try BookshelfCustomGroups(json: defaults.string(forKey: BookshelfCustomGroups.storageKey) ?? "").groups
+            #expect(groups.map(\.id) == ["new-local", "shared", "backup-only"])
+            #expect(groups.first { $0.id == "shared" }?.name == "本机名称")
+            #expect(defaults.integer(forKey: "tr_turnPageType") == 3)
+            #expect(BookshelfCustomGroups.resolvedGroupID("new-local", validGroupIDs: Set(groups.map(\.id))) == "new-local")
+            try await model.restoreICloudBackup(package: package)
+            #expect(try BookshelfCustomGroups(json: defaults.string(forKey: BookshelfCustomGroups.storageKey) ?? "").groups == groups)
+        }
+    }
+
     private func withFixture(_ body: @MainActor (Database, MeViewModel, UserDefaults) async throws -> Void) async throws {
         let id = "BackupConsistency-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: id))

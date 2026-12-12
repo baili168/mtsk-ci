@@ -715,6 +715,10 @@ final class SourceLibraryViewModel: ObservableObject {
     func importFromURL(_ urlString: String) async {
         await importFromURL(urlString, download: { url in
             #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue"), url.host == "queue-fail.invalid" {
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                throw URLError(.cannotConnectToHost)
+            }
             if ProcessInfo.processInfo.arguments.contains("-ui-test-slow-source") {
                 if url.host == "slow.invalid" {
                     try await Task.sleep(nanoseconds: 60_000_000_000)

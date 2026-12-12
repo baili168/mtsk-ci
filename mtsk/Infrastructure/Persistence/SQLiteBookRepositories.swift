@@ -319,6 +319,37 @@ actor SQLiteBookAnnotationRepository: BookAnnotationRepositoryProtocol {
         await didSave?()
     }
 
+    /// Repair the cache-revision identity of an otherwise unchanged local TXT note.
+    /// Equal-time restores normally skip writes. This narrow CAS repairs old restores without faking an edit date.
+    @discardableResult
+    func repairRestoredTXTAnchor(original: BookAnnotationEntry, corrected: BookAnnotationEntry) async throws -> Bool {
+        guard original.bookID.hasPrefix("local-book::"), original.id == corrected.id,
+              original.bookID == corrected.bookID, ["", "local"].contains(original.sourceID), corrected.sourceID == "local",
+              original.quoteText == corrected.quoteText, original.prefixContext == corrected.prefixContext,
+              original.suffixContext == corrected.suffixContext, original.noteText == corrected.noteText,
+              original.style == corrected.style, original.color == corrected.color,
+              original.createdAt == corrected.createdAt, original.updatedAt == corrected.updatedAt,
+              original != corrected else { return false }
+        let rows = try await database.query("""
+            UPDATE book_annotations SET source_id = ?, chapter_id = ?, chapter_url = ?, chapter_title = ?,
+                chapter_index = ?, utf16_location = ?, utf16_length = ?
+            WHERE id = ? AND book_id = ? AND source_id = ? AND chapter_id = ? AND chapter_url = ?
+                AND chapter_title = ? AND chapter_index = ? AND utf16_location = ? AND utf16_length = ?
+                AND quote_text = ? AND prefix_context = ? AND suffix_context = ? AND style = ? AND color = ?
+                AND note_text IS ? AND created_at = ? AND updated_at = ?
+            RETURNING id;
+            """, bindings: [
+                .text(corrected.sourceID), .text(corrected.chapterID), .text(corrected.chapterURL), .text(corrected.chapterTitle),
+                .integer(Int64(corrected.chapterIndex)), .integer(Int64(corrected.utf16Location)), .integer(Int64(corrected.utf16Length)),
+                .text(original.id), .text(original.bookID), .text(original.sourceID), .text(original.chapterID), .text(original.chapterURL),
+                .text(original.chapterTitle), .integer(Int64(original.chapterIndex)), .integer(Int64(original.utf16Location)), .integer(Int64(original.utf16Length)),
+                .text(original.quoteText), .text(original.prefixContext), .text(original.suffixContext), .text(original.style.rawValue), .text(original.color.rawValue),
+                original.trimmedNote.map(SQLiteValue.text) ?? .null, .double(original.createdAt.timeIntervalSince1970), .double(original.updatedAt.timeIntervalSince1970)
+            ])
+        if !rows.isEmpty { await didSave?() }
+        return !rows.isEmpty
+    }
+
     static func insertStatement(_ entry: BookAnnotationEntry, onlyIfNewer: Bool = false) -> SQLiteStatement {
         SQLiteStatement(
             """

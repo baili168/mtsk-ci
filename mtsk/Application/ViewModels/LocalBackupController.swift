@@ -37,21 +37,25 @@ final class LocalBackupController: ObservableObject {
     private let makeViewModel: () -> MeViewModel
     let directory: URL
     private let defaults: UserDefaults
+    private let annotationRepository: SQLiteBookAnnotationRepository?
     private var prepared: Prepared?
 
     private struct Prepared {
         let root: URL
         let package: URL
         let data: BackupPackage
+        let books: [LocalBook]
         let summary: LocalBackupRestoreSummary
     }
 
     init(library: LocalBookLibrary, makeViewModel: @escaping () -> MeViewModel,
-         directory: URL = LocalBackupController.defaultDirectory, defaults: UserDefaults = .standard) {
+         directory: URL = LocalBackupController.defaultDirectory, defaults: UserDefaults = .standard,
+         annotationRepository: SQLiteBookAnnotationRepository? = nil) {
         self.library = library
         self.makeViewModel = makeViewModel
         self.directory = directory
         self.defaults = defaults
+        self.annotationRepository = annotationRepository
     }
 
     @discardableResult
@@ -159,11 +163,11 @@ final class LocalBackupController: ObservableObject {
                         booksCount: books.count, bookmarkCount: data.bookData?.bookmarks.count ?? 0,
                         settingsCount: data.settings.count, includesBooks: includesBooks)
                     try Task.checkCancellation()
-                    return (package, data, summary)
+                    return (package, data, summary, books)
                 } catch { try? FileManager.default.removeItem(at: temporary); throw error }
             }
             try Task.checkCancellation()
-            prepared = Prepared(root: temporary, package: value.0, data: value.1, summary: value.2)
+            prepared = Prepared(root: temporary, package: value.0, data: value.1, books: value.3, summary: value.2)
             pendingRestore = value.2
             message = "备份校验完成，请确认恢复内容。"
             return value.2
@@ -187,14 +191,30 @@ final class LocalBackupController: ObservableObject {
                 booksResult = try await LocalBookArchive.restore(from: package.appendingPathComponent(ICloudBackupPackage.booksName), into: library)
             }
             let localBooks = try await library.snapshotForBackup()
+            let annotations = try await LocalBookAnnotationRestore.remap(
+                entries: prepared.data.localBookAnnotations ?? [], archivedBooks: prepared.books,
+                restoredBooks: localBooks, root: library.rootURL)
+            let data = prepared.data
+            let remapped = BackupPackage(version: data.version, exportedAt: data.exportedAt, category: data.category,
+                sources: data.sources, readingProgress: data.readingProgress, searchHistory: data.searchHistory,
+                settings: data.settings, bookData: data.bookData,
+                localBookAnnotations: annotations.entries.isEmpty ? nil : annotations.entries)
             let model = makeViewModel()
-            try await model.restoreICloudBackup(package: prepared.data, localBooks: localBooks)
+            try await model.restoreICloudBackup(package: remapped, localBooks: localBooks)
+            if let annotationRepository {
+                for (original, corrected) in zip(data.localBookAnnotations ?? [], annotations.entries) where original != corrected {
+                    _ = try await annotationRepository.repairRestoredTXTAnchor(original: original, corrected: corrected)
+                }
+            }
             var result = model.actionMessage ?? "阅读数据已恢复。"
             if let booksResult {
                 result += " 本地书籍恢复 \(booksResult.restored) 本，保留已有 \(booksResult.skippedExisting) 本。"
                 if !booksResult.failed.isEmpty {
                     result += " \(booksResult.failed.count) 本未完成，可重试：\(booksResult.failed.prefix(3).joined(separator: "、"))。"
                 }
+            }
+            if annotations.unresolvedCount > 0 {
+                result += " \(annotations.unresolvedCount) 条 TXT 笔记无法唯一核对正文，已保留原记录，未猜测划线位置。"
             }
             message = result
             clearPrepared()
