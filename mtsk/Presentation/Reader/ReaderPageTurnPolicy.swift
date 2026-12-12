@@ -32,6 +32,15 @@ enum ReaderPageTurnPolicy {
     /// Overscroll rubber-banding when nothing can turn that way.
     static let resistanceFactor: CGFloat = 0.25
     static let resistanceCap: CGFloat = 48
+    /// Consecutive taps closer than this skip the page-curl animation so a fast
+    /// reader is not stuck behind several overlapping 0.35s transitions. Slow
+    /// taps keep the animation.
+    static let rapidTapInterval: TimeInterval = 0.35
+
+    static func shouldAnimateTap(now: TimeInterval, lastTap: TimeInterval?) -> Bool {
+        guard let lastTap else { return true }
+        return now - lastTap >= rapidTapInterval
+    }
 
     /// Vertical-dominant drags are never page turns, even if the horizontal
     /// component alone would cross the commit threshold (e.g. dx=40, dy=200).

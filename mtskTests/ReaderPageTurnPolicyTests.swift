@@ -4,6 +4,14 @@ import XCTest
 /// ReaderPageTurnPolicy: release semantics for finger-following turns.
 /// Thresholds mirror the legacy swipe behavior; only the decision table is new.
 final class ReaderPageTurnPolicyTests: XCTestCase {
+    func testRapidTapsSkipTheCurlAnimation() {
+        XCTAssertTrue(ReaderPageTurnPolicy.shouldAnimateTap(now: 100, lastTap: nil))
+        XCTAssertTrue(ReaderPageTurnPolicy.shouldAnimateTap(now: 100.5, lastTap: 100))
+        XCTAssertFalse(ReaderPageTurnPolicy.shouldAnimateTap(now: 100.1, lastTap: 100))
+        XCTAssertFalse(ReaderPageTurnPolicy.shouldAnimateTap(now: 100.34, lastTap: 100))
+        XCTAssertTrue(ReaderPageTurnPolicy.shouldAnimateTap(now: 100.36, lastTap: 100))
+    }
+
     func testThresholdScalesWithWidth() {
         XCTAssertEqual(ReaderPageTurnPolicy.commitThreshold(containerWidth: 375), 187.5, accuracy: 0.001)
         XCTAssertEqual(ReaderPageTurnPolicy.commitThreshold(containerWidth: 200), 100, accuracy: 0.001)

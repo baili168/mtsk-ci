@@ -468,13 +468,23 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             pageDelegate?.pageContainerDidTapCenter(self)
         case 2:
             pageDelegate?.pageContainerDidBeginUserNavigation(self)
-            gotoPreviousPage()
+            gotoPreviousPage(animated: animateTapTurn())
         case 3:
             pageDelegate?.pageContainerDidBeginUserNavigation(self)
-            gotoNextPage()
+            gotoNextPage(animated: animateTapTurn())
         default:
             break
         }
+    }
+
+    /// Rapid consecutive taps skip the curl animation. Queueing an animated
+    /// turn behind every tap made the visible page lag several taps behind and
+    /// then catch up in bursts, which looked like a freeze/jump.
+    private func animateTapTurn() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let animate = ReaderPageTurnPolicy.shouldAnimateTap(now: now, lastTap: lastTapTurnUptime)
+        lastTapTurnUptime = now
+        return animate && pageTurnAnimationEnabled
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -687,6 +697,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     private var pendingAdjacentPages: [Int: [MTSKPageViewModel]]?
     private var pendingNavigation: NavigationRequest?
     private var pendingHighlight: SpeechPresentation?
+    private var lastTapTurnUptime: TimeInterval?
     private var needsPositionReport = false
     private var pendingPositionReportReason: ReaderPositionChangeReason = .userNavigation
     private var activeTransitionReason: ReaderPositionChangeReason = .userNavigation
@@ -991,7 +1002,18 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                 }
                 self.finishProgrammaticTransition(id)
             }
-            guard completed, let model = presentedModel else { return }
+            guard completed, let model = presentedModel else {
+                // A cancelled/interrupted page transition may have already advanced
+                // `currentPageIndex` before UIKit ran it (gotoPageInternal does that).
+                // Keep the index tied to the page actually on screen; otherwise the
+                // next tap starts one page ahead and the following position report
+                // makes the reader jump back.
+                if let visible = self.currentVisiblePageVC?.pageModel,
+                   visible.chapterIndex == self.currentChapterIndex {
+                    self.currentPageIndex = visible.pageIndex
+                }
+                return
+            }
             self.promoteChapterIfNeeded(to: model.chapterIndex, pageIndex: model.pageIndex)
             self.reportPositionUnlessSuperseded(reason: reason)
         }

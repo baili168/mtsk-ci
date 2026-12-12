@@ -236,11 +236,22 @@ final class BookDetailViewModel: ObservableObject {
         )
     }
 
-    /// 视频：选集就是目录，每集正文给播放地址。目录取不到也进原生播放页，由它显示原因、重试或改用网页播放。
+    /// 视频：选集就是目录，每集正文给播放地址。
+    /// 只有真正拿到目录时才进原生播放页；目录失败或为空时返回 nil，让详情页按
+    /// `VideoReaderRoute` 打开网页播放（站点自己的选集/播放器仍可用），而不是停在
+    /// 一个永远“选集加载失败”的原生空壳里。
     func makeVideoPlayerViewModel(webFallback: VideoReaderRoute?, startingAt requested: ChapterItem? = nil) async -> VideoPlayerViewModel? {
         guard supportsVideoReader, let detail else { return nil }
         let seed = await buildReaderSeed(for: detail, loadChapterListImmediately: true)
-        let startChapter = requested.flatMap { pick in seed.chapters.first { $0.id == pick.id } } ?? seed.chapter
+        let playableChapters = seed.chapters.filter {
+            !$0.isVolume && !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard seed.tocError == nil, !seed.tocEmpty, !playableChapters.isEmpty else {
+            accessFailure = SourceAccessFailure.from(seed.tocError)
+            errorMessage = seed.blockedMessage(action: "播放")
+            return nil
+        }
+        let startChapter = requested.flatMap { pick in playableChapters.first { $0.id == pick.id } } ?? playableChapters[0]
         let resolver = ResolveVideoStreamUseCase(
             fetchChapterContentUseCase: fetchChapterContentUseCase,
             sourceRepository: sourceRepository
@@ -253,7 +264,7 @@ final class BookDetailViewModel: ObservableObject {
             bookDetailURL: detail.url ?? item.detailUrl,
             sourceName: detail.sourceName,
             chapter: startChapter,
-            chapters: seed.isBlocked ? [] : seed.chapters,
+            chapters: playableChapters,
             chapterListLoader: { try await seed.chapterListLoader(false, nil) },
             webFallback: webFallback,
             saveReadingProgressUseCase: saveReadingProgressUseCase,
