@@ -117,9 +117,16 @@ struct LocalBackupPage: View {
                     }, onCancel: { modal = nil }
                 )
             case .export(let record):
-                LocalBackupExportPicker(url: record.url) { saved in
-                    controller.message = saved ? "备份已导出，本地副本仍保留。" : "已取消导出，本地备份未删除。"
-                    modal = nil
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("保存备份副本").font(.headline)
+                        Spacer()
+                        Button("取消导出") { finishExport(saved: false) }
+                            .accessibilityIdentifier("local.backup.cancelExport")
+                    }
+                    .padding()
+                    Divider()
+                    LocalBackupExportPicker(url: record.url) { finishExport(saved: $0) }
                 }
             case .summary(let value):
                 restorePreview(value)
@@ -171,6 +178,11 @@ struct LocalBackupPage: View {
         .interactiveDismissDisabled(controller.isWorking)
     }
 
+    private func finishExport(saved: Bool) {
+        controller.message = saved ? "备份已导出，本地副本仍保留。" : "已取消导出，本地备份未删除。"
+        modal = nil
+    }
+
     private func finishModal() {
         exporting = false
         guard let url = queuedRestore else { controller.cancelRestore(); return }
@@ -199,6 +211,8 @@ struct LocalBackupPage: View {
 }
 
 private struct LocalBackupExportPicker: UIViewControllerRepresentable {
+    // UIDocumentPicker's system Cancel label varies by locale and can disappear during launch.
+    // The coordinator still receives the dismissal callback in either case.
     let url: URL
     let completion: (Bool) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(completion) }
