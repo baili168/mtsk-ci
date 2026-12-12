@@ -520,7 +520,11 @@ struct RootView: View {
                 case .readingHistory:
                     makeReadingHistoryView()
                 case .cloudBackup:
+                    #if SELF_SIGNED_FULL_ACCESS
+                    LocalBackupPage(controller: container.localBackupController)
+                    #else
                     CloudBackupPage(viewModel: makeMeViewModel(), localLibrary: localBookLibrary)
+                    #endif
                 case .announcement:
                     AnnouncementPage()
                 case .about:

@@ -253,6 +253,12 @@
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
+            <key>UTTypeIdentifier</key><string>com.mantou.mtsk.full-backup</string>
+            <key>UTTypeDescription</key><string>红笺墨语完整备份</string>
+            <key>UTTypeConformsTo</key><array><string>public.zip-archive</string><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>mtskfull</string></array></dict>
+        </dict>
+		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.zip-archive</string>

@@ -321,7 +321,7 @@ struct DrawerSidebar: View {
         case .readingHistory:
             return String(localized: "阅读足迹")
         case .cloudBackup:
-            return String(localized: "云备份")
+            return PremiumBuildPolicy.current == .selfSigned ? String(localized: "备份与恢复") : String(localized: "云备份")
         case .siteManager:
             return String(localized: "站点管理")
         case .coverMode:

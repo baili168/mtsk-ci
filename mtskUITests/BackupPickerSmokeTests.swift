@@ -2,34 +2,45 @@ import XCTest
 
 final class BackupPickerSmokeTests: XCTestCase {
     @MainActor
-    func testFolderPickerOpensAgainAfterCancellation() {
+    func testLocalBackupCreateExportCancelAndRestorePreview() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation"]
-        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "folder-picker-\(UUID()).sqlite"
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "local-backup-ui-\(UUID()).sqlite"
         app.launchInSimplifiedChinese()
         defer { app.terminate() }
-        for id in ["root.drawer.button", "drawer.cloudBackup"] {
+        func tap(_ id: String) {
             let button = app.buttons[id].firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 12), id)
+            let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                button.exists && button.isHittable && button.isEnabled
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 20), .completed, id)
             button.tap()
         }
-        let choose = app.buttons["folder.backup.choose"].firstMatch
+        tap("root.drawer.button")
+        tap("drawer.cloudBackup")
         let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel", "关闭", "Close"])).firstMatch
         for _ in 0..<2 {
-            let available = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                choose.exists && choose.isHittable && choose.isEnabled
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 12), .completed)
-            choose.tap()
-            guard cancel.waitForExistence(timeout: 20) else {
-                print(app.debugDescription)
-                XCTFail("No system document picker after tapping folder.backup.choose")
-                return
-            }
+            tap("local.backup.import")
+            XCTAssertTrue(cancel.waitForExistence(timeout: 20))
             cancel.tap()
             XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
         }
-        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        tap("local.backup.create")
+        let export = app.buttons["local.backup.export"].firstMatch
+        XCTAssertTrue(export.waitForExistence(timeout: 45))
+        tap("local.backup.export")
+        XCTAssertTrue(cancel.waitForExistence(timeout: 20))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(export.waitForExistence(timeout: 8), "Export cancellation must keep the local snapshot")
+        tap("local.backup.restore")
+        tap("local.backup.cancelRestore")
+        XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForNonExistence(timeout: 8))
+        tap("local.backup.restore")
+        tap("local.backup.confirm")
+        XCTAssertTrue(app.buttons["local.backup.confirm"].waitForNonExistence(timeout: 30))
+        XCTAssertTrue(export.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.state, .runningForeground)
     }
 }

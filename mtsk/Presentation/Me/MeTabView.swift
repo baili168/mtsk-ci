@@ -193,7 +193,11 @@ struct MeTabView: View {
             case .cacheManagement:
                 CacheManagementPage(viewModel: viewModel)
             case .cloudBackup:
+                #if SELF_SIGNED_FULL_ACCESS
+                LocalBackupPage(controller: container.localBackupController)
+                #else
                 CloudBackupPage(viewModel: viewModel, localLibrary: localLibrary)
+                #endif
             case .about:
                 AboutPage(viewModel: viewModel)
             case .readingStats:
@@ -1417,7 +1421,7 @@ struct CloudBackupPage: View {
         backupList
         .appReadableListWidth()
         .inkScrollBackground()
-        .navigationTitle("云备份")
+        .navigationTitle(PremiumBuildPolicy.current == .selfSigned ? "分类备份与 WebDAV" : "云备份")
         .navigationBarTitleDisplayMode(.inline)
         .hidesNavigationBarCompat(false)
         .disabled(isICloudWorking || restoringLibrary)
@@ -1537,10 +1541,7 @@ struct CloudBackupPage: View {
 
     private var backupList: some View {
         List {
-            #if SELF_SIGNED_FULL_ACCESS
-            FolderBackupSection(controller: container.iCloudBackupController) { picker = .folder }
-                .disabled(viewModel.isSyncingBackup)
-            #else
+            #if !SELF_SIGNED_FULL_ACCESS
             ICloudBackupSection(controller: container.iCloudBackupController)
                 .disabled(viewModel.isSyncingBackup)
             CloudReadingSyncSection()

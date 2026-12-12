@@ -209,6 +209,7 @@ struct StoredZipWriter {
         var crc = StreamingCRC32()
         var size: Int64 = 0
         while true {
+            try Task.checkCancellation()
             let count: Int = try autoreleasepool {
                 guard let chunk = try reader.read(upToCount: 1 << 20), !chunk.isEmpty else { return 0 }
                 crc.update(chunk)
@@ -221,6 +222,7 @@ struct StoredZipWriter {
         let handle = self.handle
         try addEntry(name: name, crc: crc.value, size: size) {
             while true {
+                try Task.checkCancellation()
                 let wrote: Bool = try autoreleasepool {
                     guard let chunk = try reader.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
                     try handle.write(contentsOf: chunk)

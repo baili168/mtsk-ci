@@ -486,7 +486,7 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
         case .cacheManagement:
             return String(localized: "缓存管理")
         case .cloudBackup:
-            return String(localized: "云备份")
+            return PremiumBuildPolicy.current == .selfSigned ? String(localized: "备份与恢复") : String(localized: "云备份")
         case .about:
             return String(localized: "关于我们")
         case .readingStats:
@@ -511,7 +511,7 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
         case .cacheManagement:
             return String(localized: "正文缓存、封面缓存与搜索历史")
         case .cloudBackup:
-            return String(localized: "自动备份、增量备份与同步状态")
+            return PremiumBuildPolicy.current == .selfSigned ? String(localized: "创建本地完整备份、导出与恢复") : String(localized: "自动备份、增量备份与同步状态")
         case .about:
             return String(localized: "应用说明、数据目录与版本信息")
         case .readingStats:

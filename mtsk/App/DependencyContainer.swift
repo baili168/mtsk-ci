@@ -101,6 +101,17 @@ final class DependencyContainer: ObservableObject {
         )
         return ICloudBackupController(library: localBookLibrary, gate: premiumGate, makeViewModel: { viewModel })
     }()
+    lazy var localBackupController = LocalBackupController(library: localBookLibrary, makeViewModel: { [unowned self] in
+        MeViewModel(
+            sourceRepository: self.sourceRepository, cacheRepository: self.cacheRepository,
+            progressRepository: self.progressRepository, coverStore: self.coverStore,
+            fetchSearchHistoryUseCase: self.fetchSearchHistoryUseCase, saveSearchHistoryUseCase: self.saveSearchHistoryUseCase,
+            fetchBookDetailUseCase: self.fetchBookDetailUseCase, fetchChapterListUseCase: self.fetchChapterListUseCase,
+            fetchChapterContentUseCase: self.fetchChapterContentUseCase, appLogger: self.logger,
+            bookDataStore: self.backupBookDataStore, premiumGate: self.premiumGate
+        )
+    })
+
     // MARK: - Eager (lightweight, needed for bookshelf display)
 
     let cryptoBridge: CryptoBridge

@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UIKit
+import BackgroundTasks
 
 @main
 struct mtskApp: App {
@@ -88,7 +89,12 @@ struct mtskApp: App {
         #endif
         if !isUITesting {
             WebDAVBackgroundSyncScheduler.shared.register(container: container)
+            #if !SELF_SIGNED_FULL_ACCESS
             ICloudBackupScheduler.shared.register(controller: container.iCloudBackupController)
+            #else
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: ICloudBackupScheduler.taskIdentifier)
+            UserDefaults.standard.set(false, forKey: ICloudBackupController.automaticKey)
+            #endif
             BookshelfUpdateNotificationService.shared.installDelegate()
             BookshelfBackgroundRefreshScheduler.shared.register(container: container)
             MainThreadStallMonitor.shared.start(logger: container.logger)
@@ -158,13 +164,15 @@ struct mtskApp: App {
                 .task {
                     guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
                           !ProcessInfo.processInfo.arguments.contains("-ui-testing") else { return }
+                    #if !SELF_SIGNED_FULL_ACCESS
                     _ = await container.iCloudBackupController.automaticBackupIfNeeded()
+                    #endif
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
                           !ProcessInfo.processInfo.arguments.contains("-ui-testing") else { return }
-                    Task { _ = await container.iCloudBackupController.automaticBackupIfNeeded() }
                     #if !SELF_SIGNED_FULL_ACCESS
+                    Task { _ = await container.iCloudBackupController.automaticBackupIfNeeded() }
                     // CloudKit 多端同步 PR7：没有静默推送唤醒拉取，回到前台是最主要的拉取时机；
                     // syncNow() 内部已经判断了 isEnabled，用户没打开开关时这里是空操作。
                     Task { await CloudKitReadingSyncEngine.shared.syncNow() }
