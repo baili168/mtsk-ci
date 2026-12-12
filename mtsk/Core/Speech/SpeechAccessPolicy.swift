@@ -177,7 +177,7 @@ enum SpeechAccessPolicy {
         }
     }
 
-    static func systemFallbackProfile(in profiles: [TTSProviderProfile]) -> TTSProviderProfile {
+    nonisolated static func systemFallbackProfile(in profiles: [TTSProviderProfile]) -> TTSProviderProfile {
         profiles.first(where: { $0.kind == .system && $0.isEnabled })
             ?? profiles.first(where: { $0.kind == .system })
             ?? .defaultSystem

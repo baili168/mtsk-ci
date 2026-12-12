@@ -1,3 +1,7 @@
+#if SELF_SIGNED_FULL_ACCESS
+// The dependency container keeps its common initializer, with no widget implementation to inject.
+enum ReadingWidgetPublisher {}
+#else
 import Foundation
 import UIKit
 import WidgetKit
@@ -124,3 +128,4 @@ final class ReadingWidgetPublisher {
             localPath: custom ?? (online.coverLocalPath.isEmpty ? nil : online.coverLocalPath))
     }
 }
+#endif

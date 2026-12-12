@@ -8,7 +8,9 @@
 //
 
 import Foundation
+#if !SELF_SIGNED_FULL_ACCESS
 import StoreKit
+#endif
 
 /// 一笔交易里决定权益所需的字段。
 struct PremiumTransactionSnapshot: Sendable, Equatable {
@@ -91,6 +93,20 @@ extension PremiumStoreClient {
     func lifetimeRevocations() async -> [LifetimePurchaseRecord] { [] }
 }
 
+#if SELF_SIGNED_FULL_ACCESS
+/// The existing self-signed policy resolves access locally. This client never delivers a transaction.
+struct StoreKitPremiumClient: PremiumStoreClient {
+    func loadProducts(ids: [String]) async throws -> [PremiumProductInfo] { [] }
+    func currentEntitlements() async -> [PremiumTransactionSnapshot] { [] }
+    func transactionUpdates() -> AsyncStream<PremiumTransactionDelivery> {
+        AsyncStream { $0.finish() }
+    }
+    func purchase(productID: String) async throws -> PremiumPurchaseOutcome {
+        throw PremiumStoreError.productUnavailable(productID)
+    }
+    func sync() async throws { throw PremiumStoreError.productUnavailable("") }
+}
+#else
 /// 真实的 StoreKit 2 实现。
 actor StoreKitPremiumClient: PremiumStoreClient {
     private var productsByID: [String: Product] = [:]
@@ -248,3 +264,4 @@ actor StoreKitPremiumClient: PremiumStoreClient {
         return "每 \(value) \(counter)"
     }
 }
+#endif

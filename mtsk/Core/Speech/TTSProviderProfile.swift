@@ -43,6 +43,15 @@ enum TTSProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    /// Keep decoding legacy `.localModel` profiles even in builds without the inference library.
+    var isAvailableInBuild: Bool {
+        #if canImport(SherpaOnnx)
+        return true
+        #else
+        return self != .localModel
+        #endif
+    }
+
     var isCloudProvider: Bool {
         self != .system && self != .localModel
     }

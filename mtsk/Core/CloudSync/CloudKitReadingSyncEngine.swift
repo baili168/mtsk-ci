@@ -1,3 +1,4 @@
+#if !SELF_SIGNED_FULL_ACCESS
 import CloudKit
 import Foundation
 
@@ -219,3 +220,4 @@ final class CloudKitReadingSyncEngine: ObservableObject {
         }
     }
 }
+#endif

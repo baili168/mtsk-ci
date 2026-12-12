@@ -257,7 +257,11 @@ struct VoicePackManagerView: View {
                 }
             } label: {
                 HStack {
+                    #if canImport(SherpaOnnx)
                     Label("从本地文件导入 (.json / .zip / .mtskvoice)", systemImage: "doc.badge.plus")
+                    #else
+                    Label("从本地文件导入语音包 (.json)", systemImage: "doc.badge.plus")
+                    #endif
                     if !allowsCustomThirdParty {
                         Spacer()
                         PremiumFeatureBadge()
@@ -269,7 +273,7 @@ struct VoicePackManagerView: View {
             if importCoordinator.isLoading {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("正在解析或解压语音包…")
+                    Text("正在解析语音包…")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -283,7 +287,14 @@ struct VoicePackManagerView: View {
         } header: {
             Text("导入语音包")
         } footer: {
+            #if canImport(SherpaOnnx)
             Text("支持阅读（Legado）httpTTS JSON、legado://import/httpTTS?src=… 链接，以及离线 Piper / VITS / Matcha / Kokoro (.zip / .tar.bz2 / .mtskvoice) 模型包。")
+            #else
+            Text("支持阅读（Legado）HttpTTS、红笺语音包 JSON 和语音包链接。")
+            if store.profiles.contains(where: { $0.kind == .localModel }) {
+                Text("已保留原有离线模型文件和配置。此版本使用 iOS 系统语音替代离线模型。")
+            }
+            #endif
         }
     }
 
@@ -521,6 +532,7 @@ struct VoicePackManagerView: View {
     }
 
     private static var importableFileContentTypes: [UTType] {
+        #if canImport(SherpaOnnx)
         var types: [UTType] = [.json, .zip, .bz2, .gzip, .archive]
         if let mtskVoice = UTType(filenameExtension: VoicePackArchiveInstaller.fileExtension) {
             types.append(mtskVoice)
@@ -529,6 +541,9 @@ struct VoicePackManagerView: View {
             types.append(tar)
         }
         return types
+        #else
+        return [.json]
+        #endif
     }
 
     private func activatePack(_ pack: TTSProviderProfile) {

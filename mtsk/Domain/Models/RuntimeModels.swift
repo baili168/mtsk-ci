@@ -1295,12 +1295,33 @@ struct SourceImportPreview: Hashable, Sendable {
     }
 
     let items: [Item]
-    var skipped: [Skipped] = []
-    var replacementRules: ReaderFilterRuleCodec.ImportPreview? = nil
+    let skipped: [Skipped]
+    let replacementRules: ReaderFilterRuleCodec.ImportPreview?
+    private let formats: [SourceFormat: Int]
+    let newCount: Int
+    let updateCount: Int
+    var unchangedCount: Int { items.count - newCount - updateCount }
 
-    func count(of format: SourceFormat) -> Int {
-        items.filter { $0.format == format }.count
+    init(items: [Item], skipped: [Skipped] = [], replacementRules: ReaderFilterRuleCodec.ImportPreview? = nil) {
+        self.items = items
+        self.skipped = skipped
+        self.replacementRules = replacementRules
+        var counts: [SourceFormat: Int] = [:]
+        var added = 0, updated = 0
+        for item in items {
+            counts[item.format, default: 0] += 1
+            switch item.status {
+            case .new: added += 1
+            case .update: updated += 1
+            case .unchanged: break
+            }
+        }
+        formats = counts
+        newCount = added
+        updateCount = updated
     }
+
+    func count(of format: SourceFormat) -> Int { formats[format, default: 0] }
 
     /// 跳过原因按类归并，最多的在前：「http 地址 328 个」这样一眼能看懂。
     var skippedReasonSummary: [(reason: String, count: Int)] {
@@ -1314,18 +1335,6 @@ struct SourceImportPreview: Hashable, Sendable {
         if reason.contains("editor-safe") || reason.contains("香色传输配置") { return "规则格式不规范" }
         if reason.contains("not dictionary") || reason.contains("not valid JSON") { return "不是有效的书源" }
         return "其他原因"
-    }
-
-    var newCount: Int {
-        items.filter { $0.status == .new }.count
-    }
-
-    var updateCount: Int {
-        items.filter { $0.status == .update }.count
-    }
-
-    var unchangedCount: Int {
-        items.filter { $0.status == .unchanged }.count
     }
 }
 

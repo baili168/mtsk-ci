@@ -7,11 +7,29 @@
 
 import SwiftUI
 
+/// Keep edits local to the sheet. A long paste must not rebuild the underlying site table.
+@MainActor
+final class SourceImportDraft {
+    var text = ""
+    var preparation: Task<Void, Never>?
+    func cancel() {
+        preparation?.cancel()
+        preparation = nil
+    }
+}
+
 /// 文件和 URL 的解析结果在同一张表单内切换，不依赖弹窗收起动画的时长。
 struct SourceImportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: SourceLibraryViewModel
-    @Binding var urlText: String
+    let draft: SourceImportDraft
+    @State private var urlText: String
+
+    init(viewModel: SourceLibraryViewModel, draft: SourceImportDraft) {
+        self.viewModel = viewModel
+        self.draft = draft
+        _urlText = State(initialValue: draft.text)
+    }
     private enum InputSheet: String, Identifiable {
         case files, scanner
         var id: String { rawValue }
@@ -19,7 +37,6 @@ struct SourceImportSheet: View {
     @State private var inputSheet: InputSheet?
     @State private var errorMessage: String?
     @State private var scanMessage: String?
-    @State private var preparation: Task<Void, Never>?
     @FocusState private var editing: Bool
 
     var body: some View {
@@ -27,7 +44,7 @@ struct SourceImportSheet: View {
             if let preview = viewModel.importPreview {
                 SourceImportPreviewSheet(
                     preview: preview, isImporting: viewModel.isImporting,
-                    onCancel: { dismiss() },
+                    onCancel: cancelAndDismiss,
                     onImport: { aliases in
                         Task {
                             errorMessage = nil
@@ -41,7 +58,8 @@ struct SourceImportSheet: View {
                 importOptions
             }
         }
-        .interactiveDismissDisabled(viewModel.isImporting)
+        .interactiveDismissDisabled(viewModel.isCommittingImport)
+        .onChangeCompat(of: urlText) { draft.text = $0 }
         .safeAreaInset(edge: .top, spacing: 0) { feedback }
         .sheet(item: $inputSheet) { sheet in
             switch sheet {
@@ -66,7 +84,7 @@ struct SourceImportSheet: View {
         let warnings = viewModel.importWarnings.filter { $0 != errorMessage }
         if errorMessage != nil || !warnings.isEmpty {
             ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
+                LazyVStack(alignment: .leading, spacing: 5) {
                     if let errorMessage {
                         Text(errorMessage).accessibilityIdentifier("source.import.error")
                     }
@@ -125,12 +143,13 @@ struct SourceImportSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .disabled(viewModel.isImporting)
-            if let progress = viewModel.importProgress { Text(progress).font(.footnote).lineLimit(2) }
+            if let progress = viewModel.importProgress {
+                Text(progress).font(.footnote).lineLimit(2).accessibilityIdentifier("source.import.progress")
+            }
             HStack(spacing: AppSpacing.compact) {
-                Button(viewModel.isImporting ? "停止解析" : "取消") {
-                    if let preparation { preparation.cancel() } else { dismiss() }
-                }.buttonStyle(AppSecondaryButtonStyle()).frame(maxWidth: .infinity)
-                    .disabled(viewModel.isImporting && preparation == nil)
+                Button("取消", action: cancelAndDismiss)
+                    .buttonStyle(AppSecondaryButtonStyle()).frame(maxWidth: .infinity)
+                    .disabled(viewModel.isCommittingImport)
                     .accessibilityIdentifier("source.import.cancel.button")
                 Button {
                     let input = urlText
@@ -147,6 +166,16 @@ struct SourceImportSheet: View {
         .padding(AppSpacing.large)
     }
 
+    private func cancelAndDismiss() {
+        guard !viewModel.isCommittingImport else { return }
+        editing = false
+        draft.text = urlText
+        draft.cancel()
+        dismiss()
+        // The parent releases the preview after the dismissal animation, avoiding a flash of the editor.
+        viewModel.cancelPreparation()
+    }
+
     private func resetFeedback() {
         errorMessage = nil
         scanMessage = nil
@@ -160,12 +189,14 @@ struct SourceImportSheet: View {
     }
 
     private func prepare(_ operation: @escaping @MainActor () async -> Void) {
-        guard preparation == nil, !viewModel.isImporting else { return }
+        guard draft.preparation == nil, !viewModel.isImporting else { return }
         editing = false
         resetFeedback()
-        preparation = Task { @MainActor in
-            defer { preparation = nil }
+        draft.preparation = Task { @MainActor in
+            guard !Task.isCancelled else { return }
             await operation()
+            guard !Task.isCancelled else { return }
+            draft.preparation = nil
             errorMessage = viewModel.errorMessage
         }
     }
@@ -213,7 +244,9 @@ struct SourceImportPreviewSheet: View {
     let onCancel: () -> Void
     let onImport: (Set<String>) -> Void
 
-    @State private var selectedItemIDs: Set<String>
+    // The common case (all selected) requires no identifier set, even for very large lists.
+    @State private var selectByDefault = true
+    @State private var exceptions: Set<String> = []
 
     init(
         preview: SourceImportPreview,
@@ -225,19 +258,14 @@ struct SourceImportPreviewSheet: View {
         self.isImporting = isImporting
         self.onCancel = onCancel
         self.onImport = onImport
-        _selectedItemIDs = State(initialValue: Set(preview.items.map(\.id)))
     }
 
-    private var allItemIDs: Set<String> {
-        Set(preview.items.map(\.id))
-    }
+    private func isSelected(_ id: String) -> Bool { selectByDefault != exceptions.contains(id) }
+    private var selectedCount: Int { selectByDefault ? preview.items.count - exceptions.count : exceptions.count }
+    private var isAllSelected: Bool { selectedCount == preview.items.count }
 
     private var selectedAliases: Set<String> {
-        Set(preview.items.filter { selectedItemIDs.contains($0.id) }.map(\.selectionAlias))
-    }
-
-    private var isAllSelected: Bool {
-        selectedItemIDs.count == preview.items.count
+        Set(preview.items.lazy.filter { isSelected($0.id) }.map(\.selectionAlias))
     }
 
     /// 两种以上格式时才列：「香色 753 · 阅读 86」。
@@ -297,7 +325,7 @@ struct SourceImportPreviewSheet: View {
                     ForEach(preview.items) { item in
                         SourceImportPreviewRow(
                             item: item,
-                            isSelected: selectedItemIDs.contains(item.id)
+                            isSelected: isSelected(item.id)
                         ) {
                             toggle(item.id)
                         }
@@ -307,12 +335,13 @@ struct SourceImportPreviewSheet: View {
 
                 VStack(spacing: AppSpacing.compact) {
                     HStack {
-                        Text("已选 \(selectedItemIDs.count) 个")
+                        Text("已选 \(selectedCount) 个")
                             .appFont(size: 13, weight: .semibold)
                             .foregroundStyle(Color.secondary)
                         Spacer()
                         Button(isAllSelected ? "取消全选" : "全选") {
-                            selectedItemIDs = isAllSelected ? [] : allItemIDs
+                            selectByDefault = !isAllSelected
+                            exceptions.removeAll()
                         }
                         .appFont(size: 13, weight: .semibold)
                         .foregroundStyle(XiangseStyle.accent)
@@ -320,6 +349,7 @@ struct SourceImportPreviewSheet: View {
 
                     HStack(spacing: AppSpacing.compact) {
                         Button("取消", action: onCancel)
+                            .accessibilityIdentifier("source.import.preview.cancel")
                             .buttonStyle(AppSecondaryButtonStyle())
                             .frame(maxWidth: .infinity)
 
@@ -335,8 +365,8 @@ struct SourceImportPreviewSheet: View {
                             }
                         }
                         .buttonStyle(AppPrimaryButtonStyle())
-                        .opacity(selectedItemIDs.isEmpty ? 0.45 : 1)
-                        .disabled(selectedItemIDs.isEmpty || isImporting)
+                        .opacity(selectedCount == 0 ? 0.45 : 1)
+                        .disabled(selectedCount == 0 || isImporting)
                         .accessibilityIdentifier("source.import.confirmSelected.button")
                     }
                 }
@@ -356,11 +386,7 @@ struct SourceImportPreviewSheet: View {
     }
 
     private func toggle(_ itemID: String) {
-        if selectedItemIDs.contains(itemID) {
-            selectedItemIDs.remove(itemID)
-        } else {
-            selectedItemIDs.insert(itemID)
-        }
+        if !exceptions.insert(itemID).inserted { exceptions.remove(itemID) }
     }
 }
 

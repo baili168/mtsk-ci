@@ -38,6 +38,8 @@ def add_directory(ipa, directory, prefix):
             info = plistlib.loads(data)
             for key in REMOVED_KEYS:
                 info.pop(key, None)
+            scenes = info.get("UIApplicationSceneManifest", {}).get("UISceneConfigurations", {})
+            scenes.pop("CPTemplateApplicationSceneSessionRoleApplication", None)
             fmt = plistlib.FMT_BINARY if data.startswith(b"bplist00") else plistlib.FMT_XML
             ipa.writestr(zipfile.ZipInfo.from_file(path, name),
                          plistlib.dumps(info, fmt=fmt, sort_keys=False),

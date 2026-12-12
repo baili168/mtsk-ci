@@ -6,6 +6,7 @@
 //  and Sherpa-ONNX via `OfflineTTSRuntime`.
 //
 
+#if canImport(SherpaOnnx)
 import Foundation
 
 final class LocalModelTTSProvider: TTSProvider, @unchecked Sendable {
@@ -131,3 +132,4 @@ final class LocalModelTTSProvider: TTSProvider, @unchecked Sendable {
         return max(0, defaultSID)
     }
 }
+#endif

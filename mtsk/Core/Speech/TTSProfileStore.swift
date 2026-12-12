@@ -56,7 +56,10 @@ final class TTSProfileStore: ObservableObject {
     }
 
     var activeProfile: TTSProviderProfile {
-        profiles.first(where: { $0.id == activeProfileID }) ?? profiles.first ?? .defaultSystem
+        if let profile = profiles.first(where: { $0.id == activeProfileID }), profile.kind.isAvailableInBuild {
+            return profile
+        }
+        return SpeechAccessPolicy.systemFallbackProfile(in: profiles)
     }
 
     init(
@@ -96,16 +99,20 @@ final class TTSProfileStore: ObservableObject {
            loaded[index].voice.isEmpty || loaded[index].voice == "zh-CN" {
             loaded[index].voice = voice
         }
+        // Keep legacy profiles and their installed files intact so a full build can still use them.
+        if !loaded.contains(where: { $0.kind == .system }), loaded.contains(where: { !$0.kind.isAvailableInBuild }) {
+            loaded.insert(.defaultSystem, at: 0)
+        }
         Self.installOfficialProfile(into: &loaded)
         self.profiles = loaded
 
         if let savedIDString = defaults.string(forKey: Key.activeProfileID),
            let uuid = UUID(uuidString: savedIDString),
-           loaded.contains(where: { $0.id == uuid }) {
+           loaded.contains(where: { $0.id == uuid && $0.kind.isAvailableInBuild }) {
             self.activeProfileID = uuid
         } else {
-            // Default to System voice if available, otherwise first
-            let systemProfile = loaded.first(where: { $0.kind == .system })
+            let systemProfile = loaded.first(where: { $0.kind == .system && $0.isEnabled })
+                ?? loaded.first(where: { $0.kind == .system })
             self.activeProfileID = systemProfile?.id ?? loaded.first?.id ?? TTSProviderProfile.defaultSystem.id
         }
 
@@ -136,6 +143,10 @@ final class TTSProfileStore: ObservableObject {
     }
 
     func selectProfile(_ profile: TTSProviderProfile) {
+        guard profile.kind.isAvailableInBuild else {
+            activeProfileID = SpeechAccessPolicy.systemFallbackProfile(in: profiles).id
+            return
+        }
         if profile.accessTier == .customThirdParty,
            !SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()) {
             return
@@ -144,6 +155,7 @@ final class TTSProfileStore: ObservableObject {
     }
 
     func selectProfileValidated(_ profile: TTSProviderProfile) throws {
+        guard profile.kind.isAvailableInBuild else { throw TTSServiceError.unconfigured("此版本不支持本地离线模型，请选择系统语音或在线服务。") }
         if profile.accessTier == .customThirdParty {
             try SpeechAccessPolicy.requireCustomThirdPartyTTS(gate: premiumGateProvider())
         }
@@ -163,6 +175,7 @@ final class TTSProfileStore: ObservableObject {
     }
 
     func selectKind(_ kind: TTSProviderKind) {
+        guard kind.isAvailableInBuild else { selectProfile(.defaultSystem); return }
         if kind != .system,
            !SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()) {
             return
@@ -189,7 +202,7 @@ final class TTSProfileStore: ObservableObject {
     }
 
     var importedVoicePacks: [TTSProviderProfile] {
-        profiles.filter(\.isImportedVoicePack)
+        profiles.filter { $0.isImportedVoicePack && $0.kind.isAvailableInBuild }
     }
 
     struct VoicePackImportApplyResult: Equatable, Sendable {
@@ -211,7 +224,7 @@ final class TTSProfileStore: ObservableObject {
         guard SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()) else {
             return VoicePackImportApplyResult(added: 0, updated: 0, activeUpdated: false, firstImportedProfile: nil)
         }
-        let chosen = items.filter { selectedIDs.contains($0.id) }
+        let chosen = items.filter { selectedIDs.contains($0.id) && $0.candidate.profile.kind.isAvailableInBuild }
         guard !chosen.isEmpty else {
             return VoicePackImportApplyResult(added: 0, updated: 0, activeUpdated: false, firstImportedProfile: nil)
         }
@@ -361,6 +374,7 @@ final class TTSProfileStore: ObservableObject {
         _ draft: SettingsDraft,
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
     ) throws {
+        guard draft.kind.isAvailableInBuild else { throw TTSServiceError.unconfigured("此版本不支持本地离线模型，请选择系统语音或在线服务。") }
         if draft.kind != .system {
             try SpeechAccessPolicy.requireCustomThirdPartyTTS(gate: premiumGateProvider())
         }

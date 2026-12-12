@@ -622,7 +622,7 @@ struct SpeechRoleEditor: View {
         return edited.profile(in: profiles.profiles, fallback: fallback ?? profiles.activeProfile)
     }
     private var availableProfiles: [TTSProviderProfile] {
-        let enabled = profiles.profiles.filter(\.isEnabled)
+        let enabled = profiles.profiles.filter { $0.isEnabled && $0.kind.isAvailableInBuild }
         return enabled.contains { $0.id == TTSProviderProfile.defaultSystem.id } ? enabled : [.defaultSystem] + enabled
     }
 
@@ -712,7 +712,11 @@ struct SpeechRoleEditor: View {
                     Text(profile.name).tag(Optional(profile.id))
                 }
                 if let id = role.profileID, !availableProfiles.contains(where: { $0.id == id }) {
-                    Text("原配置已删除或停用").tag(Optional(id))
+                    if profiles.profiles.contains(where: { $0.id == id && !$0.kind.isAvailableInBuild }) {
+                        Text("本地模型不可用，改用系统语音").tag(Optional(id))
+                    } else {
+                        Text("原配置已删除或停用").tag(Optional(id))
+                    }
                 }
             }
             .accessibilityIdentifier("speech.roles.provider")

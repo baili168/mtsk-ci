@@ -7,6 +7,7 @@
 //  默认关闭，和 iCloud 备份一样需要 Pro（同一个「iCloud 相关」权益桶）。
 //
 
+#if !SELF_SIGNED_FULL_ACCESS
 import SwiftUI
 
 struct CloudReadingSyncSection: View {
@@ -84,3 +85,4 @@ struct CloudReadingSyncSection: View {
         }
     }
 }
+#endif

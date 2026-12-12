@@ -10,6 +10,26 @@
 //
 
 import SwiftUI
+#if SELF_SIGNED_FULL_ACCESS
+/// Keep the gate's existing presentation and dismissal callbacks, with no store actions.
+struct PremiumPaywallView: View {
+    @ObservedObject var store: EntitlementStore
+    var highlightedFeature: PremiumFeature?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let highlightedFeature, !store.isUnlocked(highlightedFeature) {
+                Text("「\(highlightedFeature.title)」暂不可用。")
+            } else {
+                Text(store.proStatusText)
+            }
+            Text("此版本不提供应用内购买。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .navigationTitle("自签版")
+    }
+}
+#else
 import StoreKit
 #if canImport(UIKit)
 import UIKit
@@ -295,3 +315,4 @@ enum PremiumStoreSheets {
     }
     #endif
 }
+#endif

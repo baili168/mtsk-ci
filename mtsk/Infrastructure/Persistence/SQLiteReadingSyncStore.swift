@@ -1,3 +1,4 @@
+#if !SELF_SIGNED_FULL_ACCESS
 import CloudKit
 import Foundation
 
@@ -57,3 +58,4 @@ struct SQLiteReadingSyncStore: Sendable {
         try await database.execute("DELETE FROM cloud_reading_versions WHERE account = ?;", bindings: [.text(account)])
     }
 }
+#endif

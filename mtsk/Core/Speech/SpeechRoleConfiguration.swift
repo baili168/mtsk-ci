@@ -50,6 +50,8 @@ struct SpeechRole: Identifiable, Codable, Equatable, Sendable {
         var result: TTSProviderProfile
         if let profileID {
             if let configured = profiles.first(where: { $0.id == profileID && $0.isEnabled }) {
+                // A model's numeric speaker ID is not an iOS voice identifier.
+                guard configured.kind.isAvailableInBuild else { return SpeechAccessPolicy.systemFallbackProfile(in: profiles) }
                 result = configured
             } else if profileID == TTSProviderProfile.defaultSystem.id {
                 // The built-in offline engine has no credentials and remains available without a saved preset.

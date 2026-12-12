@@ -211,9 +211,13 @@ struct RootView: View {
     @State private var didBootstrap = false
     @State private var didCompleteBootstrap = false
     @State private var pendingSpotlightIdentifier: String?
+    #if SELF_SIGNED_FULL_ACCESS
+    private var widgetTrialItem: BookshelfItemViewData? { nil }
+    #else
     @State private var pendingWidgetLink: ReadingWidgetLink?
     @State private var widgetOpeningTask: Task<Void, Never>?
     @State private var widgetTrialItem: BookshelfItemViewData?
+    #endif
     @StateObject private var localBookLibrary: LocalBookLibrary
     @State private var showsDocumentImport = false
     @State private var pickedDocuments: [URL] = []
@@ -873,11 +877,15 @@ struct RootView: View {
                 discoverViewModel: discoverViewModel
             )
         }
+        #if !SELF_SIGNED_FULL_ACCESS
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if #available(iOS 16.1, *) { ListeningActivityController.shared.foregrounded() }
         }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { _ in
+            #if !SELF_SIGNED_FULL_ACCESS
             container.readingWidgets?.refresh()
+            #endif
             bookshelfViewModel.requestReload {
                 searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
                 container.logger.log(
@@ -1561,6 +1569,7 @@ struct RootView: View {
     }
 
     private func handleOpenURL(_ url: URL) {
+        #if !SELF_SIGNED_FULL_ACCESS
         if let link = ReadingWidgetLink(url: url) {
             widgetOpeningTask?.cancel()
             pendingWidgetLink = link
@@ -1573,6 +1582,7 @@ struct RootView: View {
             else { readAloudSession.isFullPlayerPresented = true }
             return
         }
+        #endif
         if url.isFileURL {
             guard ExternalFileImportKind(fileURL: url) != nil else {
                 appState.showToast(String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。"))
@@ -1671,6 +1681,7 @@ struct RootView: View {
         openPendingSpotlightItem()
     }
 
+    #if !SELF_SIGNED_FULL_ACCESS
     private func openPendingWidgetItem() {
         guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce, let link = pendingWidgetLink else { return }
         pendingWidgetLink = nil
@@ -1709,8 +1720,12 @@ struct RootView: View {
         }
     }
 
+    #endif
+
     private func openPendingSpotlightItem() {
+        #if !SELF_SIGNED_FULL_ACCESS
         openPendingWidgetItem()
+        #endif
         guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce, let identifier = pendingSpotlightIdentifier else { return }
         pendingSpotlightIdentifier = nil
         if let bookID = SpotlightBookIdentifier.onlineBookID(from: identifier) {

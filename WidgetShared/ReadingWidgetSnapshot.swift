@@ -45,6 +45,7 @@ struct ReadingWidgetLink: Codable, Equatable, Sendable {
     }
 }
 
+#if !SELF_SIGNED_FULL_ACCESS || MTSK_WIDGET_EXTENSION
 /// A single atomic file keeps the cover and reading position from different books from mixing.
 struct ReadingWidgetSnapshot: Codable, Equatable, Sendable {
     let book: ReadingWidgetLink
@@ -79,3 +80,4 @@ struct ReadingWidgetSnapshot: Codable, Equatable, Sendable {
         return true
     }
 }
+#endif

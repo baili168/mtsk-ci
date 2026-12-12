@@ -93,10 +93,14 @@ final class VoicePackImportCoordinator: ObservableObject {
 
         do {
             if VoicePackArchiveInstaller.isSupportedArchiveExtension(fileURL) {
+                #if canImport(SherpaOnnx)
                 let staged = try await archiveInstaller.stageArchive(at: fileURL)
                 cleanupPendingStagedArchives()
                 pendingStagedArchives[staged.candidate.id] = staged
                 stagePreview(fromCandidates: [staged.candidate], label: fileURL.lastPathComponent)
+                #else
+                errorMessage = String(localized: "此版本不支持本地离线模型包。请导入在线语音包 JSON，或使用 iOS 系统语音。")
+                #endif
             } else {
                 let data = try Data(contentsOf: fileURL)
                 try stagePreview(fromData: data, label: fileURL.lastPathComponent)
@@ -156,6 +160,7 @@ final class VoicePackImportCoordinator: ObservableObject {
             return .init(added: 0, updated: 0, activeUpdated: false, firstImportedProfile: nil)
         }
 
+        #if canImport(SherpaOnnx)
         var updatedItems = pending.previewItems
         var oldDirectoriesToRemove: [String] = []
         var successfullyCommittedIDs: Set<String> = []
@@ -198,6 +203,9 @@ final class VoicePackImportCoordinator: ObservableObject {
         for oldDir in oldDirectoriesToRemove {
             archiveInstaller.removeInstalledPack(directoryName: oldDir)
         }
+        #else
+        let result = profileStore.applyVoicePackImport(pending.previewItems, selectedIDs: selectedIDs)
+        #endif
         if activateFirst, let first = result.firstImportedProfile {
             profileStore.selectProfile(first)
         }

@@ -7,15 +7,14 @@
 //  on memory pressure or pack deletion.
 //
 
+#if canImport(SherpaOnnx)
 import Foundation
 #if canImport(UIKit)
 import UIKit
 #endif
-#if canImport(SherpaOnnx)
 import SherpaOnnx
 #if canImport(SherpaOnnxC)
 import SherpaOnnxC
-#endif
 #endif
 
 struct OfflineModelInfo: Equatable, Sendable {
@@ -48,9 +47,7 @@ actor OfflineTTSRuntime: OfflineTTSEngineServing {
         let packKey: String
         let directoryName: String
         let info: OfflineModelInfo
-        #if canImport(SherpaOnnx)
         let wrapper: SherpaOnnxOfflineTtsWrapper
-        #endif
     }
 
     private var activeEngine: LoadedEngine?
@@ -116,7 +113,6 @@ actor OfflineTTSRuntime: OfflineTTSEngineServing {
         let engine = try ensureLoaded(descriptor: descriptor, installer: installer)
         try Task.checkCancellation()
 
-        #if canImport(SherpaOnnx)
         let clampedSpeed = Float(min(max(speed, 0.5), 2.5))
         let safeSID = max(0, sid)
         let generated: (samples: [Float], sampleRate: Int) = autoreleasepool {
@@ -129,9 +125,6 @@ actor OfflineTTSRuntime: OfflineTTSEngineServing {
             throw TTSServiceError.synthesisFailed("离线模型未生成有效音频采样")
         }
         return generated
-        #else
-        throw TTSServiceError.synthesisFailed("当前构建未链接 SherpaOnnx 推理引擎")
-        #endif
     }
 
     func unloadAll() {
@@ -166,7 +159,6 @@ actor OfflineTTSRuntime: OfflineTTSEngineServing {
             throw TTSServiceError.synthesisFailed(error.localizedDescription)
         }
 
-        #if canImport(SherpaOnnx)
         let threads = Self.optimalThreadCount()
         let loadedWrapper: SherpaOnnxOfflineTtsWrapper? = autoreleasepool {
             var ttsConfig = Self.makeConfig(
@@ -198,13 +190,8 @@ actor OfflineTTSRuntime: OfflineTTSEngineServing {
         )
         activeEngine = loaded
         return loaded
-        #else
-        _ = files
-        throw TTSServiceError.synthesisFailed("当前构建未包含 SherpaOnnx 运行时")
-        #endif
     }
 
-    #if canImport(SherpaOnnx)
     private static func makeConfig(
         descriptor: OfflineVoicePackDescriptor,
         files: ResolvedOfflineModelFiles,
@@ -275,5 +262,5 @@ actor OfflineTTSRuntime: OfflineTTSEngineServing {
     private static func optimalThreadCount() -> Int {
         min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
     }
-    #endif
 }
+#endif

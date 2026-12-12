@@ -12,7 +12,6 @@
 		79D369C63041F7690056CF26 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = A5C0F0012F7D000100000002 /* SwiftSoup */; };
 		A1A900000000000000000001 /* Config/mtsk.storekit in Resources */ = {isa = PBXBuildFile; fileRef = A1A900000000000000000002 /* Config/mtsk.storekit */; };
 		BA5A3221B364461FBC3BA773 /* LibArchiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 097E0E32674E4D598DD86848 /* LibArchiveKit */; };
-		C2A1F0012F7D000100000001 /* sherpa-onnx in Frameworks */ = {isa = PBXBuildFile; productRef = C2A1F0032F7D000100000001 /* sherpa-onnx */; };
 		D1C0A0012F7D000100000001 /* DTCoreText in Frameworks */ = {isa = PBXBuildFile; productRef = D1C0A0032F7D000100000001 /* DTCoreText */; };
 		B7A700000000000000000009 /* mtskWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B7A700000000000000000002 /* mtskWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -99,7 +98,6 @@
 			files = (
 				79D369C53041F7690056CF26 /* SwiftSoup in Frameworks */,
 				BA5A3221B364461FBC3BA773 /* LibArchiveKit in Frameworks */,
-				C2A1F0012F7D000100000001 /* sherpa-onnx in Frameworks */,
 				D1C0A0012F7D000100000001 /* DTCoreText in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -176,7 +174,6 @@
 				097E0E32674E4D598DD86848 /* LibArchiveKit */,
 				D1C0A0032F7D000100000001 /* DTCoreText */,
 				A5C0F0012F7D000100000001 /* SwiftSoup */,
-				C2A1F0032F7D000100000001 /* sherpa-onnx */,
 			);
 			productName = mtsk;
 			productReference = 793909292F6C0C37006963D9 /* mtsk.app */;
@@ -286,7 +283,6 @@
 				01537BF6D1834FF384F9A53A /* XCLocalSwiftPackageReference "Vendor/LibArchiveKit" */,
 				D1C0A0022F7D000100000001 /* XCRemoteSwiftPackageReference "DTCoreText" */,
 				A5C0F0002F7D000100000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */,
-				C2A1F0022F7D000100000001 /* XCRemoteSwiftPackageReference "sherpa-onnx" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 7939092A2F6C0C37006963D9 /* Products */;
@@ -1035,14 +1031,6 @@
 				version = 2.9.6;
 			};
 		};
-		C2A1F0022F7D000100000001 /* XCRemoteSwiftPackageReference "sherpa-onnx" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/k2-fsa/sherpa-onnx.git";
-			requirement = {
-				kind = exactVersion;
-				version = 2.0.1;
-			};
-		};
 		D1C0A0022F7D000100000001 /* XCRemoteSwiftPackageReference "DTCoreText" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/Cocoanetics/DTCoreText.git";
@@ -1073,11 +1061,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A5C0F0002F7D000100000001 /* XCRemoteSwiftPackageReference "SwiftSoup" */;
 			productName = SwiftSoup;
-		};
-		C2A1F0032F7D000100000001 /* sherpa-onnx */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = C2A1F0022F7D000100000001 /* XCRemoteSwiftPackageReference "sherpa-onnx" */;
-			productName = "sherpa-onnx";
 		};
 		D1C0A0032F7D000100000001 /* DTCoreText */ = {
 			isa = XCSwiftPackageProductDependency;

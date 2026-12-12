@@ -38,7 +38,8 @@ struct ImportSourcesUseCase {
 
     @MainActor
     func execute(rawJSON: String) async throws -> SourceImportReport {
-        guard let data = rawJSON.data(using: .utf8) else { throw ReaderError.invalidJSON }
+        try Task.checkCancellation()
+        let data = await Task.detached(priority: Task.currentPriority) { Data(rawJSON.utf8) }.value
         return try await execute(rawData: data, fileExtension: "json")
     }
 
@@ -50,6 +51,7 @@ struct ImportSourcesUseCase {
         selectedInputAliases: Set<String>? = nil
     ) async throws -> SourceImportReport {
         let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: fileExtension?.lowercased())
+        try Task.checkCancellation()
         return try await execute(decodedJSON: jsonData, selectedAliases: selectedAliases, selectedInputAliases: selectedInputAliases)
     }
 
@@ -57,9 +59,146 @@ struct ImportSourcesUseCase {
     @MainActor
     func execute(decodedJSON jsonData: Data, selectedAliases: Set<String>? = nil,
                  selectedInputAliases: Set<String>?) async throws -> SourceImportReport {
+        // Confirmation is a commit boundary. SQLite upsert checks the current task's cancellation
+        // flag. Keep this whole document in an independent task so a disappearing sheet cannot
+        // leave a partially imported list. Live identities are rechecked before each upsert.
+        let worker = SourceImportWorker(validator: validator, normalizer: normalizer, repository: repository)
+        let result = try await Task.detached(priority: Task.currentPriority) {
+            try await worker.commit(jsonData, selectedAliases: selectedAliases, selectedInputAliases: selectedInputAliases)
+        }.value
+        switch result {
+        case .rules(let rules): return importReplacementRules(rules)
+        case .sources(let report):
+            logger.log("source import added=\(report.importedCount) updated=\(report.updatedCount) failed=\(report.failedCount)", category: "source")
+            return report
+        }
+    }
+
+    @MainActor
+    func previewImport(rawData: Data, fileExtension: String?) async throws -> SourceImportPreview {
+        let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: fileExtension?.lowercased())
+        return try await previewImport(decodedJSON: jsonData)
+    }
+
+    @MainActor
+    func previewImport(decodedJSON jsonData: Data) async throws -> SourceImportPreview {
+        try Task.checkCancellation()
+        let worker = SourceImportWorker(validator: validator, normalizer: normalizer, repository: repository)
+        let work = Task.detached(priority: Task.currentPriority) { try await worker.preview(jsonData) }
+        let preview = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        try Task.checkCancellation()
+        if !preview.skipped.isEmpty {
+            logger.log("preview import skipped=\(preview.skipped.count)", category: "source")
+        }
+        return preview
+    }
+
+    private enum Payload: Sendable {
+        case json(Data)
+        case script(String)
+    }
+
+    @MainActor
+    func decodeImportPayload(rawData: Data, fileExtension: String?) async throws -> Data {
+        try Task.checkCancellation()
+        // Keep JSRuntime and the filter store out of detached tasks. Only pass the value decoder,
+        // bytes and extension. Arbitrary JSON objects never cross executors.
+        let decoder = xbsDecoder
+        let acceptsJS = jsSourceExtractor != nil
+        let work = Task.detached(priority: Task.currentPriority) {
+            try Self.classify(rawData, fileExtension: fileExtension?.lowercased(), decoder: decoder, acceptsJS: acceptsJS)
+        }
+        let payload = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        try Task.checkCancellation()
+        switch payload {
+        case .json(let data): return data
+        case .script(let script):
+            guard let jsSourceExtractor else { throw ReaderError.invalidJSON }
+            let extraction = try await jsSourceExtractor.extract(script: script)
+            try Task.checkCancellation()
+            guard let data = JSONSafeValue.data(from: extraction.sourceObject, options: [.sortedKeys]) else {
+                throw ReaderError.invalidSource("JS书源对象不是合法 JSON 结构")
+            }
+            logger.log("js source extracted from script", category: "source")
+            return data
+        }
+    }
+
+    private static func classify(_ rawData: Data, fileExtension: String?, decoder: XBSDecoder, acceptsJS: Bool) throws -> Payload {
+        try Task.checkCancellation()
+        func xbs() throws -> Data {
+            let data = try decoder.decode(rawData)
+            try Task.checkCancellation()
+            guard (try? JSONSerialization.jsonObject(with: data)) != nil else { throw ReaderError.invalidXBS }
+            return data
+        }
+        if fileExtension == "xbs" { return .json(try xbs()) }
+        // JSONSerialization already validates the input; avoid a second full isValidJSONObject traversal.
+        if (try? JSONSerialization.jsonObject(with: rawData)) != nil { return .json(rawData) }
+        try Task.checkCancellation()
+        if let gbJSON = gb18030JSONData(from: rawData) { return .json(gbJSON) }
+        try Task.checkCancellation()
+        let mayBeXBS = fileExtension != nil && fileExtension != "json"
+        if acceptsJS, let script = JSSourceConfigExtractor.scriptCandidate(from: rawData) {
+            if mayBeXBS, let data = try? xbs() { return .json(data) }
+            try Task.checkCancellation()
+            // Validate the original payload length, before trimming.
+            try JSSourceConfigExtractor.validatePayloadSize(rawData.count)
+            return .script(script)
+        }
+        if mayBeXBS { return .json(try xbs()) }
+        throw ReaderError.invalidJSON
+    }
+
+    /// UTF-8 无效时才按 GB18030 解码；解码结果必须是合法 JSON，才转成 UTF-8 交给后续流程。
+    static func gb18030JSONData(from rawData: Data) -> Data? {
+        guard String(data: rawData, encoding: .utf8) == nil else { return nil }
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        guard let text = String(data: rawData, encoding: gb18030),
+              let utf8 = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: utf8),
+              JSONSerialization.isValidJSONObject(object) else { return nil }
+        return utf8
+    }
+
+    @MainActor
+    private func importReplacementRules(_ preview: ReaderFilterRuleCodec.ImportPreview) -> SourceImportReport {
+        let result = (contentFilterStore ?? .shared).importRules(preview.rules)
+        let failed = preview.skippedCount + result.overLimitCount
+        logger.log("imported replace rules count=\(result.addedCount) duplicate=\(result.duplicateCount) skipped=\(failed)", category: "source")
+        return SourceImportReport(
+            importedCount: result.addedCount,
+            updatedCount: 0,
+            failedCount: failed,
+            reports: [
+                SourceValidationReport(
+                    sourceAlias: "replaceRule.json",
+                    passed: result.addedCount > 0 || failed == 0,
+                    errors: [],
+                    warnings: preview.skipMessages + result.messages
+                )
+            ]
+        )
+    }
+
+}
+
+/// Per-document value worker. There is deliberately no UI, JS runtime or shared mutable cache here.
+private struct SourceImportWorker: Sendable {
+    let validator: SourceValidator
+    let normalizer: SourceNormalizer
+    let repository: SourceRepositoryProtocol
+
+    enum Commit: Sendable {
+        case rules(ReaderFilterRuleCodec.ImportPreview)
+        case sources(SourceImportReport)
+    }
+
+    func commit(_ jsonData: Data, selectedAliases: Set<String>?, selectedInputAliases: Set<String>?) async throws -> Commit {
         let jsonObject = try JSONSerialization.jsonObject(with: jsonData)
         if let rules = ReaderFilterRuleCodec.previewImport(jsonObject: jsonObject) {
-            return importReplacementRules(rules)
+            return .rules(rules)
         }
         let object = try normalizeTopLevelObject(jsonObject)
 
@@ -89,7 +228,6 @@ struct ImportSourcesUseCase {
                         )
                     )
                     failed += 1
-                    logger.log("import source \(alias) blocked by editor-safe checks: \(editorSafe.errors.joined(separator: " | "))", category: "source")
                     continue
                 }
 
@@ -137,7 +275,6 @@ struct ImportSourcesUseCase {
                     // 与 preview 共用同一谓词：有效配置未变则跳过写库，
                     // 不碰 updated_at，不计 updated，不触发无意义重验。
                     // resolveImportIdentity 已取回 existing，无新增查询。
-                    logger.log("import source \(identity.alias) unchanged, skipped upsert", category: "source")
                     continue
                 }
 
@@ -157,7 +294,6 @@ struct ImportSourcesUseCase {
                 } else {
                     updated += 1
                 }
-                logger.log("imported source \(identity.alias)", category: "source")
             } catch {
                 let message = importFailureMessage(error)
                 reports.append(
@@ -169,109 +305,119 @@ struct ImportSourcesUseCase {
                     )
                 )
                 failed += 1
-                logger.log("import source \(alias) failed: \(message)", category: "source")
             }
         }
 
-        return SourceImportReport(
+        return .sources(SourceImportReport(
             importedCount: imported,
             updatedCount: updated,
             failedCount: failed,
             reports: reports
-        )
+        ))
     }
 
-    @MainActor
-    func previewImport(rawData: Data, fileExtension: String?) async throws -> SourceImportPreview {
-        let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: fileExtension?.lowercased())
-        return try await previewImport(decodedJSON: jsonData)
+    private struct Candidate {
+        let alias: String
+        let source: BookSource
+        let native: Bool
+        let object: [String: Any]
     }
 
-    @MainActor
-    func previewImport(decodedJSON jsonData: Data) async throws -> SourceImportPreview {
+    func preview(_ jsonData: Data) async throws -> SourceImportPreview {
+        try Task.checkCancellation()
         let jsonObject = try JSONSerialization.jsonObject(with: jsonData)
+        try Task.checkCancellation()
         if let rules = ReaderFilterRuleCodec.previewImport(jsonObject: jsonObject) {
             return SourceImportPreview(items: [], skipped: [], replacementRules: rules)
         }
         let object = try normalizeTopLevelObject(jsonObject)
-
         var items: [SourceImportPreview.Item] = []
         var skipped: [SourceImportPreview.Skipped] = []
-        func skip(_ alias: String, _ reason: String) {
-            logger.log("preview import skipped \(alias): \(reason)", category: "source")
-            skipped.append(SourceImportPreview.Skipped(alias: alias, reason: reason))
-        }
-        var itemSequence = 0
-        for (alias, sourceObject) in object {
-            guard let sourceDictionary = sourceObject as? [String: Any] else {
-                skip(alias, "top-level source is not dictionary")
-                continue
-            }
-            guard JSONSerialization.isValidJSONObject(sourceDictionary) else {
-                skip(alias, "source is not valid JSON object")
-                continue
-            }
-            let editorSafe = normalizeEditorSafeSourceObject(sourceDictionary)
-            guard editorSafe.errors.isEmpty else {
-                skip(alias, editorSafe.errors.joined(separator: " | "))
-                continue
-            }
-
+        var candidates: [Candidate] = []
+        items.reserveCapacity(object.count)
+        // Retain only one chunk of decoded source models and existing rules at a time.
+        for (index, pair) in object.enumerated() {
+            try Task.checkCancellation()
+            let (alias, value) = pair
             do {
-                let importObject = XBSImportCompatibility.decodableCopy(of: editorSafe.sourceObject)
-                let source = try LegadoSourceAdapter.decodeBookSource(from: importObject)
-                let validation = XBSImportCompatibility.reviewed(
-                    validator.validate(alias: alias, source: source), sourceObject: importObject, source: source
-                )
-                guard validation.passed else {
-                    skip(alias, validation.errors.joined(separator: " | "))
-                    continue
-                }
-                let identity = try await resolveImportIdentity(
-                    preferredAlias: alias, sourceURL: source.sourceUrl,
-                    xbsIdentity: XBSImportCompatibility.isXBSSourceObject(importObject) ? alias : nil
-                )
-                let existing = identity.existing
-                let isNativeXBS = XBSImportCompatibility.isXBSSourceObject(importObject)
-                let rawJSONString = JSONSafeValue.data(from: importObject, options: [.prettyPrinted, .sortedKeys])
-                    .map { String(decoding: $0, as: UTF8.self) } ?? ""
-                let status: SourceImportPreview.Item.Status
-                if let existing {
-                    status = Self.isImportUnchanged(
-                        existing: existing,
-                        source: source,
-                        rawJSON: rawJSONString,
-                        isNativeXBS: isNativeXBS
-                    ) ? .unchanged : .update
-                } else {
-                    status = .new
-                }
-                itemSequence += 1
-                items.append(
-                    SourceImportPreview.Item(
-                        id: "\(itemSequence)|\(identity.alias)|\(source.sourceUrl)",
-                        alias: identity.alias,
-                        sourceName: source.sourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? identity.alias : source.sourceName,
-                        sourceUrl: source.sourceUrl,
-                        status: status,
-                        inputAlias: alias,
-                        format: XBSImportCompatibility.isXBSSourceObject(importObject)
-                            ? .xiangse
-                            : SourceFormat(ruleEngine: nil, mainJs: source.legadoSource?.mainJs)
+                let candidate = try autoreleasepool { () throws -> Candidate in
+                    guard let dictionary = value as? [String: Any] else {
+                        throw ReaderError.invalidSource("top-level source is not dictionary")
+                    }
+                    let safe = normalizeEditorSafeSourceObject(dictionary)
+                    guard safe.errors.isEmpty else { throw ReaderError.invalidSource(safe.errors.joined(separator: " | ")) }
+                    let input = XBSImportCompatibility.decodableCopy(of: safe.sourceObject)
+                    let source = try LegadoSourceAdapter.decodeBookSource(from: input)
+                    let validation = XBSImportCompatibility.reviewed(
+                        validator.validate(alias: alias, source: source), sourceObject: input, source: source
                     )
-                )
+                    guard validation.passed else { throw ReaderError.invalidSource(validation.errors.joined(separator: " | ")) }
+                    return Candidate(alias: alias, source: source, native: XBSImportCompatibility.isXBSSourceObject(input), object: input)
+                }
+                candidates.append(candidate)
             } catch {
-                skip(alias, importFailureMessage(error))
+                skipped.append(.init(alias: alias, reason: importFailureMessage(error)))
+            }
+            if candidates.count == 64 || index + 1 == object.count {
+                try await appendPreview(candidates, items: &items, skipped: &skipped)
+                candidates.removeAll(keepingCapacity: true)
+                await Task.yield()
             }
         }
-
-        let sortedItems = items.sorted { lhs, rhs in
-            if lhs.status != rhs.status {
-                return importPreviewStatusRank(lhs.status) < importPreviewStatusRank(rhs.status)
-            }
+        try Task.checkCancellation()
+        var comparisons = 0
+        try items.sort { lhs, rhs in
+            comparisons += 1
+            if comparisons.isMultiple(of: 128) { try Task.checkCancellation() }
+            if lhs.status != rhs.status { return importPreviewStatusRank(lhs.status) < importPreviewStatusRank(rhs.status) }
             return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
         }
-        return SourceImportPreview(items: sortedItems, skipped: skipped.sorted { $0.alias < $1.alias })
+        try skipped.sort {
+            try Task.checkCancellation()
+            return $0.alias < $1.alias
+        }
+        return SourceImportPreview(items: items, skipped: skipped)
+    }
+
+    private func appendPreview(_ candidates: [Candidate], items: inout [SourceImportPreview.Item],
+                               skipped: inout [SourceImportPreview.Skipped]) async throws {
+        var lookup: SourceImportPreviewLookup?
+        if candidates.count > 1, let reader = repository as? SourceImportPreviewReading {
+            var keys = Set<SourceImportPreviewLookup.Key>()
+            for candidate in candidates {
+                let url = candidate.source.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                let alias = candidate.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                keys.insert(.alias(alias.isEmpty ? url : alias))
+                if (!candidate.native || alias.isEmpty) && !url.isEmpty { keys.insert(.url(url)) }
+            }
+            try Task.checkCancellation()
+            // Failure of the optional prefetch preserves per-row error handling.
+            do { lookup = try await reader.lookupForImportPreview(keys) }
+            catch is CancellationError { throw CancellationError() }
+            catch { try Task.checkCancellation() }
+        }
+        for candidate in candidates {
+            try Task.checkCancellation()
+            let source = candidate.source
+            do {
+                let identity = try await resolveImportIdentity(preferredAlias: candidate.alias, sourceURL: source.sourceUrl,
+                    xbsIdentity: candidate.native ? candidate.alias : nil, lookup: lookup)
+                try Task.checkCancellation()
+                let status: SourceImportPreview.Item.Status
+                if let existing = identity.existing {
+                    // Only an existing native XBS compares raw JSON; all other previews skip formatting.
+                    let raw = candidate.native ? JSONSafeValue.data(from: candidate.object, options: [.prettyPrinted, .sortedKeys])
+                        .map { String(decoding: $0, as: UTF8.self) } ?? "" : ""
+                    status = Self.isImportUnchanged(existing: existing, source: source, rawJSON: raw,
+                                                     isNativeXBS: candidate.native) ? .unchanged : .update
+                } else { status = .new }
+                items.append(.init(id: "\(items.count + 1)|\(identity.alias)|\(source.sourceUrl)", alias: identity.alias,
+                    sourceName: source.sourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? identity.alias : source.sourceName,
+                    sourceUrl: source.sourceUrl, status: status, inputAlias: candidate.alias,
+                    format: candidate.native ? .xiangse : SourceFormat(ruleEngine: nil, mainJs: source.legadoSource?.mainJs)))
+            } catch is CancellationError { throw CancellationError() }
+            catch { skipped.append(.init(alias: candidate.alias, reason: importFailureMessage(error))) }
+        }
     }
 
     private static func isImportUnchanged(
@@ -289,106 +435,13 @@ struct ImportSourcesUseCase {
         return true
     }
 
-    @MainActor
-    func decodeImportPayload(rawData: Data, fileExtension: String?) async throws -> Data {
-        // 别人分享来的文件名大小写不一（`书源.XBS`）。
-        if fileExtension?.lowercased() == "xbs" {
-            let decoded = try xbsDecoder.decode(rawData)
-            guard (try? JSONSerialization.jsonObject(with: decoded)) != nil else {
-                throw ReaderError.invalidXBS
-            }
-            logger.log("xbs decode success", category: "source")
-            return decoded
-        }
-
-        if let jsonObject = try? JSONSerialization.jsonObject(with: rawData),
-           JSONSerialization.isValidJSONObject(jsonObject) {
-            return rawData
-        }
-
-        // JSONSerialization 只认 UTF-8/16/32。国内流传的书源文件不少是 GBK 存的，
-        // 先按 GB18030（GBK 的超集）兜底，再考虑 xbs；否则 .txt 等扩展名的 GBK 书源
-        // 会被当成 xbs 去解，报出误导性的「xbs 无效」。
-        if let gbJSON = Self.gb18030JSONData(from: rawData) {
-            logger.log("source import decoded as GB18030", category: "source")
-            return gbJSON
-        }
-
-        // 单文件 JS 书源（Android JsSourceConfig.extract）：不是 JSON 的 UTF-8 文本。
-        // 能被 xbs 解出 JSON 的数据照旧走 xbs，只有 xbs 解不开才当脚本处理。
-        let mayBeXBS = fileExtension != nil && fileExtension != "json"
-        if let jsSourceExtractor,
-           let script = JSSourceConfigExtractor.scriptCandidate(from: rawData),
-           !(mayBeXBS && xbsDecodesToJSON(rawData)) {
-            // 上限按原始载荷算；scriptCandidate 已 trim，只看 trim 后的文本会放过被空白撑大的载荷。
-            try JSSourceConfigExtractor.validatePayloadSize(rawData.count)
-            let extraction = try await jsSourceExtractor.extract(script: script)
-            guard let data = JSONSafeValue.data(from: extraction.sourceObject, options: [.sortedKeys]) else {
-                throw ReaderError.invalidSource("JS书源对象不是合法 JSON 结构")
-            }
-            logger.log("js source extracted from script", category: "source")
-            return data
-        }
-
-        if let fileExtension, fileExtension != "json" {
-            let decoded = try xbsDecoder.decode(rawData)
-            guard (try? JSONSerialization.jsonObject(with: decoded)) != nil else {
-                throw ReaderError.invalidXBS
-            }
-            return decoded
-        }
-
-        throw ReaderError.invalidJSON
-    }
-
-    @MainActor
-    private func xbsDecodesToJSON(_ rawData: Data) -> Bool {
-        guard let decoded = try? xbsDecoder.decode(rawData) else { return false }
-        return (try? JSONSerialization.jsonObject(with: decoded)) != nil
-    }
-
-    /// UTF-8 无效时才按 GB18030 解码；解码结果必须是合法 JSON，才转成 UTF-8 交给后续流程。
-    static func gb18030JSONData(from rawData: Data) -> Data? {
-        guard String(data: rawData, encoding: .utf8) == nil else { return nil }
-        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-        guard let text = String(data: rawData, encoding: gb18030),
-              let utf8 = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: utf8),
-              JSONSerialization.isValidJSONObject(object) else { return nil }
-        return utf8
-    }
-
-    @MainActor
-    private func importReplacementRules(_ preview: ReaderFilterRuleCodec.ImportPreview) -> SourceImportReport {
-        let result = (contentFilterStore ?? .shared).importRules(preview.rules)
-        let failed = preview.skippedCount + result.overLimitCount
-        logger.log("imported replace rules count=\(result.addedCount) duplicate=\(result.duplicateCount) skipped=\(failed)", category: "source")
-        return SourceImportReport(
-            importedCount: result.addedCount,
-            updatedCount: 0,
-            failedCount: failed,
-            reports: [
-                SourceValidationReport(
-                    sourceAlias: "replaceRule.json",
-                    passed: result.addedCount > 0 || failed == 0,
-                    errors: [],
-                    warnings: preview.skipMessages + result.messages
-                )
-            ]
-        )
-    }
-
-    @MainActor
     private func normalizeTopLevelObject(_ jsonObject: Any) throws -> [String: Any] {
         if let root = jsonObject as? [String: Any],
            let sourceModelList = root["sourceModelList"] {
             if let list = sourceModelList as? [Any] {
-                logger.log("batch sourceModelList(array) import size=\(list.count)", category: "source")
                 return try normalizeArraySources(list)
             }
             if let dictionary = sourceModelList as? [String: Any] {
-                logger.log("batch sourceModelList(dict) import size=\(dictionary.count)", category: "source")
                 return try normalizeEnvelopeSources(dictionary)
             }
             throw ReaderError.invalidSource("sourceModelList 必须是数组或字典")
@@ -399,17 +452,14 @@ struct ImportSourcesUseCase {
         }
 
         if let sourceList = jsonObject as? [Any] {
-            logger.log("batch source array import size=\(sourceList.count)", category: "source")
             return try normalizeArraySources(sourceList)
         }
 
         if let sourceObject = jsonObject as? [String: Any], isSourceObject(sourceObject) {
             let alias = try inferAlias(from: sourceObject)
-            logger.log("single source object imported as alias \(alias)", category: "source")
             return [alias: sourceObject]
         }
 
-        logger.log("top-level object is neither envelope nor source object", category: "source")
         throw ReaderError.invalidSource("顶层结构必须是书源对象或别名到书源对象的映射")
     }
 
@@ -418,17 +468,27 @@ struct ImportSourcesUseCase {
         let existing: StoredSource?
     }
 
+    private func find(_ key: SourceImportPreviewLookup.Key, in lookup: SourceImportPreviewLookup?) async throws -> StoredSource? {
+        try Task.checkCancellation()
+        if let lookup, lookup.keys.contains(key) { return lookup.hits[key] }
+        switch key {
+        case .url(let url): return try await repository.fetchSource(bookSourceUrl: url)
+        case .alias(let alias): return try await repository.fetchSource(alias: alias)
+        }
+    }
+
     private func resolveImportIdentity(
         preferredAlias: String,
         sourceURL: String,
-        xbsIdentity: String? = nil
+        xbsIdentity: String? = nil,
+        lookup: SourceImportPreviewLookup? = nil
     ) async throws -> ImportIdentityResolution {
         if let name = xbsIdentity?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            return try await resolveXBSImportIdentity(name: name)
+            return try await resolveXBSImportIdentity(name: name, lookup: lookup)
         }
         let trimmedURL = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
         // 按网址认身份只在 Legado 源之间成立；同网址的香色源是另一本书源，不能被当成「已有」覆盖。
-        if let existingByURL = try await repository.fetchSource(bookSourceUrl: trimmedURL),
+        if let existingByURL = try await find(.url(trimmedURL), in: lookup),
            !SourceRuntimeEngine.isNativeXiangse(existingByURL.normalized.ruleEngine) {
             return ImportIdentityResolution(alias: existingByURL.alias, existing: existingByURL)
         }
@@ -437,7 +497,7 @@ struct ImportSourcesUseCase {
         let baseAlias = preferred.isEmpty ? trimmedURL : preferred
         var candidate = baseAlias
         var suffix = 2
-        while let existingByAlias = try await repository.fetchSource(alias: candidate) {
+        while let existingByAlias = try await find(.alias(candidate), in: lookup) {
             let existingURL = existingByAlias.source.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             if existingURL == trimmedURL, !SourceRuntimeEngine.isNativeXiangse(existingByAlias.normalized.ruleEngine) {
                 return ImportIdentityResolution(alias: existingByAlias.alias, existing: existingByAlias)
@@ -453,10 +513,10 @@ struct ImportSourcesUseCase {
     /// 名字取容器的键（`sourceModelList.xbs` 是「sourceName → 书源」，单个书源取 sourceName），
     /// 不另取 `sourceName` 字段：已导入书源的 alias 不会因此改变，书架上按 alias 关联的书不会断开。
     /// 同名的 Legado 书源不覆盖，改用 `名字#2` 这样的别名。
-    private func resolveXBSImportIdentity(name: String) async throws -> ImportIdentityResolution {
+    private func resolveXBSImportIdentity(name: String, lookup: SourceImportPreviewLookup?) async throws -> ImportIdentityResolution {
         var candidate = name
         var suffix = 2
-        while let existing = try await repository.fetchSource(alias: candidate) {
+        while let existing = try await find(.alias(candidate), in: lookup) {
             if SourceRuntimeEngine.isNativeXiangse(existing.normalized.ruleEngine) {
                 return ImportIdentityResolution(alias: existing.alias, existing: existing)
             }
@@ -466,12 +526,11 @@ struct ImportSourcesUseCase {
         return ImportIdentityResolution(alias: candidate, existing: nil)
     }
 
-    @MainActor
     private func normalizeEnvelopeSources(_ envelope: [String: Any]) throws -> [String: Any] {
         var normalized: [String: Any] = [:]
         for (alias, value) in envelope {
+            try Task.checkCancellation()
             guard let sourceObject = value as? [String: Any] else {
-                logger.log("top-level envelope invalid at alias \(alias)", category: "source")
                 throw ReaderError.invalidSource("别名 \(alias) 对应的书源对象不是字典")
             }
             normalized[alias] = sourceObject
@@ -506,6 +565,7 @@ struct ImportSourcesUseCase {
         var aliasCount: [String: Int] = [:]
 
         for (index, item) in list.enumerated() {
+            try Task.checkCancellation()
             guard let sourceObject = item as? [String: Any] else {
                 throw ReaderError.invalidSource("批量导入第 \(index + 1) 项不是书源对象")
             }

@@ -1,3 +1,16 @@
+#if SELF_SIGNED_FULL_ACCESS
+// Keep the playback callers independent of ActivityKit. System Now Playing is managed separately.
+@MainActor
+struct ListeningActivityController {
+    struct State {
+        init(chapter: String, playing: Bool, elapsed: Double, duration: Double, rate: Double) {}
+    }
+
+    static let shared = ListeningActivityController()
+    func update(owner: PlaybackOwnership.Claim, bookID: String, title: String, state: @autoclosure () -> State) {}
+    func finish(owner: PlaybackOwnership.Claim) {}
+}
+#else
 import ActivityKit
 import Foundation
 
@@ -136,3 +149,4 @@ final class ListeningActivityController {
         else { await activity.end(dismissalPolicy: .immediate) }
     }
 }
+#endif

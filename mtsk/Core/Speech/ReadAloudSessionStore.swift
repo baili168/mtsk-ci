@@ -1500,7 +1500,8 @@ final class ReadAloudSessionStore: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
 
-        if let profile = voiceProfile ?? (hasSessionVoiceOverride ? TTSProfileStore.shared.activeProfile : nil) {
+        if let requested = voiceProfile ?? (hasSessionVoiceOverride ? TTSProfileStore.shared.activeProfile : nil) {
+            let profile = requested.kind.isAvailableInBuild ? requested : TTSProviderProfile.defaultSystem
             activeProfile = profile
             activeProvider = providerFactory(profile)
         }
@@ -1808,7 +1809,8 @@ final class ReadAloudSessionStore: ObservableObject {
 
     // MARK: - Profile Management
 
-    func switchProfile(_ profile: TTSProviderProfile, forceReconfigure: Bool = false) {
+    func switchProfile(_ requested: TTSProviderProfile, forceReconfigure: Bool = false) {
+        let profile = requested.kind.isAvailableInBuild ? requested : TTSProviderProfile.defaultSystem
         hasSessionVoiceOverride = false
         // 配置版本判定（审计 hardening-4）：id/voice 相同只代表“画像”相同，
         // endpoint/model/Key 等变化肉眼不可见——设置页保存一律 force，

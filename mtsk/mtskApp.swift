@@ -65,6 +65,9 @@ struct mtskApp: App {
             C15ReadingFlowFixture.applyReaderLayoutOverrides()
         }
         #endif
+        #if SELF_SIGNED_FULL_ACCESS
+        let container = DependencyContainer(databaseFilename: isUITesting ? testDatabaseFilename : "mtsk.sqlite")
+        #else
         let enableWidgets = (!isUITesting && processInfo.environment["XCTestConfigurationFilePath"] == nil)
             || processInfo.arguments.contains("-ui-test-widgets")
         let widgets = enableWidgets && PremiumBuildPolicy.current != .selfSigned ? ReadingWidgetPublisher() : nil
@@ -73,13 +76,16 @@ struct mtskApp: App {
             readingWidgets: widgets,
             onReadingDataChange: { CloudKitReadingSyncEngine.shared.scheduleSync() }
         )
+        #endif
         PerfTrace.markOnce("coldStart.containerReady")
         _container = StateObject(wrappedValue: container)
+        #if !SELF_SIGNED_FULL_ACCESS
         if let widgets {
             container.localBookLibrary.onReadingChange = { [weak widgets] in widgets?.refresh() }
             widgets.configure(container, fileURL: ReadingWidgetSnapshot.fileURL)
             if #available(iOS 16.1, *) { ListeningActivityController.shared.start() }
         }
+        #endif
         if !isUITesting {
             WebDAVBackgroundSyncScheduler.shared.register(container: container)
             ICloudBackupScheduler.shared.register(controller: container.iCloudBackupController)
@@ -104,12 +110,16 @@ struct mtskApp: App {
         container.configureReadAloudSession(.shared)
         // 阅读统计 PR2：配一次仓库，之后阅读器/播放器随时可以调 ReadingSessionTracker.shared。
         ReadingSessionTracker.shared.configure(repository: container.readingStatsRepository)
+        #if !SELF_SIGNED_FULL_ACCESS
         if PremiumBuildPolicy.current != .selfSigned,
            !isUITesting, processInfo.environment["XCTestConfigurationFilePath"] == nil {
             CloudKitReadingSyncEngine.shared.configure(database: container.database, gate: container.premiumGate)
         }
+        #endif
         AudioBookSessionStore.shared.artworkLoader = container.playbackArtworkLoader
+        #if !SELF_SIGNED_FULL_ACCESS
         CarPlaySceneDelegate.container = container
+        #endif
         // 容器初始化时已经把皮肤写进 AppSkin.current，这里才能按皮肤设置 UIKit 外观。
         #if canImport(UIKit)
         InkPaperAppearance.apply()
@@ -154,9 +164,11 @@ struct mtskApp: App {
                     guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
                           !ProcessInfo.processInfo.arguments.contains("-ui-testing") else { return }
                     Task { _ = await container.iCloudBackupController.automaticBackupIfNeeded() }
+                    #if !SELF_SIGNED_FULL_ACCESS
                     // CloudKit 多端同步 PR7：没有静默推送唤醒拉取，回到前台是最主要的拉取时机；
                     // syncNow() 内部已经判断了 isEnabled，用户没打开开关时这里是空操作。
                     Task { await CloudKitReadingSyncEngine.shared.syncNow() }
+                    #endif
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                     let cookieManager = container.cookieManager

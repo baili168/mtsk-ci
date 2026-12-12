@@ -203,13 +203,11 @@ final class SourceLibraryViewModel: ObservableObject {
     private let healthStore: SourceSearchHealthStore
     private let mirrorStore: SourceMirrorStore
     private var cancellables = Set<AnyCancellable>()
-    private var pendingImportPayload: PendingImportPayload?
+    private var pendingImportPayload: SourceBatchImport?
+    // A cancelled request may outlive its sheet, e.g. while Files is coordinating a read.
+    private var preparingID: UUID?
+    var isCommittingImport: Bool { isImporting && preparingID == nil }
     private var activeRuleTraceRecorder: SourceRuleDebugTraceRecorder?
-
-    private enum PendingImportPayload {
-        case file(Data, String?)
-        case batch(SourceBatchImport)
-    }
 
     init(
         importSourcesUseCase: ImportSourcesUseCase,
@@ -681,40 +679,13 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     func previewFileImport(at urls: [URL]) async {
-        guard !isImporting else { return }
-        if urls.count == 1, let url = urls.first {
-            await previewFileImport(at: url)
-            return
-        }
-        await prepareBatch {
+        guard !urls.isEmpty else { return }
+        await prepareBatch { progress in
             try await SourceBatchImport.prepare(files: urls, using: importSourcesUseCase, readFile: { url in
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 return try await Self.loadImportData(from: url)
-            }, progress: { self.importProgress = $0 })
-        }
-    }
-
-    func previewFileImport(at url: URL) async {
-        clearFeedback()
-        importWarnings = []
-        isImporting = true
-        defer { isImporting = false }
-
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        do {
-            let data = try await Self.loadImportData(from: url)
-            try await prepareImportPreview(rawData: data, fileExtension: url.pathExtension)
-        } catch {
-            logger.log("file import preview failed: \(error.localizedDescription)", category: "source")
-            clearPendingImportPreview()
-            presentFailure(presentableImportError(error))
+            }, progress: progress)
         }
     }
 
@@ -742,44 +713,63 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     func importFromURL(_ urlString: String) async {
-        await importFromURL(urlString, download: { try await URLSession.shared.data(from: $0) })
+        await importFromURL(urlString, download: { url in
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-slow-source") {
+                if url.host == "slow.invalid" {
+                    try await Task.sleep(nanoseconds: 60_000_000_000)
+                    throw URLError(.timedOut)
+                }
+                if url.host == "preview.invalid", let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+                    let rows = (0..<256).map { ["bookSourceName": "测试源\($0)", "bookSourceUrl": "\(url.absoluteString)/\($0)"] }
+                    return (try JSONSerialization.data(withJSONObject: rows), response)
+                }
+            }
+            #endif
+            return try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 20))
+        })
     }
 
     func importFromURL(_ urlString: String, download: SourceBatchImport.Download) async {
-        guard !isImporting else { return }
-        guard !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            clearPendingImportPreview()
-            presentFailure("请输入书源 URL。")
-            return
-        }
-        await prepareBatch {
-            try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, download: download) {
-                self.importProgress = $0
-            }
+        await prepareBatch { progress in
+            try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, download: download, progress: progress)
         }
     }
 
-    private func prepareBatch(_ prepare: () async throws -> SourceBatchImport) async {
+    private func prepareBatch(_ prepare: (_ progress: (String) -> Void) async throws -> SourceBatchImport) async {
+        guard !isImporting, !Task.isCancelled else { return }
+        let id = UUID()
+        preparingID = id
         clearFeedback()
         clearPendingImportPreview()
         isImporting = true
-        defer { isImporting = false; importProgress = nil }
+        defer {
+            if preparingID == id { endPreparation() }
+        }
         do {
-            let batch = try await prepare()
-            try Task.checkCancellation()
+            let batch = try await prepare { progress in
+                guard self.preparingID == id, !Task.isCancelled else { return }
+                self.importProgress = progress
+            }
+            guard preparingID == id, !Task.isCancelled else { return }
             importWarnings = batch.warnings
             guard !batch.preview.items.isEmpty || batch.preview.replacementRules != nil else {
                 presentFailure(importWarnings.count == 1 ? importWarnings[0] : "没有可导入的书源，请检查文件或链接。")
                 return
             }
-            pendingImportPayload = .batch(batch)
+            pendingImportPayload = batch
             importReport = nil
             importPreview = batch.preview
-        } catch is CancellationError {
-            presentFailure("书源导入已取消。")
         } catch {
+            guard preparingID == id, !Task.isCancelled, !(error is CancellationError) else { return }
             presentFailure(presentableImportError(error))
         }
+    }
+
+    private func endPreparation() {
+        preparingID = nil
+        isImporting = false
+        importProgress = nil
     }
 
     func confirmImportPreview(selectedAliases: Set<String>) async {
@@ -798,14 +788,7 @@ final class SourceLibraryViewModel: ObservableObject {
         defer { isImporting = false }
 
         do {
-            switch pendingImportPayload {
-            case .file(let rawData, let fileExtension):
-                importReport = try await importSourcesUseCase.execute(
-                    rawData: rawData, fileExtension: fileExtension, selectedInputAliases: selectedAliases
-                )
-            case .batch(let batch):
-                importReport = try await batch.confirm(selectedAliases, using: importSourcesUseCase)
-            }
+            importReport = try await pendingImportPayload.confirm(selectedAliases, using: importSourcesUseCase)
             presentImportReport(importReport)
             clearPendingImportPreview()
             await loadSources()
@@ -815,7 +798,13 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
+    func cancelPreparation() {
+        if preparingID != nil { endPreparation() }
+    }
+
     func cancelImportPreview() {
+        guard !isCommittingImport else { return }
+        cancelPreparation()
         clearPendingImportPreview()
     }
 
@@ -856,27 +845,10 @@ final class SourceLibraryViewModel: ObservableObject {
         presentFailure(message)
     }
 
-    private func prepareImportPreview(rawData: Data, fileExtension: String?) async throws {
-        let preview = try await importSourcesUseCase.previewImport(
-            rawData: rawData,
-            fileExtension: fileExtension
-        )
-        guard !preview.items.isEmpty || preview.replacementRules != nil else {
-            clearPendingImportPreview()
-            presentFailure("没有可导入的书源，请检查文件或链接内容。")
-            return
-        }
-        importWarnings = []
-        pendingImportPayload = .file(rawData, fileExtension)
-        importPreview = preview
-        importReport = nil
-        clearFeedback()
-    }
-
     private func clearPendingImportPreview() {
-        importWarnings = []
+        if !importWarnings.isEmpty { importWarnings = [] }
         pendingImportPayload = nil
-        importPreview = nil
+        if importPreview != nil { importPreview = nil }
     }
 
     private func presentableImportError(_ error: Error) -> String {
@@ -1176,19 +1148,27 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     private nonisolated static func loadImportData(from url: URL) async throws -> Data {
-        try await Task.detached(priority: .userInitiated) {
-            try readCoordinatedImportData(from: url)
-        }.value
+        let coordinator = NSFileCoordinator()
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try readCoordinatedImportData(from: url, coordinator: coordinator)
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+            coordinator.cancel()
+        }
     }
 
-    private nonisolated static func readCoordinatedImportData(from url: URL) throws -> Data {
-        let coordinator = NSFileCoordinator()
+    private nonisolated static func readCoordinatedImportData(from url: URL, coordinator: NSFileCoordinator) throws -> Data {
         var coordinationError: NSError?
         var readError: Error?
         var loadedData: Data?
 
         coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { coordinatedURL in
             do {
+                try Task.checkCancellation()
                 let tempDirectory = FileManager.default.temporaryDirectory
                     .appendingPathComponent("booksource-import", isDirectory: true)
                 try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
@@ -1206,6 +1186,7 @@ final class SourceLibraryViewModel: ObservableObject {
                 loadedData = try Data(contentsOf: targetURL, options: .mappedIfSafe)
             } catch {
                 do {
+                    try Task.checkCancellation()
                     loadedData = try Data(contentsOf: coordinatedURL, options: .mappedIfSafe)
                 } catch {
                     readError = error

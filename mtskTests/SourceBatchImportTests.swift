@@ -4,26 +4,145 @@ import XCTest
 
 /// All downloads and storage are local test doubles. Parsing and selection use production code.
 final class SourceBatchImportTests: XCTestCase {
-    private actor Repository: SourceRepositoryProtocol {
+    private actor Repository: SourceImportPreviewReading {
         private var sources: [String: StoredSource] = [:]
-        func upsert(_ source: StoredSource) async throws -> Bool {
-            sources.updateValue(source, forKey: source.alias) == nil
+        private var batchSizes: [Int] = []
+        private var reads = 0
+        private let onFirstLookup: (@Sendable () async -> Void)?
+        private let onFirstWrite: (@Sendable () async -> Void)?
+
+        init(onFirstLookup: (@Sendable () async -> Void)? = nil,
+             onFirstWrite: (@Sendable () async -> Void)? = nil) {
+            self.onFirstLookup = onFirstLookup
+            self.onFirstWrite = onFirstWrite
         }
-        func fetchAll() async throws -> [StoredSource] { Array(sources.values) }
+
+        func stats() -> (batches: [Int], reads: Int, writes: Int) { (batchSizes, reads, sources.count) }
+
+        func lookupForImportPreview(_ keys: Set<SourceImportPreviewLookup.Key>) async throws -> SourceImportPreviewLookup {
+            batchSizes.append(keys.count)
+            if batchSizes.count == 1 { await onFirstLookup?() }
+            try Task.checkCancellation()
+            var hits: [SourceImportPreviewLookup.Key: StoredSource] = [:]
+            for key in keys {
+                switch key {
+                case .alias(let alias): hits[key] = sources[alias]
+                case .url(let url): hits[key] = sources.values.first { $0.source.sourceUrl == url }
+                }
+            }
+            return .init(keys: keys, hits: hits)
+        }
+
+        func upsert(_ source: StoredSource) async throws -> Bool {
+            try Task.checkCancellation()
+            let inserted = sources.updateValue(source, forKey: source.alias) == nil
+            if sources.count == 1 { await onFirstWrite?() }
+            return inserted
+        }
+        func fetchAll() async throws -> [StoredSource] { reads += 1; return Array(sources.values) }
         func fetchEnabled() async throws -> [StoredSource] { try await fetchAll() }
         func fetchEnabledForExecution() async throws -> [StoredSource] { try await fetchAll() }
-        func fetchSource(alias: String) async throws -> StoredSource? { sources[alias] }
+        func fetchSource(alias: String) async throws -> StoredSource? { reads += 1; return sources[alias] }
         func resolveExecutionSource(alias: String) async throws -> StoredSource? { sources[alias] }
         func disableSource(_ alias: String) async throws { XCTFail("Unexpected disable") }
         func deleteSource(_ alias: String) async throws { XCTFail("Unexpected deletion") }
     }
 
-    @MainActor private func importer(_ repository: Repository) -> ImportSourcesUseCase {
+    @MainActor private func importer(_ repository: SourceRepositoryProtocol) -> ImportSourcesUseCase {
         ImportSourcesUseCase(
             validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
             repository: repository, logger: AppLogger(), xbsDecoder: XBSDecoder(),
             jsSourceExtractor: JSSourceConfigExtractor(runtime: JSRuntime(environment: .current, cryptoBridge: CryptoBridge()))
         )
+    }
+
+    private static func envelope(count: Int) throws -> Data {
+        var input: [String: Any] = [:]
+        for i in 1...count {
+            input["alias-\(i)"] = ["bookSourceName": "源\(i)", "bookSourceUrl": "https://books.example/\(i)"]
+        }
+        return try JSONSerialization.data(withJSONObject: ["sourceModelList": input])
+    }
+
+    @MainActor private final class Cancellation {
+        var cancel: () -> Void = {}
+        func trigger() { cancel() }
+    }
+
+    @MainActor func testLargeDictionaryPreviewUsesBoundedDatabaseWindows() async throws {
+        let repository = Repository()
+        let useCase = importer(repository)
+        let data = try Self.envelope(count: 512)
+        let start = ProcessInfo.processInfo.systemUptime
+        let preview = try await useCase.previewImport(rawData: data, fileExtension: "json")
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        print("512-source preview: \(elapsed) s")
+        XCTAssertEqual(preview.items.count, 512)
+        XCTAssertEqual(preview.newCount, 512)
+        XCTAssertEqual(preview.items.first?.sourceName, "源1")
+        let stats = await repository.stats()
+        XCTAssertEqual(stats.batches, Array(repeating: 128, count: 8))
+        XCTAssertEqual(stats.reads, 0, "No per-row lookup or whole-library fetch for a chunk of new sources")
+        XCTAssertEqual(stats.writes, 0)
+    }
+
+    @MainActor func testPreviewCancellationDuringLookupStopsBeforeNextWindow() async throws {
+        let cancellation = Cancellation()
+        let repository = Repository(onFirstLookup: { await cancellation.trigger() })
+        let useCase = importer(repository)
+        let data = try Self.envelope(count: 256)
+        let task = Task { @MainActor in try await useCase.previewImport(decodedJSON: data) }
+        cancellation.cancel = { task.cancel() }
+        defer { cancellation.cancel = {} }
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled preview must not publish partial results")
+        } catch is CancellationError {}
+        let stats = await repository.stats()
+        XCTAssertEqual(stats.batches.count, 1)
+        XCTAssertEqual(stats.reads, 0)
+        XCTAssertEqual(stats.writes, 0)
+    }
+
+    @MainActor func testCancellationAfterFirstUpsertDoesNotSplitAConfirmedDocument() async throws {
+        let cancellation = Cancellation()
+        let repository = Repository(onFirstWrite: { await cancellation.trigger() })
+        let useCase = importer(repository)
+        let data = try Self.envelope(count: 6)
+        let selected: Set<String> = ["alias-1", "alias-4", "alias-6"]
+        let task = Task { @MainActor in
+            try await useCase.execute(rawData: data, fileExtension: "json", selectedInputAliases: selected)
+        }
+        cancellation.cancel = { task.cancel() }
+        defer { cancellation.cancel = {} }
+        let report = try await task.value
+        XCTAssertTrue(task.isCancelled)
+        XCTAssertEqual(report.importedCount, 3)
+        XCTAssertEqual(report.failedCount, 0)
+        let stored = try await repository.fetchAll()
+        XCTAssertEqual(Set(stored.map(\.alias)), selected)
+    }
+
+    @MainActor func testSQLitePreviewFindsExistingURLAndAliasWithoutChangingStoredSource() async throws {
+        let filename = "source-preview-\(UUID().uuidString).sqlite"
+        let directory = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("mtsk", isDirectory: true)
+        defer {
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(at: directory.appendingPathComponent(filename + suffix)) }
+        }
+        let repository = SQLiteSourceRepository(database: Database(filename: filename))
+        let useCase = importer(repository)
+        let data = try Self.envelope(count: 3)
+        _ = try await useCase.execute(rawData: data, fileExtension: "json", selectedInputAliases: ["alias-2"])
+        let lookup = try await repository.lookupForImportPreview([.url("https://books.example/2"), .alias("alias-2"), .alias("alias-3")])
+        XCTAssertEqual(lookup.hits[.url("https://books.example/2")]?.alias, "alias-2")
+        XCTAssertEqual(lookup.hits[.alias("alias-2")]?.alias, "alias-2")
+        XCTAssertNil(lookup.hits[.alias("alias-3")])
+        let preview = try await useCase.previewImport(decodedJSON: data)
+        XCTAssertEqual(preview.items.filter { $0.status == .unchanged }.map(\.alias), ["alias-2"])
+        XCTAssertEqual(preview.newCount, 2)
+        let stored = try await repository.fetchAll()
+        XCTAssertEqual(stored.map(\.alias), ["alias-2"])
     }
 
     private static func response(_ url: URL, _ code: Int = 200) throws -> HTTPURLResponse {

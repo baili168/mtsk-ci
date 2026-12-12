@@ -35,6 +35,8 @@ enum SpeechListeningQuickStart {
         let savedID = fallback?.profileID ?? (mode == .single ? configuration.singleProfileID : configuration.castProfileID)
         guard let savedID,
               var profile = profiles.first(where: { $0.id == savedID && $0.isEnabled }) else { return nil }
+        let requiresFallback = !profile.kind.isAvailableInBuild
+        if requiresFallback { profile = SpeechAccessPolicy.systemFallbackProfile(in: profiles) }
         switch profile.accessTier {
         case .system:
             break
@@ -43,7 +45,7 @@ enum SpeechListeningQuickStart {
         case .official:
             guard allowsOfficial else { return nil }
         }
-        if let fallback { profile.voice = fallback.voice }
+        if let fallback, !requiresFallback { profile.voice = fallback.voice }
         guard profile.isCredentialConfigurationComplete, isConsentGranted(profile) else { return nil }
         return profile
     }
@@ -159,6 +161,7 @@ struct SpeechListeningSetupView: View {
         let selected = mode == .single ? saved.singleProfileID : saved.castProfileID
         let savedProfile = selected.flatMap { id in TTSProfileStore.shared.profiles.first { $0.id == id && $0.isEnabled } }
         let usableSavedID = savedProfile.flatMap { profile -> UUID? in
+            if !profile.kind.isAvailableInBuild { return SpeechAccessPolicy.systemFallbackProfile(in: TTSProfileStore.shared.profiles).id }
             if profile.accessTier == .customThirdParty && !allowsCustom { return nil }
             return profile.id
         }
@@ -216,8 +219,9 @@ struct SpeechListeningSetupView: View {
                 showingRecognition = false
                 let saved = SpeechRoleStore.shared.configuration(for: request.bookID)
                 let id = mode == .single ? saved.singleProfileID : saved.castProfileID
-                if let id, profiles.profiles.contains(where: { $0.id == id && $0.isEnabled }) { profileID = id }
-                else if mode == .multiple, saved.singleProfileID == nil { profileID = TTSProviderProfile.defaultSystem.id }
+                if let id, let savedProfile = profiles.profiles.first(where: { $0.id == id && $0.isEnabled }) {
+                    profileID = savedProfile.kind.isAvailableInBuild ? id : SpeechAccessPolicy.systemFallbackProfile(in: profiles.profiles).id
+                } else if mode == .multiple, saved.singleProfileID == nil { profileID = TTSProviderProfile.defaultSystem.id }
                 reload += 1
             }
             .onReceive(SpeechRoleStore.shared.changes) { id in
@@ -808,7 +812,7 @@ struct SpeechListeningSetupView: View {
         card {
             menuRow("语音服务", value: profile?.name ?? String(localized: "请选择"), identifier: "listening.engine") {
                 Picker("语音引擎", selection: $profileID) {
-                    ForEach(profiles.profiles.filter(\.isEnabled)) { item in
+                    ForEach(profiles.profiles.filter { $0.isEnabled && $0.kind.isAvailableInBuild }) { item in
                         let locked = item.accessTier == .customThirdParty && !allowsCustomThirdParty
                         Text(locked ? "\(item.name)（Pro）" : item.name).tag(item.id)
                     }

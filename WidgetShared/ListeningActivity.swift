@@ -1,3 +1,4 @@
+#if !SELF_SIGNED_FULL_ACCESS || MTSK_WIDGET_EXTENSION
 import ActivityKit
 import AppIntents
 import Foundation
@@ -84,3 +85,4 @@ struct ListeningControlIntent: LiveActivityIntent {
         return .result()
     }
 }
+#endif

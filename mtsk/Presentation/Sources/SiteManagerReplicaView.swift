@@ -21,7 +21,7 @@ struct SiteManagerReplicaView: View {
     @State private var appliedSearchText = ""
     @State private var projectionCache = SiteManagerProjectionCache()
     @State private var isImportPresented = false
-    @State private var importURLText = ""
+    @State private var importDraft = SourceImportDraft()
     @State private var isEditingList = false
     @State private var selectedSourceIDs: Set<String> = []
     @State private var toastMessage: String?
@@ -125,10 +125,11 @@ struct SiteManagerReplicaView: View {
             .onAppear { presentExternalImportPreviewIfPending() }
             .onChangeCompat(of: viewModel.isExternalImportPreviewPending) { _ in presentExternalImportPreviewIfPending() }
             .sheet(isPresented: $isImportPresented, onDismiss: {
+                importDraft.cancel()
                 viewModel.cancelImportPreview()
                 onImportDismissed()
             }) {
-                SourceImportSheet(viewModel: viewModel, urlText: $importURLText)
+                SourceImportSheet(viewModel: viewModel, draft: importDraft)
             }
             .sheet(item: $selectedDetailSource) { source in
                 CompatibleNavigationRoot {

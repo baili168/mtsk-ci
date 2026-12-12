@@ -6,7 +6,7 @@ struct SourceBatchImport {
     typealias Download = @MainActor (URL) async throws -> (Data, URLResponse)
     typealias ReadFile = @MainActor (URL) async throws -> Data
 
-    private struct Input {
+    private struct Input: Sendable {
         let number: Int
         let label: String
         let url: URL?
@@ -23,10 +23,11 @@ struct SourceBatchImport {
     private(set) var preview = SourceImportPreview(items: [])
 
     /// Split on Character, not CharacterSet: CRLF is one newline. Keep empty lines for numbering.
-    private static func links(in input: String) -> [Input] {
+    private static func links(in input: String) async throws -> [Input] {
         var seen = Set<String>()
         var links: [Input] = []
         for (index, part) in input.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).enumerated() {
+            try Task.checkCancellation()
             let text = part.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
             let label = "第 \(index + 1) 行"
@@ -49,7 +50,8 @@ struct SourceBatchImport {
     @MainActor
     static func prepare(_ input: String, using importer: ImportSourcesUseCase,
                         download: Download, progress: (String) -> Void) async throws -> Self {
-        try await prepare(inputs: links(in: input), using: importer, progress: progress) { url in
+        let inputs = try await links(in: input)
+        return try await prepare(inputs: inputs, using: importer, progress: progress) { url in
             let (data, response) = try await download(url)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 let status = (response as? HTTPURLResponse).map { "HTTP \($0.statusCode)" } ?? "非 HTTP 响应"
@@ -88,6 +90,7 @@ struct SourceBatchImport {
                 try Task.checkCancellation()
                 // An empty extension lets the existing decoder also try XBS on download endpoints.
                 let json = try await importer.decodeImportPayload(rawData: data, fileExtension: url.pathExtension.lowercased())
+                try Task.checkCancellation()
                 let preview = try await importer.previewImport(decodedJSON: json)
                 try Task.checkCancellation()
                 if preview.replacementRules != nil && inputs.count > 1 {
@@ -105,9 +108,14 @@ struct SourceBatchImport {
                 }
                 let prefix = inputs.count == 1 ? "" : "\(input.number)|"
                 var aliases: [String: String] = [:]
-                for item in preview.items {
+                for (offset, item) in preview.items.enumerated() {
+                    if offset.isMultiple(of: 128) {
+                        await Task.yield()
+                        try Task.checkCancellation()
+                    }
                     let key = prefix + item.selectionAlias
                     aliases[key] = item.selectionAlias
+                    if inputs.count == 1 { continue }
                     items.append(.init(id: prefix + item.id, alias: item.alias, sourceName: item.sourceName,
                                        sourceUrl: item.sourceUrl, status: item.status, inputAlias: key, format: item.format))
                 }
@@ -123,12 +131,14 @@ struct SourceBatchImport {
                 batch.warnings.append("\(input.label)：导入失败：\(error.localizedDescription)")
             }
         }
+        try Task.checkCancellation()
         batch.preview = SourceImportPreview(items: items, skipped: skipped)
         return batch
     }
 
     @MainActor
     func confirm(_ selected: Set<String>, using importer: ImportSourcesUseCase) async throws -> SourceImportReport {
+        try Task.checkCancellation()
         var imported = 0, updated = 0, failed = 0
         var reports: [SourceValidationReport] = []
         var hasSelection = false

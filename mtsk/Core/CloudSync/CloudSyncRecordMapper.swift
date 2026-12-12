@@ -11,6 +11,7 @@
 //  留给后续 PR 单独处理；已在上层接入时的提交说明里注明。
 //
 
+#if !SELF_SIGNED_FULL_ACCESS
 import CloudKit
 import CryptoKit
 import Foundation
@@ -161,3 +162,4 @@ enum CloudSyncRecordMapper {
         )
     }
 }
+#endif

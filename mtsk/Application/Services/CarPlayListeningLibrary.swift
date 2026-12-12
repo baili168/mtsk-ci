@@ -1,3 +1,4 @@
+#if !SELF_SIGNED_FULL_ACCESS
 import Foundation
 
 @MainActor
@@ -96,3 +97,4 @@ struct CarPlayListeningLibrary {
         )
     }
 }
+#endif

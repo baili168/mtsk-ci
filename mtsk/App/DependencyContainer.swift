@@ -14,7 +14,9 @@ final class DependencyContainer: ObservableObject {
     let environment: AppEnvironment
     let logger: AppLogger
     let database: Database
+    #if !SELF_SIGNED_FULL_ACCESS
     let readingWidgets: ReadingWidgetPublisher?
+    #endif
     let coverStore: CoverStore
     lazy var playbackArtworkLoader = RemoteCoverPipeline.playbackArtworkLoader(
         sourceRepository: sourceRepository, coverStore: coverStore, legadoImageDecoder: legadoImageDecoder
@@ -73,12 +75,17 @@ final class DependencyContainer: ObservableObject {
     lazy var sourceLoginRejections = SourceLoginRejectionStore()
     /// 启动时由 `mtskApp` 开始监听已验证交易。
     lazy var entitlementStore: EntitlementStore = {
+        #if SELF_SIGNED_FULL_ACCESS
+        logger.log("[purchase] build policy \(PremiumBuildPolicy.archiveMarker)", category: "purchase")
+        return EntitlementStore(client: StoreKitPremiumClient(), logger: logger)
+        #else
         let config = LifetimeEntitlementCacheConfiguration.resolve()
         let recordStore = KeychainLifetimeEntitlementRecordStore(service: config.keychainService)
         return EntitlementStore(
             client: StoreKitPremiumClient(), logger: logger,
             lifetimeCache: LifetimeEntitlementCache(store: recordStore, environment: config.environment, logger: logger)
         )
+        #endif
     }()
     /// 付费功能判断；Pro 入口隐藏时不加锁。
     lazy var premiumGate = PremiumGate(entitlements: entitlementStore)
@@ -590,7 +597,9 @@ final class DependencyContainer: ObservableObject {
         readingWidgets: ReadingWidgetPublisher? = nil,
         onReadingDataChange: (@MainActor @Sendable () -> Void)? = nil
     ) {
+        #if !SELF_SIGNED_FULL_ACCESS
         self.readingWidgets = readingWidgets
+        #endif
         self.environment = environment
         self.logger = AppLogger()
         let perfLogger = self.logger
@@ -613,12 +622,17 @@ final class DependencyContainer: ObservableObject {
         }
         #endif
         self.cacheRepository = SQLiteCacheRepository(database: database, fileStore: contentFileStore)
+        #if SELF_SIGNED_FULL_ACCESS
+        let progressChanged = onReadingDataChange
+        self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged)
+        #else
         let progressChanged: @MainActor @Sendable () -> Void = {
             onReadingDataChange?()
             readingWidgets?.refresh()
         }
         self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged,
             didRemove: { readingWidgets?.refresh() })
+        #endif
         self.readAloudProgressRepository = SQLiteReadAloudProgressRepository(database: database)
         self.comicManifestRepository = SQLiteComicManifestRepository(database: database)
         self.comicReadingProgressRepository = SQLiteComicReadingProgressRepository(database: database, didSaveProgress: progressChanged)

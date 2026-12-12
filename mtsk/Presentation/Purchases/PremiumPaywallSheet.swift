@@ -13,12 +13,16 @@ extension PremiumFeature: Identifiable {
 
 struct PremiumFeatureBadge: View {
     var body: some View {
+        #if SELF_SIGNED_FULL_ACCESS
+        EmptyView()
+        #else
         Text("Pro")
             .font(.caption2.weight(.semibold))
             .foregroundStyle(XiangseStyle.accent)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(XiangseStyle.accent.opacity(0.12), in: Capsule())
+        #endif
     }
 }
 

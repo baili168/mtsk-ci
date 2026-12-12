@@ -43,7 +43,11 @@ enum TTSProviderFactory {
         case .httpTTS:
             return HTTPTTSProvider(profile: profile, secureStore: secureStore, urlSession: urlSession)
         case .localModel:
+            #if canImport(SherpaOnnx)
             return LocalModelTTSProvider(profile: profile)
+            #else
+            return SystemTTSProvider()
+            #endif
         }
     }
 }

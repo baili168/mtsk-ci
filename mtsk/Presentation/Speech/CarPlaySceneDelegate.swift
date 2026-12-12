@@ -1,3 +1,4 @@
+#if !SELF_SIGNED_FULL_ACCESS
 import CarPlay
 import Combine
 import UIKit
@@ -435,3 +436,4 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         controller.presentTemplate(alert, animated: true, completion: nil)
     }
 }
+#endif

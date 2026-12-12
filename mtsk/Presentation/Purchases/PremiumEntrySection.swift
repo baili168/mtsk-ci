@@ -10,6 +10,9 @@ import SwiftUI
 struct PremiumEntrySection: View {
     @ObservedObject var store: EntitlementStore
 
+    #if SELF_SIGNED_FULL_ACCESS
+    var body: some View { EmptyView() }
+    #else
     var body: some View {
         Section {
             NavigationLink {
@@ -37,4 +40,5 @@ struct PremiumEntrySection: View {
         [store.proStatusText, store.has(.aiListening) ? PremiumEntitlement.aiListening.title : ""]
             .filter { !$0.isEmpty }.joined(separator: "、")
     }
+    #endif
 }
