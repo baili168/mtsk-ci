@@ -12,6 +12,8 @@
 
 用 Xcode 打开 `mtsk.xcodeproj`，选择 `mtsk` scheme 和 iOS 模拟器，解析 Swift Package 依赖后运行。公开源码可直接构建。官方模型功能需要维护者本机提供服务配置，省略该配置时官方模型入口会提示服务不可用。
 
+也可以使用 GitHub Actions 自动构建未签名 IPA：推送到 `main` 后自动打包，也支持手动运行。操作步骤和构建失败排查见 [GitHub Actions 构建说明](docs/GITHUB_ACTIONS_BUILD.md)。
+
 贡献代码请提交 Pull Request，由维护者在本地审计后合并。维护者流程见[仓库维护说明](docs/REPOSITORY_MAINTENANCE.md)。
 
 ## 开源许可

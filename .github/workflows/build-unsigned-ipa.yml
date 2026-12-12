@@ -1,0 +1,103 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build iPhone IPA without signing
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show build environment
+        run: |
+          set -euo pipefail
+          mkdir -p build/logs
+          {
+            sw_vers
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            /usr/bin/python3 --version
+            df -h .
+          } 2>&1 | tee build/logs/environment.log
+
+      - name: Resolve Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme mtsk-SelfSigned \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            2>&1 | tee build/logs/packages.log
+
+      - name: Archive for iPhone without signing
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project mtsk.xcodeproj \
+            -scheme mtsk-SelfSigned \
+            -configuration SelfSigned \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$GITHUB_WORKSPACE/build/mtsk.xcarchive" \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" \
+            -disableAutomaticPackageResolution \
+            -resultBundlePath "$GITHUB_WORKSPACE/build/archive.xcresult" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            CODE_SIGN_ENTITLEMENTS= \
+            2>&1 | tee build/logs/archive.log
+
+      - name: Verify archive and package unsigned IPA
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 tools/premium_build_guard.py archive \
+            build/mtsk.xcarchive --channel self-signed
+          app="$GITHUB_WORKSPACE/build/mtsk.xcarchive/Products/Applications/mtsk.app"
+          test -d "$app"
+          test -d "$app/PlugIns/mtskWidgets.appex"
+          mkdir -p build/package/Payload
+          ditto "$app" build/package/Payload/mtsk.app
+          cd build/package
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/build/mtsk-unsigned.ipa" Payload
+          /usr/bin/unzip -t "$GITHUB_WORKSPACE/build/mtsk-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: mtsk-unsigned-ipa-${{ github.run_number }}
+          path: build/mtsk-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mtsk-build-diagnostics-${{ github.run_number }}
+          path: |
+            build/logs/
+            build/archive.xcresult/
+          if-no-files-found: warn
+          retention-days: 7
