@@ -42,7 +42,7 @@ struct ThemeLibrary: Sendable {
         var themes: [String: AppTheme] = [:]
         let entries = folders
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .map { folder in
+            .map { folder -> Entry in
                 let id = folder.lastPathComponent
                 do {
                     let loaded = try load(id: id)

@@ -430,20 +430,26 @@ actor ComicImagePipeline {
         let maxDimForDisplay = request.maxPixelDimension
         let shared = Task.detached(priority: request.priority) { [weak self] in
             Self.stageLog.debug("[comicImage] fetch \(pageTag, privacy: .public) maxDim=\(maxDim, privacy: .public)")
-            defer { await self?.forgetInFlight(dedupKey, generation: generation) }
-            guard let strongSelf = self else { throw CancellationError() }
-            let data = try await strongSelf.sharedEffectiveBytes(
-                bytesHandle.task,
-                generation: bytesHandle.generation,
-                key: bytesHandle.key,
-                token: bytesHandle.waiterToken
-            )
-            guard let image = ComicImageDecoder.displayImage(from: data, maxPixelDimension: maxDimForDisplay) else {
-                Self.stageLog.debug("[comicImage] displayDecodeFailed bytes=\(data.count, privacy: .public) \(pageTag, privacy: .public)")
-                throw ComicImageError.decodeFailed("显示解码失败")
+            // Await cleanup before publishing either result; defer cannot suspend.
+            do {
+                guard let strongSelf = self else { throw CancellationError() }
+                let data = try await strongSelf.sharedEffectiveBytes(
+                    bytesHandle.task,
+                    generation: bytesHandle.generation,
+                    key: bytesHandle.key,
+                    token: bytesHandle.waiterToken
+                )
+                guard let image = ComicImageDecoder.displayImage(from: data, maxPixelDimension: maxDimForDisplay) else {
+                    Self.stageLog.debug("[comicImage] displayDecodeFailed bytes=\(data.count, privacy: .public) \(pageTag, privacy: .public)")
+                    throw ComicImageError.decodeFailed("显示解码失败")
+                }
+                Self.stageLog.debug("[comicImage] displayOk w=\(Int(image.size.width), privacy: .public) h=\(Int(image.size.height), privacy: .public) \(pageTag, privacy: .public)")
+                await self?.forgetInFlight(dedupKey, generation: generation)
+                return ImageBox(image: image)
+            } catch {
+                await self?.forgetInFlight(dedupKey, generation: generation)
+                throw error
             }
-            Self.stageLog.debug("[comicImage] displayOk w=\(Int(image.size.width), privacy: .public) h=\(Int(image.size.height), privacy: .public) \(pageTag, privacy: .public)")
-            return ImageBox(image: image)
         }
         inFlight[dedupKey] = InFlightEntry(generation: generation, task: shared)
         return try await loadSharing(
@@ -700,19 +706,25 @@ actor ComicImagePipeline {
         let pageTag = request.page.pageID
         let task = Task.detached(priority: request.priority) { [weak self] in
             Self.stageLog.debug("[comicImage] bytesFetch \(pageTag, privacy: .public)")
-            defer { await self?.forgetInFlightBytes(key, generation: generation) }
-            let data = try await Self.fetchEffectiveBytes(
-                descriptor: descriptor,
-                request: request,
-                transport: transport,
-                bytesDecoder: bytesDecoder,
-                diskCache: diskCache,
-                gate: gate,
-                cacheKey: cacheKey,
-                fileExtension: fileExtension,
-                maxRetries: maxRetries
-            )
-            return DataBox(data: data)
+            // Keep cleanup ordered before completion, including cancellation errors.
+            do {
+                let data = try await Self.fetchEffectiveBytes(
+                    descriptor: descriptor,
+                    request: request,
+                    transport: transport,
+                    bytesDecoder: bytesDecoder,
+                    diskCache: diskCache,
+                    gate: gate,
+                    cacheKey: cacheKey,
+                    fileExtension: fileExtension,
+                    maxRetries: maxRetries
+                )
+                await self?.forgetInFlightBytes(key, generation: generation)
+                return DataBox(data: data)
+            } catch {
+                await self?.forgetInFlightBytes(key, generation: generation)
+                throw error
+            }
         }
         inFlightBytes[key] = InFlightBytesEntry(generation: generation, task: task)
         joinBytesWaiters(generation: generation, token: token)

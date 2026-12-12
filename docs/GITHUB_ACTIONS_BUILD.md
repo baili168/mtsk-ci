@@ -1,6 +1,6 @@
 # 使用 GitHub Actions 构建 IPA
 
-仓库提供自动构建配置 [build-unsigned-ipa.yml](../.github/workflows/build-unsigned-ipa.yml)。每次推送到 `main` 后，GitHub 会使用 macOS runner 和 Xcode 26.2 构建 `mtsk-SelfSigned` scheme，自动生成并上传未签名的真机 IPA。无需在 GitHub 配置 Apple ID、证书或描述文件。
+仓库提供自动构建配置 [build-unsigned-ipa.yml](../.github/workflows/build-unsigned-ipa.yml)。每次推送到 `main` 后，GitHub 会使用 macOS runner 和 Xcode 26.2 构建 `mtsk-SelfSigned` scheme，自动生成并上传最低支持 iOS 16 的未签名真机 IPA。无需在 GitHub 配置 Apple ID、证书或描述文件。
 
 ## 操作步骤
 

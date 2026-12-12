@@ -167,6 +167,10 @@ struct LocalBookReaderView: View {
     @State private var hasMeasuredViewport = false
 
     var body: some View {
+        readerAnnotationPresentation
+    }
+
+    private var readerLayout: some View {
         GeometryReader { geometry in
             let safeTop = geometry.safeAreaInsets.top
             let safeBottom = geometry.safeAreaInsets.bottom
@@ -287,6 +291,10 @@ struct LocalBookReaderView: View {
                 }
             }
         }
+    }
+
+    private var readerLifecycle: some View {
+        readerLayout
         .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : inheritedColorScheme)
         .readerSystemStatusBar(
             followsSystemAppearance: preferences.autoDarkMode && !usesPDFImageLayout,
@@ -347,6 +355,10 @@ struct LocalBookReaderView: View {
                   (0..<chapterCount).contains(position.chapterIndex), position.chapterIndex != chapter else { return }
             goToChapter(position.chapterIndex, offset: usesPDFImageLayout ? 0 : position.range.location)
         }
+    }
+
+    private var readerAppearancePresentation: some View {
+        readerLifecycle
         .alert("字体与背景", isPresented: Binding(get: { appearanceMessage != nil }, set: { if !$0 { appearanceMessage = nil } })) {
             Button("确定", role: .cancel) { appearanceMessage = nil }
         } message: { Text(appearanceMessage ?? "") }
@@ -397,6 +409,10 @@ struct LocalBookReaderView: View {
                     }
             }
         }
+    }
+
+    private var readerFootnotePresentation: some View {
+        readerAppearancePresentation
         .sheet(item: $originalFootnote, onDismiss: finishOriginalFootnote) { footnote in
             LocalEPUBFootnoteSheet(
                 footnote: footnote,
@@ -454,6 +470,10 @@ struct LocalBookReaderView: View {
         .fullScreenCover(item: $originalImagePreview, onDismiss: { originalImageGallery = [] }) { image in
             LocalEPUBImagePreview(image: image, gallery: originalImageGallery, background: theme.fallbackBackgroundColor)
         }
+    }
+
+    private var readerProgressAndSpeechPresentation: some View {
+        readerFootnotePresentation
         .onChangeCompat(of: navigationRevision) { _ in originalImageInToolbar = nil }
         .alert("翻页区域", isPresented: $tutorialPresented) {
             Button("知道了", role: .cancel) {}
@@ -501,6 +521,10 @@ struct LocalBookReaderView: View {
         .sheet(item: $speech.pendingCloudConsent, onDismiss: speech.cloudConsentPresentationDidDismiss) { profile in
             CloudTTSConsentView(profile: profile) { speech.approveCloudConsent() }
         }
+    }
+
+    private var readerAnnotationPresentation: some View {
+        readerProgressAndSpeechPresentation
         .fileExporter(
             isPresented: $isAnnotationExporterPresented,
             document: annotationExportDocument,

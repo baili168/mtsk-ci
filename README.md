@@ -1,6 +1,6 @@
 # 红笺墨语
 
-红笺墨语是一款 iOS 阅读器，支持本地 EPUB 和 TXT 导入、在线书源、漫画和听书。
+红笺墨语是一款支持 iOS 16 及以上版本的阅读器，支持本地 EPUB 和 TXT 导入、在线书源、漫画和听书。
 
 - [GitHub 源码仓库（cloudmantou/mtsk-open-source）](https://github.com/cloudmantou/mtsk-open-source)
 - [App Store（美区）](https://apps.apple.com/us/app/%E7%BA%A2%E7%AC%BA%E5%A2%A8%E8%AF%AD/id6768168121)
