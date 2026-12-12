@@ -192,9 +192,14 @@ enum FolderBackupIO {
         try requireDirectory(folder)
         guard isSnapshotName(record.id) else { throw ICloudBackupError.invalid }
         let url = folder.appendingPathComponent(record.id, isDirectory: true)
-        guard record.url.isFileURL, record.url.standardizedFileURL.path == url.standardizedFileURL.path
-        else { throw FolderBackupError.changed }
+        guard isDirectChild(record.url, of: folder) else { throw FolderBackupError.changed }
+        try requireDirectory(url)
         return url
+    }
+
+    private static func checkIdentity(_ record: ICloudBackupRecord, at url: URL, in folder: URL) throws {
+        let current = try snapshot(at: url, in: folder)
+        guard current.id == record.id, current.modifiedAt == record.modifiedAt else { throw FolderBackupError.changed }
     }
 
     static func scan(_ folder: URL, coordinator: CoordinatedBackupAccess = CoordinatedBackupAccess()) throws -> [ICloudBackupRecord] {
@@ -242,11 +247,13 @@ enum FolderBackupIO {
     static func hasValidSnapshot(_ record: ICloudBackupRecord, in folder: URL, coordinator: CoordinatedBackupAccess) throws -> Bool {
         let source = try requireRecord(record, in: folder)
         return try coordinator.coordinate(source) { url in
-            guard try snapshot(at: url, in: folder) == record else { return false }
+            try checkIdentity(record, at: url, in: folder)
             do {
                 _ = try ICloudBackupPackage.validate(url)
                 return true
             } catch ICloudBackupError.invalid {
+                return false
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
                 return false
             }
         }
@@ -257,7 +264,7 @@ enum FolderBackupIO {
         let source = try requireRecord(record, in: folder)
         let destination = parent.appendingPathComponent(record.id, isDirectory: true)
         try coordinator.copy(from: source, to: destination) { url in
-            guard try snapshot(at: url, in: folder) == record else { throw FolderBackupError.changed }
+            try checkIdentity(record, at: url, in: folder)
         }
         _ = try ICloudBackupPackage.validate(destination)
         return destination
@@ -266,7 +273,7 @@ enum FolderBackupIO {
     static func delete(_ record: ICloudBackupRecord, in folder: URL, coordinator: CoordinatedBackupAccess = CoordinatedBackupAccess()) throws {
         let source = try requireRecord(record, in: folder)
         try coordinator.coordinate(source, writing: .forDeleting) { url in
-            guard try snapshot(at: url, in: folder) == record else { throw FolderBackupError.changed }
+            try checkIdentity(record, at: url, in: folder)
             let manager = FileManager.default
             let children = try manager.contentsOfDirectory(atPath: url.path)
             guard Set(children) == Set(ICloudBackupPackage.uploadPayloadNames(packageName: record.id)) else { throw ICloudBackupError.invalid }

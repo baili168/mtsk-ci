@@ -31,6 +31,8 @@ struct FolderBackupSmoke {
             let records = try FolderBackupIO.scan(folder)
             precondition(records.count == 1 && records[0].id == snapshot.lastPathComponent)
             let record = records[0]
+            let valid = try FolderBackupIO.hasValidSnapshot(record, in: folder, coordinator: CoordinatedBackupAccess())
+            precondition(valid)
             let target = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fm.createDirectory(at: target, withIntermediateDirectories: false)
             let copy = try FolderBackupIO.localCopy(of: record, in: folder, to: target, coordinator: CoordinatedBackupAccess())
@@ -48,6 +50,8 @@ struct FolderBackupSmoke {
             try fm.removeItem(at: extra)
             let source = record.url.appendingPathComponent(ICloudBackupPackage.dataName)
             try Data(repeating: 0, count: payload.count).write(to: source)
+            let damaged = try FolderBackupIO.hasValidSnapshot(record, in: folder, coordinator: CoordinatedBackupAccess())
+            precondition(!damaged)
             let badTarget = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fm.createDirectory(at: badTarget, withIntermediateDirectories: false)
             expectRejection {

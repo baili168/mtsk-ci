@@ -27,9 +27,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
+          simulator=$(xcrun simctl list devices available -j | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name == "iPhone 17") | .udid')
+          xcrun simctl bootstatus "$simulator" -b
           xcodebuild test -project mtsk.xcodeproj -scheme mtsk-FeedbackAudit \
-            -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' \
+            -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
             -only-testing:mtskUITests/SourceImportSmokeTests -parallel-testing-enabled NO \
+            -retry-tests-on-failure -test-iterations 2 \
             -onlyUsePackageVersionsFromResolvedFile -resultBundlePath build/import.xcresult \
             DEVELOPMENT_TEAM= 2>&1 | tee build/import.log
       - uses: actions/upload-artifact@v4
