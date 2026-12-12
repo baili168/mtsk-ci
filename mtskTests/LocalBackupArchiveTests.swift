@@ -147,7 +147,7 @@ final class LocalBackupArchiveTests: XCTestCase {
             XCTAssertThrowsError(try LocalBackupArchive.create(package: package, to: cancelledOutput)) { XCTAssertTrue($0 is CancellationError) }
             XCTAssertThrowsError(try LocalBackupArchive.extract(archive: good, to: directory)) { XCTAssertTrue($0 is CancellationError) }
         }
-        await task.value
+        try await task.value
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelledOutput.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
         XCTAssertNoThrow(try ICloudBackupPackage.validate(package))

@@ -44,6 +44,46 @@ struct LocalBackupControllerTests {
         #expect(!FileManager.default.fileExists(atPath: one.url.path))
     }
 
+    @Test func legacySnapshotDirectoryIsCopiedAndRestoredWithoutChangingTheSource() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let source = f.side("legacy-source")
+        try await source.database.execute("""
+            INSERT INTO reading_progress (id, book_id, chapter_url, chapter_title, offset, in_bookshelf, created_at, updated_at)
+            VALUES ('legacy-book', 'legacy-book', 'chapter', '旧备份章节', 23, 1, 1, 1);
+            """)
+        let data = try await source.model.exportBackupData(forICloud: true).data
+        let legacy = try ICloudBackupPackage.create(data: data, booksArchive: nil, in: f.root)
+        #expect(legacy.pathExtension == "mtskicloud")
+        let manifestBefore = try ICloudBackupPackage.validate(legacy)
+        let originalFiles = try FileManager.default.contentsOfDirectory(atPath: legacy.path).sorted()
+        let originalBytes = try Dictionary(uniqueKeysWithValues: originalFiles.map {
+            ($0, try Data(contentsOf: legacy.appendingPathComponent($0)))
+        })
+        let target = f.side("legacy-target")
+        let progress = SQLiteProgressRepository(database: target.database)
+        let preview = try await target.controller.prepareRestore(url: legacy)
+        #expect(preview.shelfCount == 1)
+        #expect(preview.booksCount == 0)
+        #expect(!preview.includesBooks)
+        #expect(target.controller.pendingRestore?.id == preview.id)
+        #expect(try await progress.fetch(bookID: "legacy-book") == nil)
+        target.controller.cancelRestore()
+        #expect(target.controller.pendingRestore == nil)
+        #expect(try await progress.fetch(bookID: "legacy-book") == nil)
+        let second = try await target.controller.prepareRestore(url: legacy)
+        #expect(second.id != preview.id)
+        try await target.controller.confirmRestore()
+        #expect(try await progress.fetch(bookID: "legacy-book")?.offset == 23)
+        #expect(target.controller.pendingRestore == nil)
+        #expect(target.library.books.isEmpty)
+        #expect(try ICloudBackupPackage.validate(legacy) == manifestBefore)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: legacy.path).sorted() == originalFiles)
+        for (name, bytes) in originalBytes {
+            #expect(try Data(contentsOf: legacy.appendingPathComponent(name)) == bytes)
+        }
+    }
+
     @Test func localTXTWithMetadataRestoresOnlyAfterConfirmation() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
