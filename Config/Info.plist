@@ -196,6 +196,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描书源二维码，识别内容供你确认，不会自动打开链接。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在同一 Wi-Fi 下接收你上传的书籍和字体，以及访问你配置的局域网书源与 WebDAV 服务。</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>

@@ -436,6 +436,8 @@ struct RootView: View {
 
                     homeRootPage(screenSize: geo.size, menuWidth: menuWidth,
                                  bottomSafeAreaInset: geo.safeAreaInsets.bottom)
+                        // 只刷新首页内容。导航栈、登录宿主和根弹窗必须保持身份，避免旧栈关闭时回写路由。
+                        .id(skinStore.renderIdentity)
                         .animation(!HomeHeaderAppearanceKind.active.animatesModeSwitch ? nil
                                    : AppMotion.navigation(reduceMotion: reduceMotion), value: homeMode)
                         .overlay(alignment: .leading) {
@@ -500,7 +502,7 @@ struct RootView: View {
             .compatibleNavigationDestination(item: $navigationCoordinator.route) { route in
                 switch route {
                 case .siteManager:
-                    SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
+                    SiteManagerReplicaView(viewModel: sourceLibraryViewModel, onImportDismissed: processExternalSourceFilesIfNeeded)
                         .environmentObject(container)
                 case .sourceDetail(let alias):
                     SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
@@ -600,8 +602,19 @@ struct RootView: View {
             .zIndex(9999)
         }
     }
-    .id(skinStore.renderIdentity)
-    // 主题导入确认页（设置里「导入主题…」和外部打开共用）。挂在 .id 外面：装好切主题时内容树重建，确认页不受影响。
+    .onChangeCompat(of: skinStore.revision) { _ in
+        // 旧手势的宿主被替换时可能没有 onEnded，根部的 @State 和跨行门禁却还在。
+        // 保留当前导航、导入队列、播放和授权会话，仅撤销首页瞬态操作。
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            closeDrawer(animated: false)
+            BookshelfSwipeGate.isBlockingDrawer = false
+            isBookshelfEditing = false
+            pendingBookshelfDeletion = nil
+        }
+    }
+    // 主题导入确认页在稳定的根宿主上，关闭后再推进导入队列。
     .sheet(item: $skinStore.pendingImport, onDismiss: skinStore.importPresentationDidDismiss) { request in
         ThemeImportPreviewView(store: skinStore, request: request)
     }
@@ -878,6 +891,7 @@ struct RootView: View {
             handleOpenURL(url)
         }
         .environment(\.appSkin, skinStore.skin)
+        .environment(\.appTheme, skinStore.theme)
         // Observe the selected theme here so controls update without relaunching.
         .tint(skinStore.theme.palette.optional(.appTint))
         .readerSystemStatusBarHost(
@@ -911,6 +925,8 @@ struct RootView: View {
 
     private func homeRootPage(screenSize: CGSize, menuWidth: CGFloat, bottomSafeAreaInset: CGFloat) -> some View {
         let counts = shelfCounts
+        let themeRevision = skinStore.revision
+        let drawerVisible = homeMode == .bookshelf && drawerOffset > 0.5
         return ZStack(alignment: .leading) {
             VStack(spacing: 0) {
                 homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
@@ -987,7 +1003,7 @@ struct RootView: View {
                                  && !showsDocumentImport && !showsWiFiTransfer && pendingBookshelfDeletion == nil && quickGroupMoveTarget == nil
                                  && !readAloudSession.isFullPlayerPresented && !audioBookSession.isFullPlayerPresented)
                     .accessibilityHidden(homeMode != .bookshelf)
-                    .allowsHitTesting(homeMode == .bookshelf && drawerOffset < 0.5 && !isDrawerHorizontalDrag)
+                    .allowsHitTesting(homeMode == .bookshelf && !drawerVisible && !isDrawerHorizontalDrag)
 
                     if homeMode == .discover {
                         DiscoverView(
@@ -1008,7 +1024,7 @@ struct RootView: View {
             ))
             .offset(x: homeMode == .bookshelf ? drawerOffset : 0)
 
-            if drawerOffset > 0.5, homeMode == .bookshelf {
+            if drawerVisible {
                 // 参考截图里露出的书架是原色（#FAFAFA），香色抽屉不压暗，只拦截点击用来收起（对标 CWMaskView）。
                 Color.clear
                     .contentShape(Rectangle())
@@ -1020,6 +1036,8 @@ struct RootView: View {
                     }
                     .accessibilityLabel("关闭菜单")
                     .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("root.drawer.dismiss")
+                    .transition(.identity)
             }
 
             DrawerSidebar(
@@ -1033,8 +1051,8 @@ struct RootView: View {
             )
             .frame(width: menuWidth, height: screenSize.height)
             .offset(x: drawerOffset - menuWidth)
-            .accessibilityHidden(homeMode != .bookshelf || drawerOffset < 0.5)
-            .allowsHitTesting(homeMode == .bookshelf || drawerOffset > 0)
+            .accessibilityHidden(!drawerVisible)
+            .allowsHitTesting(drawerVisible && !isDrawerHorizontalDrag)
         }
         .frame(width: screenSize.width, height: screenSize.height, alignment: .leading)
         .contentShape(Rectangle())
@@ -1051,7 +1069,7 @@ struct RootView: View {
             // onEnded is then skipped; never leave the menu at a partial offset.
             Task { @MainActor in
                 await Task.yield()
-                guard !isDrawerGestureActive else { return }
+                guard themeRevision == skinStore.revision, !isDrawerGestureActive else { return }
                 drawerAxisDecision = .undecided
                 drawerDragAnchorX = 0
                 guard isDrawerHorizontalDrag else {
@@ -1721,7 +1739,8 @@ struct RootView: View {
     }
 
     private func processExternalSourceFilesIfNeeded() {
-        guard didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty else { return }
+        guard didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
+              sourceLibraryViewModel.importPreview == nil, !sourceLibraryViewModel.isImporting else { return }
         externalSourceImportTask = Task { @MainActor in
             defer { externalSourceImportTask = nil }
             while let file = externalSourceFiles.first {
@@ -1752,12 +1771,18 @@ struct RootView: View {
                     navigationCoordinator.resetPath()
                     navigationCoordinator.present(.siteManager)
                     appState.showToast(String(localized: "正在解析共享的书源文件…"))
-                    await sourceLibraryViewModel.previewFileImport(at: file.url)
+                    // Combine the sources already queued by a multi-selection. New arrivals wait for dismissal.
+                    let sources = externalSourceFiles.filter { ExternalFileImportKind(fileURL: $0.url) == .source }
+                    let sourceURLs = Set(sources.map(\.url))
+                    externalSourceFiles.removeAll { sourceURLs.contains($0.url) }
+                    await sourceLibraryViewModel.previewFileImport(at: sources.map(\.url))
+                    for source in sources where source.didAccess { source.url.stopAccessingSecurityScopedResource() }
                     if sourceLibraryViewModel.importPreview != nil {
                         sourceLibraryViewModel.isExternalImportPreviewPending = true
-                    } else {
-                        appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源文件解析失败"))
+                        return
                     }
+                    appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源文件解析失败"))
+                    continue
                 } else {
                     appState.showToast(String(localized: "正在导入 \(file.url.lastPathComponent)…"))
                     do {
@@ -1816,12 +1841,14 @@ struct RootView: View {
     }
 
     private func drawerGesture(menuWidth: CGFloat) -> BookshelfHorizontalDrag {
-        BookshelfHorizontalDrag(isActive: $isDrawerGestureActive, canBegin: { velocity in
-            homeMode == .bookshelf && BookshelfDrawerPolicy.classifyDrawerDrag(
+        // SwiftUI 与 UIKit 的旧手势都可能在换肤后才收到取消/结束回调。
+        let themeRevision = skinStore.revision
+        return BookshelfHorizontalDrag(isActive: $isDrawerGestureActive, canBegin: { velocity in
+            themeRevision == skinStore.revision && homeMode == .bookshelf && BookshelfDrawerPolicy.classifyDrawerDrag(
                 drawerOffset: drawerOffset, translation: velocity,
                 isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer) == .horizontal
         }, onChanged: { value in
-                guard homeMode == .bookshelf else { return }
+                guard themeRevision == skinStore.revision, homeMode == .bookshelf else { return }
                 if drawerAxisDecision == .undecided {
                     let decision = BookshelfDrawerPolicy.classifyDrawerDrag(
                         drawerOffset: drawerOffset,
@@ -1842,6 +1869,7 @@ struct RootView: View {
                 let newOffset = drawerDragStartOffset + deltaX
                 drawerOffset = min(max(newOffset, 0), menuWidth)
         }, onEnded: { value in
+                guard themeRevision == skinStore.revision else { return }
                 let wasHorizontal = drawerAxisDecision == .horizontal && isDrawerHorizontalDrag
                 let anchorX = drawerDragAnchorX
                 drawerAxisDecision = .undecided

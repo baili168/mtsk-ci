@@ -64,7 +64,12 @@ struct LocalBookReaderView: View {
     @State private var originalTargetPath: String?
     @State private var originalImagePreview: LocalEPUBImageReference?
     @State private var originalImageGallery: [LocalEPUBImageReference] = []
-    @State private var originalImageInToolbar: LocalEPUBImageReference?
+    private enum ToolbarMedia {
+        case originalImage(LocalEPUBImageReference)
+        case inlineImage(String, [LocalBookPublicationChapter.ChapterImage])
+        case pdfPage(Int)
+    }
+    @State private var toolbarMedia: ToolbarMedia?
     @State private var originalFootnote: LocalEPUBFootnote?
     @State private var nativeFootnote: LocalBookPublicationChapter.FootnoteData?
     @State private var pendingNativeFootnote: LocalBookPublicationChapter.FootnoteData?
@@ -474,7 +479,7 @@ struct LocalBookReaderView: View {
 
     private var readerProgressAndSpeechPresentation: some View {
         readerFootnotePresentation
-        .onChangeCompat(of: navigationRevision) { _ in originalImageInToolbar = nil }
+        .onChangeCompat(of: navigationRevision) { _ in toolbarMedia = nil }
         .alert("翻页区域", isPresented: $tutorialPresented) {
             Button("知道了", role: .cancel) {}
         } message: { Text("轻触中间显示工具栏；轻触左侧翻上一页、右侧翻下一页。工具栏打开后，从左侧向右滑动可退出阅读。") }
@@ -619,14 +624,12 @@ struct LocalBookReaderView: View {
             }.accessibilityLabel("返回")
                 .accessibilityIdentifier("local.reader.back")
             Text(book.title).appChromeFont(size: 17).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            if let image = originalImageInToolbar {
-                Button {
-                    setBars(false)
-                    originalImagePreview = image
-                } label: {
-                    Text("查看图片").appChromeFont(size: 14).padding(.horizontal, 8).frame(minHeight: 44)
+            if let toolbarMedia {
+                Button { openToolbarMedia(toolbarMedia) } label: {
+                    Text(book.format == .pdf ? "查看原页" : "查看图片")
+                        .appChromeFont(size: 14).padding(.horizontal, 8).frame(minHeight: 44)
                 }
-                .accessibilityIdentifier("local.reader.image.open")
+                .accessibilityIdentifier(book.format == .pdf ? "local.reader.pdf.open" : "local.reader.image.open")
             }
             Button { open(.more) } label: {
                 Image("target_more").resizable().scaledToFit().frame(width: 30, height: 30).frame(width: 44, height: 44)
@@ -663,7 +666,7 @@ struct LocalBookReaderView: View {
     }
     private func setBars(_ visible: Bool) {
         if visible { autoReadSession.pause() }
-        else { originalImageInToolbar = nil }
+        else { toolbarMedia = nil }
         withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { barsVisible = visible }
     }
     private func open(_ target: Panel) {
@@ -803,32 +806,16 @@ struct LocalBookReaderView: View {
                     selectCatalogChapter(.init(sourceID: "local", title: "书内链接", url: String(action.dropFirst("local-link:".count)), bookUrl: book.id, index: 0))
                 } else if action.hasPrefix("local-image:") {
                     let relativePath = String(action.dropFirst("local-image:".count))
-                    if barsVisible || panel != nil {
-                        let chapterImages = owner?.chapterImages ?? []
-                        let gallery = chapterImages.compactMap { item in
-                            LocalEPUBImageReference(path: item.path, root: root, alternativeText: item.alt)
-                        }
-                        let alt = chapterImages.first { $0.path == relativePath }?.alt ?? ""
-                        if let tapped = LocalEPUBImageReference(path: relativePath, root: root, alternativeText: alt) {
-                            originalImageGallery = gallery
-                            originalImagePreview = tapped
-                        } else {
-                            originalPresented = true
-                        }
-                    } else {
-                        setBars(true)
-                    }
+                    toolbarMedia = .inlineImage(relativePath, owner?.chapterImages ?? [])
+                    setBars(true)
                 } else if action == "local-epub-media" {
                     webError = nil
                     originalResourcePath = chapterPath
                     originalPresented = true
                 } else if action.hasPrefix("local-pdf:") {
-                    // 插图常常占满整页：点它等于点屏幕，先切换工具栏（返回、目录都在里面），
-                    // 工具栏已显示时再点才打开原图。否则满页插图的书没有任何退出入口。
-                    if barsVisible || panel != nil {
-                        originalPDFPageIndex = owner?.index
-                        originalPresented = true
-                    } else { setBars(true) }
+                    // 满页图片也要能呼出返回、目录；工具栏打开后由顶部按钮查看原页。
+                    toolbarMedia = .pdfPage(owner?.index ?? chapter)
+                    setBars(true)
                 }
             },
             backgroundTheme: theme,
@@ -1388,11 +1375,32 @@ struct LocalBookReaderView: View {
         }
     }
 
+    private func openToolbarMedia(_ media: ToolbarMedia) {
+        setBars(false)
+        switch media {
+        case .originalImage(let image):
+            originalImagePreview = image
+        case .inlineImage(let path, let images):
+            let alt = images.first { $0.path == path }?.alt ?? ""
+            if let tapped = LocalEPUBImageReference(path: path, root: root, alternativeText: alt) {
+                originalImageGallery = images.compactMap {
+                    LocalEPUBImageReference(path: $0.path, root: root, alternativeText: $0.alt)
+                }
+                originalImagePreview = tapped
+            } else {
+                originalPresented = true
+            }
+        case .pdfPage(let index):
+            originalPDFPageIndex = index
+            originalPresented = true
+        }
+    }
+
     private func showOriginalImage(_ image: LocalEPUBImageReference?, fillsViewport: Bool) {
         guard usesOriginalEPUB, panel == nil, !originalPresented, originalFootnote == nil,
               originalImagePreview == nil, !isClosingEPUB else { return }
         if fillsViewport || image == nil {
-            originalImageInToolbar = image
+            toolbarMedia = image.map { .originalImage($0) }
             setBars(true)
         } else {
             setBars(false)

@@ -12,19 +12,21 @@ struct SourceImportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: SourceLibraryViewModel
     @Binding var urlText: String
-    @State private var showsFilePicker = false
-    @State private var errorMessage: String?
-
-    private var canImport: Bool {
-        !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !viewModel.isImporting
+    private enum InputSheet: String, Identifiable {
+        case files, scanner
+        var id: String { rawValue }
     }
+    @State private var inputSheet: InputSheet?
+    @State private var errorMessage: String?
+    @State private var scanMessage: String?
+    @State private var preparation: Task<Void, Never>?
+    @FocusState private var editing: Bool
 
     var body: some View {
         Group {
             if let preview = viewModel.importPreview {
                 SourceImportPreviewSheet(
-                    preview: preview,
-                    isImporting: viewModel.isImporting,
+                    preview: preview, isImporting: viewModel.isImporting,
                     onCancel: { dismiss() },
                     onImport: { aliases in
                         Task {
@@ -34,138 +36,173 @@ struct SourceImportSheet: View {
                             else { errorMessage = viewModel.errorMessage }
                         }
                     }
-                )
-                .disabled(viewModel.isImporting)
+                ).disabled(viewModel.isImporting)
             } else {
                 importOptions
             }
         }
         .interactiveDismissDisabled(viewModel.isImporting)
-        .safeAreaInset(edge: .top) {
-            if let errorMessage {
-                Text(errorMessage)
-                    .appFont(size: 14)
-                    .foregroundStyle(AppPalette.warning)
-                    .padding(.horizontal)
-                    .accessibilityIdentifier("source.import.error")
-            }
-        }
-        .sheet(isPresented: $showsFilePicker) {
-            LocalDocumentImportPicker(
-                allowedContentTypes: SourceImportFileTypes.contentTypes,
-                allowsMultipleSelection: false,
-                onPick: { result in
-                    showsFilePicker = false
+        .safeAreaInset(edge: .top, spacing: 0) { feedback }
+        .sheet(item: $inputSheet) { sheet in
+            switch sheet {
+            case .files:
+                LocalDocumentImportPicker(allowedContentTypes: SourceImportFileTypes.contentTypes,
+                                          allowsMultipleSelection: true, onPick: { result in
+                    inputSheet = nil
                     switch result {
                     case .success(let urls):
-                        guard let url = urls.first else { return }
-                        Task {
-                            await viewModel.previewFileImport(at: url)
-                            errorMessage = viewModel.errorMessage
-                        }
-                    case .failure(let error):
-                        errorMessage = error.localizedDescription
+                        guard !urls.isEmpty else { return }
+                        prepare { await viewModel.previewFileImport(at: urls) }
+                    case .failure(let error): errorMessage = error.localizedDescription
                     }
-                },
-                onCancel: { showsFilePicker = false }
-            )
+                }, onCancel: { inputSheet = nil })
+            case .scanner:
+                SourceQRScanner(onResult: appendScannedLinks, onCancel: { inputSheet = nil })
+            }
+        }
+    }
+
+    @ViewBuilder private var feedback: some View {
+        let warnings = viewModel.importWarnings.filter { $0 != errorMessage }
+        if errorMessage != nil || !warnings.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let errorMessage {
+                        Text(errorMessage).accessibilityIdentifier("source.import.error")
+                    }
+                    ForEach(warnings.indices, id: \.self) { index in Text(warnings[index]) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.footnote).foregroundStyle(AppPalette.warning).padding(.horizontal)
+            }
+            .frame(height: warnings.isEmpty ? 50 : 88)
+            .padding(.top, 8)
         }
     }
 
     private var importOptions: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("导入书源")
-                .appFont(size: 20, weight: .semibold)
-            Button {
-                errorMessage = nil
-                showsFilePicker = true
-            } label: {
-                Label("从本地文件选择", systemImage: "folder")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(AppSecondaryButtonStyle())
-            .disabled(viewModel.isImporting)
-            .accessibilityIdentifier("source.import.file.button")
-
-            Text("从 URL 导入")
-                .appFont(size: 16, weight: .semibold)
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 8) {
-                    if #available(iOS 16.0, *) {
-                        TextField("https://example.com/sources.json", text: $urlText, axis: .vertical)
-                            .appFont(size: 15)
-                            .lineLimit(3...6)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .disableAutocorrection(true)
-                            .accessibilityIdentifier("source.urlimport.field")
-                    } else {
-                        TextField("https://example.com/sources.json", text: $urlText)
-                            .appFont(size: 15)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .disableAutocorrection(true)
-                            .accessibilityIdentifier("source.urlimport.field")
+        VStack(spacing: 12) {
+            Text("导入书源").appFont(size: 20, weight: .semibold)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        Button { open(.files) } label: {
+                            Label("选择文件", systemImage: "folder").frame(maxWidth: .infinity)
+                        }.accessibilityIdentifier("source.import.file.button")
+                        Button { open(.scanner) } label: {
+                            Label("扫码添加", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+                        }.accessibilityIdentifier("source.import.scan.button")
                     }
-
-                    if !urlText.isEmpty {
-                        Button {
-                            urlText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 18))
-                                .foregroundStyle(Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("清空网址")
-                        .accessibilityIdentifier("source.urlimport.clear.button")
-                        .padding(.top, 2)
-                    }
-                }
-                .padding(.horizontal, AppSpacing.compact)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                        .fill(Color(uiColor: .secondarySystemBackground))
-                )
-
-                Text("支持 JSON / XBS 书源和 Legado 单文件 JS 书源。")
-                    .appFont(size: 12)
-                    .foregroundStyle(Color.secondary)
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: AppSpacing.compact) {
-                Button("取消") { dismiss() }
                     .buttonStyle(AppSecondaryButtonStyle())
-                    .frame(maxWidth: .infinity)
-                    .disabled(viewModel.isImporting)
+                    HStack {
+                        Text("书源网址").font(.headline)
+                        Spacer()
+                        if !urlText.isEmpty {
+                            Button("清空") { urlText = ""; resetFeedback() }
+                                .accessibilityIdentifier("source.urlimport.clear.button")
+                        }
+                    }
+                    TextEditor(text: $urlText)
+                        .font(.body).keyboardType(.default).textInputAutocapitalization(.never)
+                        .disableAutocorrection(true).focused($editing)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 134).padding(8)
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(alignment: .topLeading) {
+                            if urlText.isEmpty {
+                                Text("每行一个链接，可粘贴多行或连续扫码添加")
+                                    .foregroundStyle(.secondary).padding(.horizontal, 13).padding(.vertical, 16)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .accessibilityLabel("书源网址，每行一个链接")
+                        .accessibilityIdentifier("source.urlimport.field")
+                    if let scanMessage { Text(scanMessage).font(.footnote).foregroundStyle(.secondary) }
+                    Text("支持 JSON、XBS 和 Legado 单文件 JS。解析后可逐项勾选，请只导入信任的书源。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(viewModel.isImporting)
+            if let progress = viewModel.importProgress { Text(progress).font(.footnote).lineLimit(2) }
+            HStack(spacing: AppSpacing.compact) {
+                Button(viewModel.isImporting ? "停止解析" : "取消") {
+                    if let preparation { preparation.cancel() } else { dismiss() }
+                }.buttonStyle(AppSecondaryButtonStyle()).frame(maxWidth: .infinity)
+                    .disabled(viewModel.isImporting && preparation == nil)
                     .accessibilityIdentifier("source.import.cancel.button")
-
                 Button {
-                    Task {
-                        errorMessage = nil
-                        await viewModel.importFromURL(urlText)
-                        errorMessage = viewModel.errorMessage
-                    }
+                    let input = urlText
+                    prepare { await viewModel.importFromURL(input) }
                 } label: {
-                    if viewModel.isImporting {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Text("导入")
-                            .frame(maxWidth: .infinity)
-                    }
+                    Group { if viewModel.isImporting { ProgressView() } else { Text("解析并预览") } }
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(AppPrimaryButtonStyle())
-                .opacity(!canImport ? 0.45 : 1)
-                .disabled(!canImport)
+                .disabled(viewModel.isImporting || urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("source.urlimport.confirm.button")
             }
         }
         .padding(AppSpacing.large)
+    }
+
+    private func resetFeedback() {
+        errorMessage = nil
+        scanMessage = nil
+        viewModel.cancelImportPreview()
+    }
+
+    private func open(_ sheet: InputSheet) {
+        editing = false
+        resetFeedback()
+        inputSheet = sheet
+    }
+
+    private func prepare(_ operation: @escaping @MainActor () async -> Void) {
+        guard preparation == nil, !viewModel.isImporting else { return }
+        editing = false
+        resetFeedback()
+        preparation = Task { @MainActor in
+            defer { preparation = nil }
+            await operation()
+            errorMessage = viewModel.errorMessage
+        }
+    }
+
+    private func appendScannedLinks(_ raw: String) {
+        inputSheet = nil
+        let links = SourceQRLinks.parse(raw)
+        guard !links.isEmpty else { errorMessage = "二维码中没有可用的书源网址。"; return }
+        var existing = Set(urlText.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) })
+        let added = links.filter { existing.insert($0).inserted }
+        guard !added.isEmpty else { scanMessage = "链接已在列表中。"; return }
+        if !urlText.isEmpty, urlText.last?.isNewline != true { urlText += "\n" }
+        urlText += added.joined(separator: "\n")
+        scanMessage = "已添加 \(added.count) 个链接，可继续扫码。"
+    }
+}
+
+/// Extract only URL text. Scanning never opens a URL or writes to the library.
+enum SourceQRLinks {
+    static func parse(_ raw: String) -> [String] {
+        var result: [String] = []
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased() else { continue }
+            if ["legado", "yuedu", "mtsk"].contains(scheme), parts.host?.lowercased() == "import",
+               ["", "/", "/booksource", "/booksources"].contains(parts.path.lowercased()) {
+                for item in parts.queryItems ?? [] where ["src", "url"].contains(item.name.lowercased()) {
+                    result += (item.value ?? "").split(whereSeparator: \.isNewline).map(String.init).filter(isLink)
+                }
+            } else if isLink(text) { result.append(text) }
+        }
+        return result
+    }
+
+    private static func isLink(_ text: String) -> Bool {
+        guard !text.contains(where: \.isWhitespace), let url = URLComponents(string: text),
+              let host = url.host, !host.isEmpty, let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "https" || scheme == "http"
     }
 }
 

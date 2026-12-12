@@ -1397,7 +1397,19 @@ struct CloudBackupPage: View {
     @State private var isExporterPresented = false
     @State private var isBookshelfIndexExporterPresented = false
     @State private var isBookshelfArchiveExporterPresented = false
-    @State private var isImporterPresented = false
+    private enum BackupPicker: String, Identifiable {
+        case data, library, folder
+        var id: String { rawValue }
+        var types: [UTType] {
+            switch self {
+            case .data: return [.json, BackupFileDocument.backupType]
+            case .library: return [.zip]
+            case .folder: return [.folder]
+            }
+        }
+    }
+    @State private var picker: BackupPicker?
+    @State private var restoringLibrary = false
     @State private var isICloudWorking = false
     @State private var exportPaywallFeature: PremiumFeature?
 
@@ -1408,7 +1420,7 @@ struct CloudBackupPage: View {
         .navigationTitle("云备份")
         .navigationBarTitleDisplayMode(.inline)
         .hidesNavigationBarCompat(false)
-        .disabled(isICloudWorking)
+        .disabled(isICloudWorking || restoringLibrary)
         .onReceive(container.iCloudBackupController.$isWorking) { isICloudWorking = $0 }
         .premiumPaywallSheet(feature: $exportPaywallFeature)
         .tint(XiangseStyle.accent)
@@ -1476,28 +1488,16 @@ struct CloudBackupPage: View {
             }
             bookshelfArchiveDocument = nil
         }
-        .fileImporter(
-            isPresented: $isImporterPresented,
-            allowedContentTypes: [.json, BackupFileDocument.backupType],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task {
-                    do {
-                        let data = try loadBackupData(from: url)
-                        await viewModel.restoreBackup(from: data)
-                    } catch {
-                        viewModel.actionMessage = String(localized: "读取备份失败：\(error.localizedDescription)")
-                    }
-                }
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "打开备份失败：\(error.localizedDescription)")
-            }
+        // Keep a single picker on the page, outside the List's transient sections.
+        .sheet(item: $picker) { destination in
+            LocalDocumentImportPicker(allowedContentTypes: destination.types, allowsMultipleSelection: false,
+                                      asCopy: false, onPick: { result in
+                picker = nil
+                Task { await handleSelection(result, for: destination) }
+            }, onCancel: { picker = nil })
         }
         .overlay {
-            if viewModel.isSyncingBackup {
+            if viewModel.isSyncingBackup || restoringLibrary {
                 ProgressView("处理中…")
                     .padding(AppSpacing.standard)
                     .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
@@ -1508,10 +1508,37 @@ struct CloudBackupPage: View {
         }
     }
 
+    @MainActor private func handleSelection(_ result: Result<[URL], Error>, for destination: BackupPicker) async {
+        do {
+            guard let url = try result.get().first else { throw CocoaError(.fileReadUnknown) }
+            switch destination {
+            case .folder:
+                #if SELF_SIGNED_FULL_ACCESS
+                await container.iCloudBackupController.chooseFolder(url)
+                #else
+                return
+                #endif
+            case .library:
+                guard let localLibrary else { return }
+                restoringLibrary = true
+                defer { restoringLibrary = false }
+                await LocalLibraryBackupSection.restore(from: url, into: localLibrary) { viewModel.actionMessage = $0 }
+            case .data:
+                restoringLibrary = true
+                defer { restoringLibrary = false }
+                let data = try await BackupFileDocument.read(from: url)
+                await viewModel.restoreBackup(from: data)
+            }
+        } catch {
+            if destination == .folder { container.iCloudBackupController.message = error.localizedDescription }
+            else { viewModel.actionMessage = String(localized: "读取备份失败：\(error.localizedDescription)") }
+        }
+    }
+
     private var backupList: some View {
         List {
             #if SELF_SIGNED_FULL_ACCESS
-            FolderBackupSection(controller: container.iCloudBackupController)
+            FolderBackupSection(controller: container.iCloudBackupController) { picker = .folder }
                 .disabled(viewModel.isSyncingBackup)
             #else
             ICloudBackupSection(controller: container.iCloudBackupController)
@@ -1554,7 +1581,9 @@ struct CloudBackupPage: View {
             }
 
             if let localLibrary {
-                LocalLibraryBackupSection(library: localLibrary) { viewModel.actionMessage = $0 }
+                LocalLibraryBackupSection(library: localLibrary, chooseArchive: { picker = .library }) {
+                    viewModel.actionMessage = $0
+                }
             }
 
             Section("备份操作") {
@@ -1577,7 +1606,7 @@ struct CloudBackupPage: View {
                 .disabled(viewModel.isSyncingBackup)
 
                 Button {
-                    isImporterPresented = true
+                    picker = .data
                 } label: {
                     Label("从备份文件恢复", systemImage: "square.and.arrow.down")
                 }
@@ -2066,15 +2095,6 @@ struct CloudBackupPage: View {
         .padding(.vertical, AppSpacing.xSmall)
     }
 
-    private func loadBackupData(from url: URL) throws -> Data {
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        return try Data(contentsOf: url, options: .mappedIfSafe)
-    }
 }
 
 private struct CloudBackupCategoryPage: View {
@@ -2157,7 +2177,7 @@ private struct CloudBackupCategoryPage: View {
                 guard let url = urls.first else { return }
                 Task {
                     do {
-                        let data = try loadBackupData(from: url)
+                        let data = try await BackupFileDocument.read(from: url)
                         await viewModel.restoreBackup(from: data, expectedCategory: category)
                     } catch {
                         viewModel.actionMessage = String(localized: "读取\(category.title)备份失败：\(error.localizedDescription)")
@@ -2187,18 +2207,19 @@ private struct CloudBackupCategoryPage: View {
         }
     }
 
-    private func loadBackupData(from url: URL) throws -> Data {
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        return try Data(contentsOf: url, options: .mappedIfSafe)
-    }
 }
 
 private struct BackupFileDocument: FileDocument {
+    static func read(from url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return try CoordinatedBackupAccess().coordinate(url) { source in
+                try ICloudBackupPackage.readBounded(source, maximumBytes: ICloudBackupPackage.maximumDataBytes)
+            }
+        }.value
+    }
+
     static let backupType = UTType(filenameExtension: "mtskbackup") ?? .json
     static var readableContentTypes: [UTType] { [.json, backupType] }
 
@@ -2618,7 +2639,7 @@ private struct DisclaimerSheet: View {
     }
 }
 
-/// 「外观」分区：内置主题（灯下需要 Pro）+ 已安装的导入主题。切换后界面整体重建。
+/// 切换内置或导入主题后刷新首页，保留当前设置页的导航。
 private struct AppearanceSettingsSection: View {
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
     @ObservedObject var store: AppSkinStore

@@ -25,12 +25,16 @@ final class AppSkinStore: ObservableObject {
     /// 当前主题的 id（内置 `builtin.classic` / `builtin.refined`，或导入主题的 id）。
     static let themeDefaultsKey = "app.theme"
 
-    @Published private(set) var theme: AppTheme
-    /// 每次应用主题都加一。替换正在用的主题时 id 不变，RootView 靠它重建内容树，
-    /// 否则 UIKit 视图（例如站点管理的表格）只在创建时取色，会留着旧外观。
-    @Published private(set) var revision = 0
+    // 主题和版次一起发布，避免观察者收到新主题搭配旧版次的中间状态。
+    private struct Selection {
+        let theme: AppTheme
+        let revision: Int
+    }
+    @Published private var selection: Selection
+    var theme: AppTheme { selection.theme }
+    var revision: Int { selection.revision }
 
-    /// RootView 的 `.id`：主题 id + 版次。
+    /// 仅供主题相关的内容刷新。同 ID 的主题文件被替换时也要更新颜色。
     var renderIdentity: String { "\(theme.id)#\(revision)" }
     /// 已安装的导入主题（设置页打开时刷新）。
     @Published private(set) var installed: [ThemeLibrary.Entry] = []
@@ -38,8 +42,7 @@ final class AppSkinStore: ObservableObject {
     private var libraryRevision: UInt64 = 0
     /// 上次选的导入主题这次读不出来、退回内置皮肤时的原因（设置页提示）。
     @Published private(set) var fallbackReason: String?
-    /// 等待确认的导入。确认页由 RootView 在内容树（`.id`）外面弹出：安装后切主题会重建内容树，
-    /// 挂在设置页里的 sheet 会被一起拆掉。
+    /// 导入确认页放在稳定的根宿主上，安装并切换主题期间也能正常完成关闭回调。
     /// 置 nil 开始关闭，RootView 的 onDismiss 确认关闭完成后再展示下一项。
     @Published var pendingImport: ThemeImportRequest? {
         didSet { if pendingImport == nil, oldValue != nil { isDismissingImport = true } }
@@ -109,7 +112,7 @@ final class AppSkinStore: ObservableObject {
                 }
             }
         }
-        theme = resolved
+        selection = Selection(theme: resolved, revision: 0)
         fallbackReason = reason
         AppTheme.current = resolved
         if resolved.layout.homeHeader.isDengxia { DengxiaSerif.shared.prepare() }
@@ -424,13 +427,16 @@ final class AppSkinStore: ObservableObject {
         defaults.set(theme.base.rawValue, forKey: AppSkin.defaultsKey)
         AppTheme.current = theme
         if theme.layout.homeHeader.isDengxia { DengxiaSerif.shared.prepare() }
-        fallbackReason = nil
-        self.theme = theme
-        revision += 1
-        // 系统栏归 UIKit 外观代理管，跟着主题一起换（切回经典会还原成保存的原值）。
+        // 先让全局取色与 UIKit 外观代理就绪，再让 SwiftUI 用同一个版本刷新页面。
         #if canImport(UIKit)
         InkPaperAppearance.apply()
         #endif
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if fallbackReason != nil { fallbackReason = nil }
+            selection = Selection(theme: theme, revision: revision &+ 1)
+        }
         notifications.post(name: .appSkinDidChange, object: self)
     }
 }
@@ -443,7 +449,17 @@ private struct AppSkinEnvironmentKey: EnvironmentKey {
     static let defaultValue = AppSkin.classic
 }
 
+private struct AppThemeEnvironmentKey: EnvironmentKey {
+    static let defaultValue: AppTheme? = nil
+}
+
 extension EnvironmentValues {
+    /// 同一基础皮肤也会有不同主题。按实例传递，保证替换同 ID 的导入主题也会刷新。
+    var appTheme: AppTheme? {
+        get { self[AppThemeEnvironmentKey.self] }
+        set { self[AppThemeEnvironmentKey.self] = newValue }
+    }
+
     var appSkin: AppSkin {
         get { self[AppSkinEnvironmentKey.self] }
         set { self[AppSkinEnvironmentKey.self] = newValue }

@@ -49,8 +49,14 @@ struct ImportSourcesUseCase {
         selectedAliases: Set<String>? = nil,
         selectedInputAliases: Set<String>? = nil
     ) async throws -> SourceImportReport {
-        let normalizedExtension = fileExtension?.lowercased()
-        let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: normalizedExtension)
+        let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: fileExtension?.lowercased())
+        return try await execute(decodedJSON: jsonData, selectedAliases: selectedAliases, selectedInputAliases: selectedInputAliases)
+    }
+
+    /// Batch confirmation uses the exact JSON that was previewed, without running a JS extractor again.
+    @MainActor
+    func execute(decodedJSON jsonData: Data, selectedAliases: Set<String>? = nil,
+                 selectedInputAliases: Set<String>?) async throws -> SourceImportReport {
         let jsonObject = try JSONSerialization.jsonObject(with: jsonData)
         if let rules = ReaderFilterRuleCodec.previewImport(jsonObject: jsonObject) {
             return importReplacementRules(rules)
@@ -177,8 +183,12 @@ struct ImportSourcesUseCase {
 
     @MainActor
     func previewImport(rawData: Data, fileExtension: String?) async throws -> SourceImportPreview {
-        let normalizedExtension = fileExtension?.lowercased()
-        let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: normalizedExtension)
+        let jsonData = try await decodeImportPayload(rawData: rawData, fileExtension: fileExtension?.lowercased())
+        return try await previewImport(decodedJSON: jsonData)
+    }
+
+    @MainActor
+    func previewImport(decodedJSON jsonData: Data) async throws -> SourceImportPreview {
         let jsonObject = try JSONSerialization.jsonObject(with: jsonData)
         if let rules = ReaderFilterRuleCodec.previewImport(jsonObject: jsonObject) {
             return SourceImportPreview(items: [], skipped: [], replacementRules: rules)
@@ -280,7 +290,7 @@ struct ImportSourcesUseCase {
     }
 
     @MainActor
-    private func decodeImportPayload(rawData: Data, fileExtension: String?) async throws -> Data {
+    func decodeImportPayload(rawData: Data, fileExtension: String?) async throws -> Data {
         // 别人分享来的文件名大小写不一（`书源.XBS`）。
         if fileExtension?.lowercased() == "xbs" {
             let decoded = try xbsDecoder.decode(rawData)

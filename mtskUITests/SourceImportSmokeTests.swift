@@ -26,6 +26,9 @@ final class SourceImportSmokeTests: XCTestCase {
         let fileButton = app.buttons["source.import.file.button"]
         XCTAssertTrue(fileButton.waitForExistence(timeout: 5))
         XCTAssertTrue(fileButton.isEnabled)
+        tapButton("source.import.scan.button")
+        XCTAssertTrue(app.buttons["source.qr.photo"].waitForExistence(timeout: 8))
+        tapButton("source.qr.cancel")
         tapButton("source.import.cancel.button")
 
         tapButton("source.import.empty.button")

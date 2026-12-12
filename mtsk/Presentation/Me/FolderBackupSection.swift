@@ -1,6 +1,5 @@
 #if SELF_SIGNED_FULL_ACCESS
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// The system picker grants access to the chosen folder, including folders in iCloud Drive.
 struct FolderBackupSection: View {
@@ -9,8 +8,7 @@ struct FolderBackupSection: View {
     @AppStorage(ICloudBackupController.automaticKey) private var automatic = false
     @AppStorage(ICloudBackupController.includeBooksKey) private var includeBooks = true
     @AppStorage(ICloudBackupController.intervalKey) private var hours = 24
-    @State private var picking = false
-    @State private var selecting = false
+    let chooseFolder: () -> Void
     @State private var pending: PendingAction?
 
     private enum PendingAction: Identifiable {
@@ -24,14 +22,15 @@ struct FolderBackupSection: View {
         }
     }
 
-    init(controller: ICloudBackupController) {
+    init(controller: ICloudBackupController, chooseFolder: @escaping () -> Void) {
+        self.chooseFolder = chooseFolder
         self.controller = controller
         _store = ObservedObject(wrappedValue: controller.store)
     }
 
     var body: some View {
         Section {
-            Button { picking = true } label: {
+            Button(action: chooseFolder) {
                 HStack {
                     Label(store.folderName ?? "选择备份文件夹", systemImage: "folder.badge.plus")
                     if store.folderName != nil {
@@ -45,7 +44,7 @@ struct FolderBackupSection: View {
                 options
                 Button("停止使用此文件夹", role: .destructive) { pending = .forget }
             }
-            if selecting || store.isSearching || controller.isWorking {
+            if store.isSearching || controller.isWorking {
                 ProgressView("正在处理备份…")
             }
             if let message = controller.message {
@@ -56,15 +55,7 @@ struct FolderBackupSection: View {
         } footer: {
             Text("在“文件”中选择 iCloud Drive 下的专用文件夹，也可选择“我的 iPhone”。备份包含书源、书架、进度、笔记和阅读设置。请勿选择公开共享目录。更换目录后需重新开启自动备份。")
         }
-        .disabled(controller.isWorking || selecting || store.isSearching)
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let folder = urls.first else { return }
-                Task { await select(folder) }
-            case .failure(let error): controller.message = error.localizedDescription
-            }
-        }
+        .disabled(controller.isWorking || store.isSearching)
         .alert(item: $pending, content: confirmation)
         .task { if !controller.isWorking { await controller.refresh() } }
         .onChangeCompat(of: automatic) { enabled in
@@ -97,7 +88,7 @@ struct FolderBackupSection: View {
             } footer: {
                 Text("每次备份会创建独立快照。云端上传进度请在“文件”中查看。在另一台设备选择同一文件夹即可恢复，不会实时同步阅读进度。")
             }
-            .disabled(controller.isWorking || selecting || store.isSearching)
+            .disabled(controller.isWorking || store.isSearching)
         }
     }
 
@@ -120,17 +111,6 @@ struct FolderBackupSection: View {
         Button { Task { await controller.refresh() } } label: {
             Label("刷新备份列表", systemImage: "arrow.clockwise")
         }
-    }
-
-    private func select(_ url: URL) async {
-        guard !controller.isWorking, !selecting else { return }
-        selecting = true
-        defer { selecting = false }
-        do {
-            try await store.selectFolder(url)
-            automatic = false
-            await controller.refresh()
-        } catch { controller.message = "无法使用此文件夹。\(error.localizedDescription)" }
     }
 
     private func perform(_ work: @escaping @MainActor () async throws -> Void) {

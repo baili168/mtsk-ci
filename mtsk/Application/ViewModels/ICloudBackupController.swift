@@ -60,6 +60,22 @@ final class ICloudBackupController: ObservableObject {
         }
     }
 
+    #if SELF_SIGNED_FULL_ACCESS
+    func chooseFolder(_ url: URL) async {
+        guard !isWorking, !store.isSearching else { message = ICloudBackupError.busy.localizedDescription; return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await store.selectFolder(url)
+            defaults.set(false, forKey: Self.automaticKey)
+            lastPreparedAt = nil
+            message = "已选择备份文件夹。点“立即备份”可创建快照。"
+        } catch {
+            message = "无法使用此文件夹。\(error.localizedDescription)"
+        }
+    }
+    #endif
+
     func refresh() async {
         #if SELF_SIGNED_FULL_ACCESS
         guard !isWorking, !store.isSearching else { return }

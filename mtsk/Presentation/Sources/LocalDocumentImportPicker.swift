@@ -12,13 +12,15 @@ import UIKit
 struct LocalDocumentImportPicker: UIViewControllerRepresentable {
     let allowedContentTypes: [UTType]
     let allowsMultipleSelection: Bool
+    // Folder grants must refer to the original location, never a temporary copy.
+    var asCopy = true
     let onPick: (Result<[URL], Error>) -> Void
     let onCancel: () -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: allowedContentTypes,
-            asCopy: true
+            asCopy: asCopy
         )
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = allowsMultipleSelection

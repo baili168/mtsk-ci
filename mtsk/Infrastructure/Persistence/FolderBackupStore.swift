@@ -46,11 +46,17 @@ final class FolderBackupStore: ObservableObject {
 
     func selectFolder(_ url: URL) async throws {
         let (selection, snapshots) = try await access { coordinator in
-            try Self.withScope(url) {
-                let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-                let selection = Grant(id: UUID(), name: url.lastPathComponent, bookmark: bookmark)
-                let snapshots = try FolderBackupIO.scan(url, coordinator: coordinator)
-                return (selection, snapshots)
+            let bookmark = try Self.withScope(url) {
+                try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            }
+            // Check that the saved grant can reopen the same directory before replacing the old one.
+            let reopened = try Self.resolve(bookmark)
+            return try Self.withScope(reopened) {
+                guard reopened.resolvingSymlinksInPath().standardizedFileURL.path == url.resolvingSymlinksInPath().standardizedFileURL.path else {
+                    throw FolderBackupError.changed
+                }
+                let snapshots = try FolderBackupIO.scan(reopened, coordinator: coordinator)
+                return (Grant(id: UUID(), name: reopened.lastPathComponent, bookmark: bookmark), snapshots)
             }
         }
         // Only an explicit choice can grant access. Neither restores nor a stale bookmark can replace it.
@@ -114,11 +120,16 @@ final class FolderBackupStore: ObservableObject {
     private func withFolder<T: Sendable>(_ operation: @escaping @Sendable (URL, CoordinatedBackupAccess) throws -> T) async throws -> T {
         guard let grant else { throw FolderBackupError.chooseFolder }
         return try await access { coordinator in
-            var stale = false
-            guard let folder = try? URL(resolvingBookmarkData: grant.bookmark, options: [], relativeTo: nil,
-                                        bookmarkDataIsStale: &stale), !stale else { throw FolderBackupError.accessLost }
+            let folder = try Self.resolve(grant.bookmark)
             return try Self.withScope(folder) { try operation(folder, coordinator) }
         }
+    }
+
+    private nonisolated static func resolve(_ bookmark: Data) throws -> URL {
+        var stale = false
+        guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil,
+                                    bookmarkDataIsStale: &stale), !stale else { throw FolderBackupError.accessLost }
+        return folder
     }
 
     private nonisolated static func withScope<T>(_ folder: URL, perform: () throws -> T) throws -> T {

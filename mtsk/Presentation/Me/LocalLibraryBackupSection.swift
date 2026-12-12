@@ -13,10 +13,10 @@ import UIKit
 struct LocalLibraryBackupSection: View {
     @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var library: LocalBookLibrary
+    let chooseArchive: () -> Void
     let report: (String) -> Void
     @State private var isWorking = false
     @State private var exportedArchive: ExportedFile?
-    @State private var isImporterPresented = false
     @State private var paywallFeature: PremiumFeature?
 
     private struct ExportedFile: Identifiable {
@@ -34,7 +34,7 @@ struct LocalLibraryBackupSection: View {
             .disabled(isWorking || library.books.isEmpty)
 
             Button {
-                isImporterPresented = true
+                chooseArchive()
             } label: {
                 Label("从本地书库备份恢复", systemImage: "tray.and.arrow.down")
             }
@@ -52,19 +52,6 @@ struct LocalLibraryBackupSection: View {
             ExportFilePicker(url: file.url) { saved in
                 if saved { report("本地书库已导出。") }
                 exportedArchive = nil
-            }
-        }
-        .fileImporter(
-            isPresented: $isImporterPresented,
-            allowedContentTypes: [UTType(filenameExtension: "zip") ?? .data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task { await restore(from: url) }
-            case .failure(let error):
-                report("打开本地书库备份失败：\(error.localizedDescription)")
             }
         }
         .task { if !library.hasLoadedOnce { await library.load() } }
@@ -93,9 +80,7 @@ struct LocalLibraryBackupSection: View {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func restore(from picked: URL) async {
-        isWorking = true
-        defer { isWorking = false }
+    @MainActor static func restore(from picked: URL, into library: LocalBookLibrary, report: (String) -> Void) async {
         // 选出来的文件只在安全作用域内可读；先拷进临时目录，解压和逐本导入都在 App 自己的目录里做。
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-\(UUID().uuidString).zip")
         defer { try? FileManager.default.removeItem(at: copy) }

@@ -157,6 +157,35 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
         return rows.map(Self.makeProgressEntry(from:))
     }
 
+    /// Filter before limiting: recent trial reads must not evict older shelf entries from a backup.
+    func backupProgress(inBookshelf: Bool, maximum: Int) async throws -> [ReadingProgressEntry] {
+        let predicate = inBookshelf ? "in_bookshelf != 0" : "in_bookshelf = 0"
+        let rows = try await database.query(
+            "SELECT * FROM reading_progress WHERE \(predicate) ORDER BY updated_at DESC, id LIMIT ?;",
+            bindings: [.integer(Int64(maximum) + 1)]
+        )
+        guard rows.count <= maximum else {
+            throw ReaderError.storageFailure(String(localized: "阅读记录超过备份上限（\(maximum) 条），未生成不完整的备份。"))
+        }
+        return rows.map(Self.makeProgressEntry(from:))
+    }
+
+    /// Restore only needs presence and modification time for the incoming IDs, not the latest N books.
+    func progressDates(for bookIDs: [String]) async throws -> [String: Date] {
+        var result: [String: Date] = [:]
+        for start in stride(from: 0, to: bookIDs.count, by: 500) {
+            try Task.checkCancellation()
+            let ids = bookIDs[start..<min(start + 500, bookIDs.count)]
+            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+            let rows = try await database.query(
+                "SELECT id, updated_at FROM reading_progress WHERE id IN (\(placeholders));",
+                bindings: ids.map(SQLiteValue.text)
+            )
+            for row in rows { result[row.string("id")] = Date(timeIntervalSince1970: row.double("updated_at")) }
+        }
+        return result
+    }
+
     func fetchAllProgress(limit: Int) async throws -> [BookshelfProgressSnapshot] {
         try await fetchProgressSnapshots(bookshelfOnly: false, limit: limit)
     }

@@ -13,6 +13,7 @@ struct SiteManagerReplicaView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: SourceLibraryViewModel
+    var onImportDismissed: () -> Void = {}
 
     @State private var filterState: SiteReplicaStateFilter = .all
     @State private var filterFormat: SiteReplicaFormatFilter = .all
@@ -125,6 +126,7 @@ struct SiteManagerReplicaView: View {
             .onChangeCompat(of: viewModel.isExternalImportPreviewPending) { _ in presentExternalImportPreviewIfPending() }
             .sheet(isPresented: $isImportPresented, onDismiss: {
                 viewModel.cancelImportPreview()
+                onImportDismissed()
             }) {
                 SourceImportSheet(viewModel: viewModel, urlText: $importURLText)
             }

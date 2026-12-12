@@ -15,14 +15,14 @@ concurrency:
 
 jobs:
   source-import:
-    name: Test source import on iPhone simulator
+    name: Test self-signed features on iPhone simulator
     runs-on: macos-15
     timeout-minutes: 40
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Exercise both source import buttons
+      - name: Run self-signed unit and UI regression tests
         shell: bash
         run: |
           set -euo pipefail
@@ -30,8 +30,10 @@ jobs:
           simulator=$(xcrun simctl list devices available -j | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name == "iPhone 17") | .udid')
           xcrun simctl bootstatus "$simulator" -b
           xcodebuild test -project mtsk.xcodeproj -scheme mtsk-FeedbackAudit \
-            -configuration Debug -destination "platform=iOS Simulator,id=$simulator" \
-            -only-testing:mtskUITests/SourceImportSmokeTests -parallel-testing-enabled NO \
+            -configuration SelfSigned -destination "platform=iOS Simulator,id=$simulator" \
+            -only-testing:mtskTests -only-testing:mtskUITests/SourceImportSmokeTests \
+            -only-testing:mtskUITests/ThemeSwitchSmokeTests -only-testing:mtskUITests/BackupPickerSmokeTests \
+            -parallel-testing-enabled NO \
             -retry-tests-on-failure -test-iterations 2 \
             -onlyUsePackageVersionsFromResolvedFile -resultBundlePath build/import.xcresult \
             DEVELOPMENT_TEAM= 2>&1 | tee build/import.log

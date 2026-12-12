@@ -262,9 +262,11 @@ struct BackupPackage: Codable, Sendable {
 
         let validatedHistory = try searchHistory.map { keyword in
             let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty,
-                  trimmed.utf8.count <= BackupConstants.maxSearchKeywordBytes else {
+            guard !trimmed.isEmpty else {
                 throw ReaderError.storageFailure(String(localized: "备份包含无效搜索历史。"))
+            }
+            guard trimmed.utf8.count <= BackupConstants.maxSearchKeywordBytes else {
+                throw ReaderError.storageFailure(String(localized: "搜索历史中有词条超过 \(BackupConstants.maxSearchKeywordBytes) 字节，请检查超长词条后重试。"))
             }
             return trimmed
         }
@@ -981,20 +983,17 @@ final class MeViewModel: ObservableObject {
         isSyncingBackup = true
         defer { isSyncingBackup = false }
 
-        let allSources = try await sourceRepository.fetchAll()
-        let rawProgressEntries = try await progressRepository.fetchAll(limit: 10_000)
-        let sources = category == nil || category == .sources ? allSources : []
+        let sources = category == nil || category == .sources ? try await sourceRepository.fetchAll() : []
         let progressEntries: [ReadingProgressEntry]
-        switch category {
-        case .some(.bookshelf):
-            progressEntries = BackupPackage.exportableProgressEntries(rawProgressEntries)
-        case .some(.readingHistory):
-            progressEntries = BackupPackage.exportableReadingHistoryEntries(rawProgressEntries)
-        case .some(.sources):
-            // 站点备份只含书源：带上书架记录既泄露阅读记录，也过不了自己的恢复校验。
+        if category == .sources {
             progressEntries = []
-        case .none:
-            progressEntries = BackupPackage.exportableProgressEntries(rawProgressEntries)
+        } else {
+            let history = category == .readingHistory
+            let entries = try await progressRepository.backupProgress(
+                inBookshelf: !history, maximum: BackupConstants.maxProgressCount
+            )
+            progressEntries = history ? BackupPackage.exportableReadingHistoryEntries(entries)
+                                      : BackupPackage.exportableProgressEntries(entries)
         }
         let searchHistory = category == nil || category == .readingHistory
             ? fetchSearchHistoryUseCase.execute().map(\.keyword)
@@ -1029,20 +1028,29 @@ final class MeViewModel: ObservableObject {
             localBookAnnotations: localNotes.isEmpty ? nil : localNotes
         )
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = forICloud ? [.sortedKeys] : [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
+        let validation = Task.detached(priority: .utility) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = forICloud ? [.sortedKeys] : [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(package)
+            try Task.checkCancellation()
+            // Validate the actual serialized bytes with the same limits as the corresponding restore path.
+            _ = try Self.decodeValidatedBackupPackage(
+                from: data,
+                maximumBytes: forICloud ? ICloudBackupPackage.maximumDataBytes : BackupConstants.maxDataBytes,
+                settingLimits: forICloud ? .iCloud : .production
+            )
+            return data
+        }
+        let encodedData = try await withTaskCancellationHandler {
+            try await validation.value
+        } onCancel: {
+            validation.cancel()
+        }
 
         let formatter = DateFormatter()
         formatter.dateFormat = BackupConstants.dateFormat
         formatter.locale = Locale(identifier: "en_US_POSIX")
-
-        let encodedData = try encoder.encode(package)
-        let maximumBytes = forICloud ? ICloudBackupPackage.maximumDataBytes : BackupConstants.maxDataBytes
-        guard encodedData.count <= maximumBytes else {
-            let limit = maximumBytes / (1024 * 1024)
-            throw ReaderError.storageFailure(String(localized: "备份数据超过 \(limit) MB。"))
-        }
 
         let categoryPrefix = category.map { "-\($0.fileNameComponent)" } ?? ""
         try await PremiumBackupAccess.requireExport(using: premiumGate)
@@ -1545,13 +1553,14 @@ final class MeViewModel: ObservableObject {
         try await restoreValidatedBackupPackage(package, strategy: .keepNewer)
         // Notes have their own modification dates. A newer reading position must not suppress them.
         if let bookDataStore {
-            let onlineIDs = Set(package.readingProgress.map(\.bookID))
-            let existingIDs = Set(try await progressRepository.fetchAll(limit: 10_000).map(\.bookID))
+            let annotatedIDs = Set((package.bookData?.annotations ?? []).map(\.bookID))
+            let onlineIDs = annotatedIDs.intersection(package.readingProgress.map(\.bookID))
+            let existing = try await progressRepository.progressDates(for: Array(onlineIDs))
             let localIDs = Set(localBooks.filter { $0.pendingArchiveRestore != true }
                 .map { LocalBookReadAloudSource.bookID(for: $0) })
             let notes = (package.bookData?.annotations ?? []) + (package.localBookAnnotations ?? [])
             try await bookDataStore.restore(BackupBookData(annotations: notes),
-                                            accepted: onlineIDs.intersection(existingIDs).union(localIDs)) { _ in false }
+                                            accepted: localIDs.union(existing.keys)) { _ in false }
         }
     }
 
@@ -1580,9 +1589,8 @@ final class MeViewModel: ObservableObject {
     private func makeRestorePreview(file: WebDAVBackupRemoteFile, data: Data) async throws -> WebDAVRestorePreview {
         let package = try Self.decodeValidatedBackupPackage(from: data)
         let localSources = try await sourceRepository.fetchAll()
-        let localProgress = try await progressRepository.fetchAll(limit: 10_000)
+        let localByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
         let localSourceByAlias = Dictionary(localSources.map { ($0.alias, $0) }, uniquingKeysWith: { _, latest in latest })
-        let localByID = Dictionary(localProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
         var localNewer = 0
         var remoteNewer = 0
         var onlyRemote = 0
@@ -1642,7 +1650,7 @@ final class MeViewModel: ObservableObject {
                 )
                 continue
             }
-            if local.updatedAt > entry.updatedAt {
+            if local > entry.updatedAt {
                 localNewer += 1
                 details.append(
                     WebDAVRestoreConflictDetail(
@@ -1650,12 +1658,12 @@ final class MeViewModel: ObservableObject {
                         recordKind: .bookshelf,
                         title: entry.bookTitle,
                         author: entry.author,
-                        localUpdatedAt: local.updatedAt,
+                        localUpdatedAt: local,
                         remoteUpdatedAt: entry.updatedAt,
                         kind: .localNewer
                     )
                 )
-            } else if entry.updatedAt > local.updatedAt {
+            } else if entry.updatedAt > local {
                 remoteNewer += 1
                 details.append(
                     WebDAVRestoreConflictDetail(
@@ -1663,7 +1671,7 @@ final class MeViewModel: ObservableObject {
                         recordKind: .bookshelf,
                         title: entry.bookTitle,
                         author: entry.author,
-                        localUpdatedAt: local.updatedAt,
+                        localUpdatedAt: local,
                         remoteUpdatedAt: entry.updatedAt,
                         kind: .remoteNewer
                     )
@@ -1720,14 +1728,13 @@ final class MeViewModel: ObservableObject {
             }
         case .bookshelf, .readingHistory:
             var restoredBookIDs = Set<String>()
-            let localProgress = try await progressRepository.fetchAll(limit: 10_000)
-            let localByID = Dictionary(localProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+            let localByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
             for entry in package.readingProgress {
                 let keyPrefix = category == .bookshelf ? "bookshelf" : "readingHistory"
                 if shouldSkipRestore(
                     decision: recordDecisions["\(keyPrefix)::\(entry.bookID)"],
                     strategy: strategy,
-                    localUpdatedAt: localByID[entry.bookID]?.updatedAt,
+                    localUpdatedAt: localByID[entry.bookID],
                     remoteUpdatedAt: entry.updatedAt
                 ) {
                     skippedCount += 1
@@ -1810,8 +1817,7 @@ final class MeViewModel: ObservableObject {
             restoredSourceCount += 1
         }
 
-        let localProgress = try await progressRepository.fetchAll(limit: 10_000)
-        let localProgressByID = Dictionary(localProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+        let localProgressByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
         var restoredProgressCount = 0
         var restoredBookIDs = Set<String>()
         var skippedNewerLocalProgressCount = 0
@@ -1821,7 +1827,7 @@ final class MeViewModel: ObservableObject {
             if shouldSkipRestore(
                 decision: recordDecisions[recordKey],
                 strategy: strategy,
-                localUpdatedAt: local?.updatedAt,
+                localUpdatedAt: local,
                 remoteUpdatedAt: entry.updatedAt
             ) {
                 skippedNewerLocalProgressCount += 1

@@ -424,6 +424,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         // 九宫格点按挂在容器 view 上：翻页时页 VC 会被换下，挂在页 VC 上的
         // 点按手势会在动画中被取消，导致连续点按只有第一下有效。
         let zoneTap = UITapGestureRecognizer(target: self, action: #selector(handleZoneTap(_:)))
+        zoneTap.delegate = self
         view.addGestureRecognizer(zoneTap)
         self.zoneTapGesture = zoneTap
     }
@@ -477,13 +478,15 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !ReaderInlineMedia.isControlTouch(touch) && !(currentVisiblePageVC?.isMenuTouch(touch) ?? false)
+        // 插图自带点按手势，但仍允许从图上滑动翻页。
+        if gestureRecognizer === zoneTapGesture, touch.view is ReaderPublicationMediaView { return false }
+        return !ReaderInlineMedia.isControlTouch(touch) && !(currentVisiblePageVC?.isMenuTouch(touch) ?? false)
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        // 香色闺阁核心机制：禁用 UIPageViewController 内部自带的默认点击翻页手势，由自研九宫格手势完全调度
+        // 只放行自研九宫格点按，不启用 UIPageViewController 的默认点击翻页。
         if gestureRecognizer is UITapGestureRecognizer {
-            return false
+            return gestureRecognizer === zoneTapGesture
         }
         if gestureRecognizer == boundaryPanGesture {
             guard !currentChapterPageModels.isEmpty else { return false }

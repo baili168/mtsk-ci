@@ -152,6 +152,8 @@ final class SourceLibraryViewModel: ObservableObject {
     private var pendingEnabled: [String: (id: UUID, enabled: Bool)] = [:]
     @Published private(set) var importReport: SourceImportReport?
     @Published private(set) var importPreview: SourceImportPreview?
+    @Published private(set) var importWarnings: [String] = []
+    @Published private(set) var importProgress: String?
     /// 从别的 App 打开的书源文件、`mtsk://import` 链接解析出预览后置为 true：站点管理页据此弹出确认，
     /// 弹出后清掉。预览在站点管理页出现之前或之后完成都能接住（见 `SiteManagerReplicaView`）。
     @Published var isExternalImportPreviewPending = false
@@ -204,9 +206,9 @@ final class SourceLibraryViewModel: ObservableObject {
     private var pendingImportPayload: PendingImportPayload?
     private var activeRuleTraceRecorder: SourceRuleDebugTraceRecorder?
 
-    private struct PendingImportPayload {
-        let rawData: Data
-        let fileExtension: String?
+    private enum PendingImportPayload {
+        case file(Data, String?)
+        case batch(SourceBatchImport)
     }
 
     init(
@@ -678,8 +680,24 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
+    func previewFileImport(at urls: [URL]) async {
+        guard !isImporting else { return }
+        if urls.count == 1, let url = urls.first {
+            await previewFileImport(at: url)
+            return
+        }
+        await prepareBatch {
+            try await SourceBatchImport.prepare(files: urls, using: importSourcesUseCase, readFile: { url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return try await Self.loadImportData(from: url)
+            }, progress: { self.importProgress = $0 })
+        }
+    }
+
     func previewFileImport(at url: URL) async {
         clearFeedback()
+        importWarnings = []
         isImporting = true
         defer { isImporting = false }
 
@@ -724,41 +742,48 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     func importFromURL(_ urlString: String) async {
-        clearFeedback()
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        await importFromURL(urlString, download: { try await URLSession.shared.data(from: $0) })
+    }
+
+    func importFromURL(_ urlString: String, download: SourceBatchImport.Download) async {
+        guard !isImporting else { return }
+        guard !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            clearPendingImportPreview()
             presentFailure("请输入书源 URL。")
             return
         }
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme) else {
-            presentFailure("URL 格式不正确，需要 http 或 https 开头。")
-            return
+        await prepareBatch {
+            try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, download: download) {
+                self.importProgress = $0
+            }
         }
+    }
 
+    private func prepareBatch(_ prepare: () async throws -> SourceBatchImport) async {
+        clearFeedback()
+        clearPendingImportPreview()
         isImporting = true
-        defer { isImporting = false }
-
+        defer { isImporting = false; importProgress = nil }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200...299).contains(httpResponse.statusCode) else {
-                let status = (response as? HTTPURLResponse).map { String($0.statusCode) } ?? "non-http"
-                logger.log("url import failed: status=\(status) url=\(DiagnosticDescription.url(url.absoluteString))", category: "source")
-                clearPendingImportPreview()
-                presentFailure("URL 请求失败，请检查网络或链接。")
+            let batch = try await prepare()
+            try Task.checkCancellation()
+            importWarnings = batch.warnings
+            guard !batch.preview.items.isEmpty || batch.preview.replacementRules != nil else {
+                presentFailure(importWarnings.count == 1 ? importWarnings[0] : "没有可导入的书源，请检查文件或链接。")
                 return
             }
-            try await prepareImportPreview(rawData: data, fileExtension: url.pathExtension.isEmpty ? "json" : url.pathExtension)
+            pendingImportPayload = .batch(batch)
+            importReport = nil
+            importPreview = batch.preview
+        } catch is CancellationError {
+            presentFailure("书源导入已取消。")
         } catch {
-            logger.log("url import failed: url=\(DiagnosticDescription.url(url.absoluteString)) error=\(DiagnosticDescription.error(error))", category: "source")
-            clearPendingImportPreview()
-            presentFailure("URL 导入失败：\(error.localizedDescription)")
+            presentFailure(presentableImportError(error))
         }
     }
 
     func confirmImportPreview(selectedAliases: Set<String>) async {
+        guard !isImporting else { return }
         clearFeedback()
         guard !selectedAliases.isEmpty || importPreview?.replacementRules?.rules.isEmpty == false else {
             presentFailure("请至少选择一个书源。")
@@ -773,11 +798,14 @@ final class SourceLibraryViewModel: ObservableObject {
         defer { isImporting = false }
 
         do {
-            importReport = try await importSourcesUseCase.execute(
-                rawData: pendingImportPayload.rawData,
-                fileExtension: pendingImportPayload.fileExtension,
-                selectedInputAliases: selectedAliases
-            )
+            switch pendingImportPayload {
+            case .file(let rawData, let fileExtension):
+                importReport = try await importSourcesUseCase.execute(
+                    rawData: rawData, fileExtension: fileExtension, selectedInputAliases: selectedAliases
+                )
+            case .batch(let batch):
+                importReport = try await batch.confirm(selectedAliases, using: importSourcesUseCase)
+            }
             presentImportReport(importReport)
             clearPendingImportPreview()
             await loadSources()
@@ -838,16 +866,15 @@ final class SourceLibraryViewModel: ObservableObject {
             presentFailure("没有可导入的书源，请检查文件或链接内容。")
             return
         }
-        pendingImportPayload = PendingImportPayload(
-            rawData: rawData,
-            fileExtension: fileExtension
-        )
+        importWarnings = []
+        pendingImportPayload = .file(rawData, fileExtension)
         importPreview = preview
         importReport = nil
         clearFeedback()
     }
 
     private func clearPendingImportPreview() {
+        importWarnings = []
         pendingImportPayload = nil
         importPreview = nil
     }

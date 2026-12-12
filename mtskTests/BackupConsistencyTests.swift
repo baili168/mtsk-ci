@@ -1,0 +1,124 @@
+import Foundation
+import Testing
+@testable import mtsk
+
+@MainActor
+struct BackupConsistencyTests {
+    @Test func searchLimitIsCheckedBeforePublishingWithoutChangingHistory() async throws {
+        try await withFixture { _, model, defaults in
+            let save = SaveSearchHistoryUseCase(defaults: defaults)
+            let fetch = FetchSearchHistoryUseCase(defaults: defaults)
+            let exact = String(repeating: "书", count: 682) + "ab" // 2,048 UTF-8 bytes
+            save.save(keyword: exact)
+            let data = try await model.exportBackupData(forICloud: true).data
+            let decoded = try model.decodeValidatedICloudBackup(from: data)
+            #expect(decoded.searchHistory == [exact])
+
+            let over = exact + "x"
+            save.save(keyword: over)
+            for cloud in [true, false] {
+                do {
+                    _ = try await model.exportBackupData(forICloud: cloud)
+                    Issue.record("An unrestorable snapshot should never be published")
+                } catch ReaderError.storageFailure(let reason) {
+                    #expect(reason.contains("搜索历史"))
+                }
+            }
+            #expect(fetch.execute().map(\.keyword) == [over, exact])
+            // A separate shelf backup does not carry search history.
+            _ = try await model.exportBackupData(category: .bookshelf)
+        }
+    }
+
+    @Test func oldShelfEntryAndNotesSurviveTenThousandNewerTrialReads() async throws {
+        try await withFixture { db, model, _ in
+            try await db.execute("""
+                WITH RECURSIVE ids(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM ids WHERE n < 10000)
+                INSERT INTO reading_progress (id, book_id, chapter_url, chapter_title, offset, in_bookshelf, created_at, updated_at)
+                SELECT 'b'||n, 'b'||n, 'chapter', 'title', 0, n=0, 1, n+1 FROM ids;
+                """)
+            let notes = SQLiteBookAnnotationRepository(database: db)
+            let note = BookAnnotationEntry(bookID: "b0", utf16Location: 0, utf16Length: 1, quoteText: "书")
+            try await notes.save(note)
+            let bookmarks = SQLiteBookmarkRepository(database: db)
+            let now = Date()
+            try await bookmarks.save(BookmarkEntry(bookID: "b0", bookTitle: "Book", chapterURL: "chapter",
+                                                chapterTitle: "title", pageIndex: 1, createdAt: now, updatedAt: now))
+            let data = try await model.exportBackupData(forICloud: true).data
+            let snapshot = try model.decodeValidatedICloudBackup(from: data)
+            #expect(snapshot.readingProgress.map(\.bookID) == ["b0"])
+            #expect(snapshot.bookData?.annotations.map(\.id) == [note.id])
+            #expect(snapshot.bookData?.bookmarks.map(\.bookID) == ["b0"])
+
+            // A newer local progress must stay, but should not suppress the missing annotation.
+            try await notes.remove(id: note.id)
+            try await bookmarks.remove(bookID: "b0", chapterURL: "chapter")
+            try await db.execute("UPDATE reading_progress SET updated_at = 1.5, offset = 9 WHERE id = 'b0';")
+            let progress = SQLiteProgressRepository(database: db)
+            // Do not restore global RSS settings in this test.
+            let restore = BackupPackage(version: snapshot.version, exportedAt: snapshot.exportedAt,
+                                        sources: [], readingProgress: snapshot.readingProgress, searchHistory: [],
+                                        settings: [], bookData: snapshot.bookData)
+            try await model.restoreICloudBackup(package: restore)
+            let restored = try await notes.fetch(bookID: "b0")
+            let current = try await progress.fetch(bookID: "b0")
+            let retainedBookmarks = try await bookmarks.fetch(bookID: "b0")
+            #expect(retainedBookmarks.isEmpty) // Newer local book keeps its own bookmarks.
+            #expect(restored.map(\.id) == [note.id])
+            #expect(current?.offset == 9)
+            let dates = try await progress.progressDates(for: (0...1000).map { "b\($0)" } + ["not-found"])
+            #expect(dates.count == 1001)
+            #expect(dates["b0"] == Date(timeIntervalSince1970: 1.5))
+            #expect(dates["b1000"] == Date(timeIntervalSince1970: 1001))
+            let exact = try await progress.backupProgress(inBookshelf: true, maximum: 1)
+            #expect(exact.map(\.bookID) == ["b0"])
+            do {
+                _ = try await progress.backupProgress(inBookshelf: false, maximum: 1)
+                Issue.record("Exceeding the limit must not silently truncate history")
+            } catch ReaderError.storageFailure(let reason) {
+                #expect(reason.contains("上限"))
+            }
+        }
+    }
+
+    private func withFixture(_ body: @MainActor (Database, MeViewModel, UserDefaults) async throws -> Void) async throws {
+        let id = "BackupConsistency-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: id))
+        let filename = id + ".sqlite"
+        let root = try #require(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("mtsk", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: id)
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(at: root.appendingPathComponent(filename + suffix)) }
+        }
+        let database = Database(filename: filename)
+        let sources = SQLiteSourceRepository(database: database)
+        let cache = SQLiteCacheRepository(database: database)
+        let runner = OfflineRunner()
+        let store = BackupBookDataStore(comicProgress: SQLiteComicReadingProgressRepository(database: database),
+                                        bookmarks: SQLiteBookmarkRepository(database: database),
+                                        bookExtras: SQLiteBookExtraRepository(database: database),
+                                        annotations: SQLiteBookAnnotationRepository(database: database))
+        let gate = PremiumGate(entitlements: EntitlementStore(client: StoreKitPremiumClient(), buildPolicy: .selfSigned),
+                               defaults: defaults)
+        let model = MeViewModel(
+            sourceRepository: sources, cacheRepository: cache, progressRepository: SQLiteProgressRepository(database: database),
+            coverStore: CoverStore(), fetchSearchHistoryUseCase: FetchSearchHistoryUseCase(defaults: defaults),
+            saveSearchHistoryUseCase: SaveSearchHistoryUseCase(defaults: defaults),
+            fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: sources, runner: runner),
+            fetchChapterListUseCase: FetchChapterListUseCase(sourceRepository: sources, cacheRepository: cache, runner: runner),
+            fetchChapterContentUseCase: FetchChapterContentUseCase(environment: .current, sourceRepository: sources,
+                                                                    cacheRepository: cache, runner: runner, contentCleaner: ContentCleaner()),
+            userDefaults: defaults, bookDataStore: store, premiumGate: gate
+        )
+        try await body(database, model, defaults)
+    }
+}
+
+private struct OfflineRunner: SourceActionRunning {
+    func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) { throw ReaderError.invalidRequestInfo }
+    func runBookWorld(source: NormalizedBookSource, category: String, filterKey: String?, filterValue: String?, extraFilters: [String: String], actionOverride: NormalizedSourceAction?, pageIndex: Int) async throws -> ([SearchBookItem], SourceRunReport) { throw ReaderError.invalidRequestInfo }
+    func runBookDetail(source: NormalizedBookSource, inputURL: String, book: [String: String]) async throws -> (BookDetailModel, SourceRunReport) { throw ReaderError.invalidRequestInfo }
+    func runChapterList(source: NormalizedBookSource, inputURL: String, book: [String: String], runPreUpdateJs: Bool) async throws -> ([ChapterItem], SourceRunReport) { throw ReaderError.invalidRequestInfo }
+    func runChapterContent(source: NormalizedBookSource, inputURL: String, maxPageCount: Int, nextChapterURL: String?, chapterTitle: String?, book: [String: String]) async throws -> (ChapterContentModel, SourceRunReport) { throw ReaderError.invalidRequestInfo }
+}

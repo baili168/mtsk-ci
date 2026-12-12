@@ -159,31 +159,32 @@ extension InkPaper {
 /// 并把当前已经在屏幕上的那几根栏也刷新一遍（外观代理只影响之后创建的视图）。
 @MainActor
 enum InkPaperAppearance {
-    private struct Pristine {
+    private struct Bars {
         let navigationStandard: UINavigationBarAppearance
         let navigationScrollEdge: UINavigationBarAppearance?
         let navigationCompact: UINavigationBarAppearance?
+        let navigationCompactScrollEdge: UINavigationBarAppearance?
         let navigationTint: UIColor?
         let tabStandard: UITabBarAppearance
         let tabScrollEdge: UITabBarAppearance?
     }
 
-    private static var pristine: Pristine?
+    // UIAppearance 是配置写入代理，不是已挂载系统栏；不能用其 getter 推断系统默认值。
+    // 在首次写入主题前从真实的 UIKit 实例取基线；nil tint 让经典模式重新继承窗口色。
+    private static let pristine: Bars = {
+        let navigation = UINavigationBar(frame: .zero)
+        let tab = UITabBar(frame: .zero)
+        return Bars(navigationStandard: navigation.standardAppearance,
+                    navigationScrollEdge: navigation.scrollEdgeAppearance,
+                    navigationCompact: navigation.compactAppearance,
+                    navigationCompactScrollEdge: navigation.compactScrollEdgeAppearance,
+                    navigationTint: nil, tabStandard: tab.standardAppearance,
+                    tabScrollEdge: tab.scrollEdgeAppearance)
+    }()
 
     static func apply() {
-        let navigationBar = UINavigationBar.appearance()
-        let tabBar = UITabBar.appearance()
-        if pristine == nil {
-            pristine = Pristine(
-                navigationStandard: navigationBar.standardAppearance,
-                navigationScrollEdge: navigationBar.scrollEdgeAppearance,
-                navigationCompact: navigationBar.compactAppearance,
-                navigationTint: navigationBar.tintColor,
-                tabStandard: tabBar.standardAppearance,
-                tabScrollEdge: tabBar.scrollEdgeAppearance
-            )
-        }
-
+        let standard = pristine
+        let bars: Bars
         if AppSkinBehavior.active.overridesSystemBars {
             let navigation = UINavigationBarAppearance()
             navigation.configureWithOpaqueBackground()
@@ -191,58 +192,54 @@ enum InkPaperAppearance {
             navigation.shadowColor = InkPaper.uiHairline
             navigation.titleTextAttributes = [.foregroundColor: InkPaper.uiInk]
             navigation.largeTitleTextAttributes = [.foregroundColor: InkPaper.uiInk]
-            navigationBar.standardAppearance = navigation
-            navigationBar.scrollEdgeAppearance = navigation
-            navigationBar.compactAppearance = navigation
-            navigationBar.tintColor = InkPaper.uiInk
-
             let tab = UITabBarAppearance()
             tab.configureWithOpaqueBackground()
             tab.backgroundColor = InkPaper.uiCanvas
             tab.shadowColor = .clear
-            tabBar.standardAppearance = tab
-            tabBar.scrollEdgeAppearance = tab
-        } else if let pristine {
-            navigationBar.standardAppearance = pristine.navigationStandard
-            navigationBar.scrollEdgeAppearance = pristine.navigationScrollEdge
-            navigationBar.compactAppearance = pristine.navigationCompact
-            navigationBar.tintColor = pristine.navigationTint
-            tabBar.standardAppearance = pristine.tabStandard
-            tabBar.scrollEdgeAppearance = pristine.tabScrollEdge
+            bars = Bars(navigationStandard: navigation, navigationScrollEdge: navigation,
+                        navigationCompact: navigation, navigationCompactScrollEdge: navigation,
+                        navigationTint: InkPaper.uiInk, tabStandard: tab, tabScrollEdge: tab)
+        } else {
+            bars = standard
         }
 
-        refreshLiveBars()
+        configure(UINavigationBar.appearance(), with: bars)
+        configure(UITabBar.appearance(), with: bars)
+        UIView.performWithoutAnimation { refreshLiveBars(with: bars) }
+    }
+
+    private static func configure(_ bar: UINavigationBar, with bars: Bars) {
+        bar.standardAppearance = bars.navigationStandard
+        bar.scrollEdgeAppearance = bars.navigationScrollEdge
+        bar.compactAppearance = bars.navigationCompact
+        bar.compactScrollEdgeAppearance = bars.navigationCompactScrollEdge
+        bar.tintColor = bars.navigationTint
+    }
+
+    private static func configure(_ bar: UITabBar, with bars: Bars) {
+        bar.standardAppearance = bars.tabStandard
+        bar.scrollEdgeAppearance = bars.tabScrollEdge
     }
 
     /// 外观代理只对之后创建的视图生效，所以切皮肤时把已经挂在窗口上的栏也更新一遍。
-    private static func refreshLiveBars() {
+    private static func refreshLiveBars(with bars: Bars) {
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
-        for window in windows {
-            guard let root = window.rootViewController else { continue }
-            refresh(from: root)
+        var visited = Set<ObjectIdentifier>()
+        func refresh(_ controller: UIViewController) {
+            guard controller.isViewLoaded, visited.insert(ObjectIdentifier(controller)).inserted else { return }
+            if let navigation = controller as? UINavigationController {
+                configure(navigation.navigationBar, with: bars)
+            }
+            if let tabs = controller as? UITabBarController {
+                configure(tabs.tabBar, with: bars)
+            }
+            for child in controller.children { refresh(child) }
+            if let presented = controller.presentedViewController { refresh(presented) }
         }
-    }
-
-    private static func refresh(from controller: UIViewController) {
-        if let navigation = controller as? UINavigationController {
-            let proxy = UINavigationBar.appearance()
-            navigation.navigationBar.standardAppearance = proxy.standardAppearance
-            navigation.navigationBar.scrollEdgeAppearance = proxy.scrollEdgeAppearance
-            navigation.navigationBar.compactAppearance = proxy.compactAppearance
-            navigation.navigationBar.tintColor = proxy.tintColor
-        }
-        if let tabs = controller as? UITabBarController {
-            let proxy = UITabBar.appearance()
-            tabs.tabBar.standardAppearance = proxy.standardAppearance
-            tabs.tabBar.scrollEdgeAppearance = proxy.scrollEdgeAppearance
-        }
-        for child in controller.children {
-            refresh(from: child)
-        }
-        if let presented = controller.presentedViewController {
-            refresh(from: presented)
+        for window in windows where !window.isHidden && window.windowLevel == .normal {
+            if let root = window.rootViewController { refresh(root) }
         }
     }
 }
@@ -265,16 +262,26 @@ struct InkCardBackground: ViewModifier {
     }
 }
 
-extension View {
-    /// 新版下把 List / Form 的系统分组底色换成纸色（iOS 16 才有这个开关；iOS 15 与经典保持原样）。
-    @ViewBuilder
-    func inkScrollBackground() -> some View {
-        if AppSkinLayout.active.listSurface.isInk, #available(iOS 16.0, *) {
-            self.scrollContentBackground(.hidden)
-                .background(InkPaper.canvas.ignoresSafeArea())
+/// 此修饰器包着设置列表、导航目的地及切换确认框。只变更属性，不替换宿主分支；
+/// 直接观察主题实例，确保同为 .refined 的两个主题间切换时也重绘列表底色。
+private struct ThemedScrollBackground: ViewModifier {
+    @Environment(\.appTheme) private var theme
+
+    func body(content: Content) -> some View {
+        let active = theme ?? AppTheme.current
+        let ink = active.layout.listSurface.isInk
+        if #available(iOS 16.0, *) {
+            content.scrollContentBackground(ink ? .hidden : .automatic)
+                .background((ink ? active.palette[.inkCanvas] : Color.clear).ignoresSafeArea())
         } else {
-            self
+            content
         }
+    }
+}
+
+extension View {
+    func inkScrollBackground() -> some View {
+        modifier(ThemedScrollBackground())
     }
 
     /// 新版下把 List 行底色换成纸色表面；经典保持系统默认行背景（含默认高亮行为）。
