@@ -184,7 +184,7 @@ struct LocalBackupControllerTests {
         defer { f.cleanup() }
         let source = f.side("existing-source")
         let original = f.root.appendingPathComponent("different.txt")
-        let text = (1...3).map { "卷\($0) 自定义标题\n卷\($0)第一段特有前文。这里有足够长的唯一上下文用于精确判断段落位置。这是一句要恢复的划线\($0)。这是足够长的特有后文\($0)，保证前后锚点都处于同一个正文段落。\n\n分节\($0) 第二段\n另一处完全不同的正文\($0)。\n" }.joined()
+        let text = (1...3).map { "卷\($0) 自定义标题\n这是卷\($0)第一段特有前文。这里有足够长的唯一上下文用于精确判断段落位置。这是一句要恢复的划线\($0)。这是足够长的特有后文\($0)，保证前后锚点都处于同一个正文段落。\n\n分节\($0) 第二段\n另一处完全不同的正文\($0)。\n" }.joined()
         try Data(text.utf8).write(to: original)
         try await source.library.importFile(original)
         let id = try #require(source.library.books.first?.id)
@@ -192,7 +192,10 @@ struct LocalBackupControllerTests {
         let saved = try #require(source.library.books.first)
         let sourceReader = LocalBookPublicationReader(book: saved, directoryURL: source.library.rootURL.appendingPathComponent(id))
         let sourceText = try await sourceReader.chapter(at: 1).text
+        #expect(!sourceText.contains("卷2 自定义标题"))
+        try #require((sourceText as NSString).range(of: "这是一句要恢复的划线2").location != NSNotFound)
         let note = Self.note(book: saved, index: 1, text: sourceText, quote: "这是一句要恢复的划线2")
+        try #require(!note.quoteText.isEmpty && !note.prefixContext.isEmpty && !note.suffixContext.isEmpty)
         try await SQLiteBookAnnotationRepository(database: source.database).save(note)
         let missing = BookAnnotationEntry(bookID: note.bookID, sourceID: "local", chapterID: note.chapterID,
             chapterURL: note.chapterURL, chapterIndex: 1, utf16Location: 0, utf16Length: 4,
@@ -217,13 +220,21 @@ struct LocalBackupControllerTests {
         #expect(after.chapters == before.chapters && after.txtChapterPattern == before.txtChapterPattern)
         let entries = try await SQLiteBookAnnotationRepository(database: target.database).fetch(bookID: note.bookID)
         let restored = try #require(entries.first { $0.id == note.id })
-        #expect(restored.chapterIndex != note.chapterIndex)
+        try #require(after.chapters.indices.contains(restored.chapterIndex))
         let chapter = after.chapters[restored.chapterIndex]
+        #expect(restored.chapterURL == chapter.path)
+        #expect(restored.chapterID == note.bookID + "::" + chapter.path)
+        #expect(restored.chapterURL != note.chapterURL)
+        #expect(restored.chapterTitle == chapter.title)
         let reader = LocalBookPublicationReader(book: after, directoryURL: target.library.rootURL.appendingPathComponent(id))
         let restoredText = try await reader.chapter(at: restored.chapterIndex).text
         #expect(BookAnnotationAnchorResolver.belongs(restored, toChapterID: note.bookID + "::" + chapter.path,
             chapterURL: chapter.path, chapterIndex: restored.chapterIndex, sourceID: "local"))
-        #expect(BookAnnotationAnchorResolver.resolveRange(for: restored, in: restoredText) != nil)
+        let range = try #require(BookAnnotationAnchorResolver.resolveRange(for: restored, in: restoredText))
+        #expect((restoredText as NSString).substring(with: range) == note.quoteText)
+        let highlights = BookAnnotationAnchorResolver.resolvedChapterItems(from: entries, chapterID: restored.chapterID,
+            chapterURL: chapter.path, chapterIndex: restored.chapterIndex, sourceID: "local", chapterText: restoredText)
+        #expect(highlights.map(\.id) == [note.id])
         #expect(entries.first { $0.id == missing.id } == missing)
         #expect(entries.first { $0.id == wrongContext.id } == wrongContext)
         #expect(target.controller.message?.contains("未猜测划线位置") == true)
