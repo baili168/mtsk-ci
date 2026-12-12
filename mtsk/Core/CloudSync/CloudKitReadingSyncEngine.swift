@@ -42,7 +42,8 @@ final class CloudKitReadingSyncEngine: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.isEnabled = defaults.bool(forKey: Self.enabledKey)
+        // A previous installation may have enabled CloudKit. A folder backup does not grant container access.
+        self.isEnabled = PremiumBuildPolicy.current != .selfSigned && defaults.bool(forKey: Self.enabledKey)
         accountObserver = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isEnabled else { return }

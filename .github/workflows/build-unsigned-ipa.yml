@@ -14,6 +14,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  source-import:
+    name: Test source import on iPhone simulator
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise both source import buttons
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild test -project mtsk.xcodeproj -scheme mtsk-FeedbackAudit \
+            -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' \
+            -only-testing:mtskUITests/SourceImportSmokeTests -parallel-testing-enabled NO \
+            -onlyUsePackageVersionsFromResolvedFile -resultBundlePath build/import.xcresult \
+            DEVELOPMENT_TEAM= 2>&1 | tee build/import.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: source-import-diagnostics-${{ github.run_number }}
+          path: |
+            build/import.log
+            build/import.xcresult/
+          retention-days: 3
+
   build:
     name: Build iPhone IPA without signing
     runs-on: macos-15
@@ -49,6 +76,17 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             2>&1 | tee build/logs/packages.log
 
+      - name: Exercise folder backup and recovery
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx swiftc -swift-version 5 -D SELF_SIGNED_FULL_ACCESS \
+            mtsk/Core/Backup/ICloudBackupPackage.swift \
+            mtsk/Infrastructure/Persistence/ICloudBackupStore.swift \
+            mtsk/Infrastructure/Persistence/FolderBackupStore.swift \
+            tools/FolderBackupSmoke.swift -o build/folder-smoke \
+            2>&1 | tee build/logs/folder-smoke.log
+          build/folder-smoke 2>&1 | tee -a build/logs/folder-smoke.log
+
       - name: Archive for iPhone without signing
         run: |
           set -euo pipefail
@@ -74,14 +112,9 @@ jobs:
           set -euo pipefail
           /usr/bin/python3 tools/premium_build_guard.py archive \
             build/mtsk.xcarchive --channel self-signed
-          app="$GITHUB_WORKSPACE/build/mtsk.xcarchive/Products/Applications/mtsk.app"
-          test -d "$app"
-          test -d "$app/PlugIns/mtskWidgets.appex"
-          mkdir -p build/package/Payload
-          ditto "$app" build/package/Payload/mtsk.app
-          cd build/package
-          /usr/bin/zip -qry "$GITHUB_WORKSPACE/build/mtsk-unsigned.ipa" Payload
-          /usr/bin/unzip -t "$GITHUB_WORKSPACE/build/mtsk-unsigned.ipa"
+          /usr/bin/python3 tools/package_unsigned_ipa.py \
+            build/mtsk.xcarchive/Products/Applications/mtsk.app \
+            --output-dir build 2>&1 | tee build/logs/packaging.log
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4

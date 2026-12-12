@@ -216,6 +216,7 @@ struct RootView: View {
     @State private var widgetTrialItem: BookshelfItemViewData?
     @StateObject private var localBookLibrary: LocalBookLibrary
     @State private var showsDocumentImport = false
+    @State private var pickedDocuments: [URL] = []
     @State private var showsWiFiTransfer = false
     @State private var externalSourceFiles: [(url: URL, didAccess: Bool)] = []
     @State private var externalSourceImportTask: Task<Void, Never>?
@@ -628,14 +629,21 @@ struct RootView: View {
     // 否则测试抢在导入前搜索会得到「没有找到匹配结果」（以前共享库里有旧书源，掩盖了这个竞态）。
     .accessibilityHidden(usesAnyUITestFixture && !didCompleteBootstrap)
     // 书源脚本提示的根宿主：登录弹窗关闭后，未显示完的提示（如“登录成功”）在这里继续显示。
-    .sheet(isPresented: $showsDocumentImport) {
-        LocalDocumentImportPicker(allowedContentTypes: LocalBook.importTypes, allowsMultipleSelection: true,
+    .sheet(isPresented: $showsDocumentImport, onDismiss: {
+        // 等文件选择器完全收起再导航，避免书源预览与选择器竞争展示。
+        let urls = pickedDocuments
+        pickedDocuments = []
+        for url in urls { handleOpenURL(url) }
+    }) {
+        LocalDocumentImportPicker(
+            allowedContentTypes: LocalBook.importTypes + [.javaScript, SourceExportBuilder.xbsType],
+            allowsMultipleSelection: true,
             onPick: { result in
-                showsDocumentImport = false
                 switch result {
-                case .success(let urls): for url in urls { handleOpenURL(url) }
+                case .success(let urls): pickedDocuments = urls
                 case .failure(let error): appState.showToast(String(localized: "文件选择失败：\(error.localizedDescription)"))
                 }
+                showsDocumentImport = false
             }, onCancel: { showsDocumentImport = false })
     }
     .sheet(isPresented: $showsWiFiTransfer) {
@@ -730,6 +738,7 @@ struct RootView: View {
             }
             Task { [weak container] in
                 guard let container else { return }
+                #if !SELF_SIGNED_FULL_ACCESS
                 do {
                     // 真装了示例书时 PromoteBookToBookshelfUseCase 会发 bookshelfDidChange 触发重载；
                     // 已装过时什么都没变，不再无条件重载（冷启动多出一次全量加载）。
@@ -738,6 +747,7 @@ struct RootView: View {
                     container.logger.log("builtin samples failed: \(error.localizedDescription)", category: "bookshelf")
                     appState.showToast(String(localized: "示例书籍安装失败，不影响导入和阅读其他书籍"))
                 }
+                #endif
                 searchViewModel.loadHistories()
             }
             Task { [weak container] in

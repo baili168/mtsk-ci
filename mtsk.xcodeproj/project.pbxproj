@@ -870,7 +870,9 @@
 		A1F200000000000000000002 /* SelfSigned */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-SolarGold AppIcon-RubyFlare AppIcon-NightOrbit AppIcon-JadeCurrent AppIcon-FrostAlloy";
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
+				EXCLUDED_SOURCE_FILE_NAMES = "builtin-comic-*.jpg builtin-novel.txt sample_*_source.* BlackHoleDisk*.mp4";
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/mtsk.entitlements;

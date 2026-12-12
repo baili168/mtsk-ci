@@ -42,6 +42,7 @@ struct SourceLibraryView: View {
                     .buttonStyle(.bordered)
                     .disabled(viewModel.isImporting)
 
+                    #if !SELF_SIGNED_FULL_ACCESS
                     Button("载入样例") {
                         Task {
                             await viewModel.importBundledSamples()
@@ -52,6 +53,7 @@ struct SourceLibraryView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(viewModel.isImporting)
+                    #endif
                 }
 
                 if let report = viewModel.importReport {
@@ -236,7 +238,11 @@ struct SourceLibraryView: View {
             return "书源读取失败，请检查导入数据或重启后重试。"
         }
         if viewModel.sources.isEmpty {
+            #if !SELF_SIGNED_FULL_ACCESS
             return "还没有书源，先导入一份 JSON 或载入样例。"
+            #else
+            return "还没有书源，请先导入书源文件。"
+            #endif
         }
         return "当前分组没有书源。"
     }

@@ -7,20 +7,88 @@
 
 import SwiftUI
 
-struct SourceURLImportSheet: View {
+/// 文件和 URL 的解析结果在同一张表单内切换，不依赖弹窗收起动画的时长。
+struct SourceImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var viewModel: SourceLibraryViewModel
     @Binding var urlText: String
-    let isImporting: Bool
-    let onCancel: () -> Void
-    let onImport: () -> Void
+    @State private var showsFilePicker = false
+    @State private var errorMessage: String?
 
     private var canImport: Bool {
-        !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isImporting
+        !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !viewModel.isImporting
     }
 
     var body: some View {
+        Group {
+            if let preview = viewModel.importPreview {
+                SourceImportPreviewSheet(
+                    preview: preview,
+                    isImporting: viewModel.isImporting,
+                    onCancel: { dismiss() },
+                    onImport: { aliases in
+                        Task {
+                            errorMessage = nil
+                            await viewModel.confirmImportPreview(selectedAliases: aliases)
+                            if viewModel.importPreview == nil { dismiss() }
+                            else { errorMessage = viewModel.errorMessage }
+                        }
+                    }
+                )
+                .disabled(viewModel.isImporting)
+            } else {
+                importOptions
+            }
+        }
+        .interactiveDismissDisabled(viewModel.isImporting)
+        .safeAreaInset(edge: .top) {
+            if let errorMessage {
+                Text(errorMessage)
+                    .appFont(size: 14)
+                    .foregroundStyle(AppPalette.warning)
+                    .padding(.horizontal)
+                    .accessibilityIdentifier("source.import.error")
+            }
+        }
+        .sheet(isPresented: $showsFilePicker) {
+            LocalDocumentImportPicker(
+                allowedContentTypes: SourceImportFileTypes.contentTypes,
+                allowsMultipleSelection: false,
+                onPick: { result in
+                    showsFilePicker = false
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        Task {
+                            await viewModel.previewFileImport(at: url)
+                            errorMessage = viewModel.errorMessage
+                        }
+                    case .failure(let error):
+                        errorMessage = error.localizedDescription
+                    }
+                },
+                onCancel: { showsFilePicker = false }
+            )
+        }
+    }
+
+    private var importOptions: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("从 URL 导入")
+            Text("导入书源")
                 .appFont(size: 20, weight: .semibold)
+            Button {
+                errorMessage = nil
+                showsFilePicker = true
+            } label: {
+                Label("从本地文件选择", systemImage: "folder")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AppSecondaryButtonStyle())
+            .disabled(viewModel.isImporting)
+            .accessibilityIdentifier("source.import.file.button")
+
+            Text("从 URL 导入")
+                .appFont(size: 16, weight: .semibold)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 8) {
@@ -70,14 +138,20 @@ struct SourceURLImportSheet: View {
             Spacer(minLength: 0)
 
             HStack(spacing: AppSpacing.compact) {
-                Button("取消", action: onCancel)
+                Button("取消") { dismiss() }
                     .buttonStyle(AppSecondaryButtonStyle())
                     .frame(maxWidth: .infinity)
+                    .disabled(viewModel.isImporting)
+                    .accessibilityIdentifier("source.import.cancel.button")
 
                 Button {
-                    onImport()
+                    Task {
+                        errorMessage = nil
+                        await viewModel.importFromURL(urlText)
+                        errorMessage = viewModel.errorMessage
+                    }
                 } label: {
-                    if isImporting {
+                    if viewModel.isImporting {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                     } else {

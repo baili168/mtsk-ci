@@ -67,7 +67,7 @@ struct mtskApp: App {
         #endif
         let enableWidgets = (!isUITesting && processInfo.environment["XCTestConfigurationFilePath"] == nil)
             || processInfo.arguments.contains("-ui-test-widgets")
-        let widgets = enableWidgets ? ReadingWidgetPublisher() : nil
+        let widgets = enableWidgets && PremiumBuildPolicy.current != .selfSigned ? ReadingWidgetPublisher() : nil
         let container = DependencyContainer(
             databaseFilename: isUITesting ? testDatabaseFilename : "mtsk.sqlite",
             readingWidgets: widgets,
@@ -104,7 +104,8 @@ struct mtskApp: App {
         container.configureReadAloudSession(.shared)
         // 阅读统计 PR2：配一次仓库，之后阅读器/播放器随时可以调 ReadingSessionTracker.shared。
         ReadingSessionTracker.shared.configure(repository: container.readingStatsRepository)
-        if !isUITesting, processInfo.environment["XCTestConfigurationFilePath"] == nil {
+        if PremiumBuildPolicy.current != .selfSigned,
+           !isUITesting, processInfo.environment["XCTestConfigurationFilePath"] == nil {
             CloudKitReadingSyncEngine.shared.configure(database: container.database, gate: container.premiumGate)
         }
         AudioBookSessionStore.shared.artworkLoader = container.playbackArtworkLoader

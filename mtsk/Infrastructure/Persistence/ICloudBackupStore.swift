@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 
 struct ICloudBackupRecord: Identifiable, Equatable, Sendable {
@@ -243,7 +244,7 @@ final class ICloudBackupStore: ObservableObject {
 }
 
 /// The Foundation coordinator is safe to cancel from the cancellation handler.
-private final class CoordinatedBackupAccess: @unchecked Sendable {
+final class CoordinatedBackupAccess: @unchecked Sendable {
     private let coordinator = NSFileCoordinator()
     private let lock = NSLock()
     private var reading = false
@@ -262,50 +263,63 @@ private final class CoordinatedBackupAccess: @unchecked Sendable {
         guard !expired else { throw ICloudBackupError.downloadPending }
         reading = true
     }
-    func copy(from source: URL, to destination: URL) throws {
+    func coordinate<T>(_ item: URL, writing options: NSFileCoordinator.WritingOptions? = nil,
+                       access: (URL) throws -> T) throws -> T {
         var coordinationError: NSError?
-        var copyError: Error?
-        coordinator.coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { url in
-            do {
+        var result: Result<T, Error>?
+        func perform(_ url: URL) {
+            result = Result {
                 try Task.checkCancellation()
                 try beginReading()
-                let manifest = try ICloudBackupPackage.readManifest(url)
-                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-                // Never recursively copy untrusted package contents. Unknown files and symlinks are excluded.
-                for (name, entry) in manifest.files {
-                    let source = url.appendingPathComponent(name)
-                    guard try ICloudBackupPackage.regularFileSize(source) == entry.bytes else { throw ICloudBackupError.invalid }
-                    let target = destination.appendingPathComponent(name)
-                    FileManager.default.createFile(atPath: target.path, contents: nil)
-                    let input = try FileHandle(forReadingFrom: source)
-                    defer { try? input.close() }
-                    let output = try FileHandle(forWritingTo: target)
-                    defer { try? output.close() }
-                    var copied: Int64 = 0
-                    while true {
-                        try Task.checkCancellation()
-                        let chunkSize: Int = try autoreleasepool {
-                            guard let data = try input.read(upToCount: 256 * 1024), !data.isEmpty else { return 0 }
-                            let next = copied + Int64(data.count)
-                            guard next <= entry.bytes else { throw ICloudBackupError.invalid }
-                            try output.write(contentsOf: data)
-                            return data.count
-                        }
-                        guard chunkSize > 0 else { break }
-                        copied += Int64(chunkSize)
-                    }
-                    guard copied == entry.bytes else { throw ICloudBackupError.invalid }
-                }
-                let manifestData = try ICloudBackupPackage.readBounded(url.appendingPathComponent(ICloudBackupPackage.manifestName), maximumBytes: 64 * 1024)
-                try manifestData.write(to: destination.appendingPathComponent(ICloudBackupPackage.manifestName), options: .atomic)
-            } catch { copyError = error }
+                return try access(url)
+            }
+        }
+        if let options {
+            coordinator.coordinate(writingItemAt: item, options: options, error: &coordinationError, byAccessor: perform)
+        } else {
+            coordinator.coordinate(readingItemAt: item, options: .withoutChanges, error: &coordinationError, byAccessor: perform)
         }
         lock.lock()
         let didExpire = expired
         lock.unlock()
         if didExpire { throw ICloudBackupError.downloadPending }
         if let coordinationError { throw coordinationError }
-        if let copyError { throw copyError }
-        guard FileManager.default.fileExists(atPath: destination.path) else { throw ICloudBackupError.downloadPending }
+        guard let result else { throw ICloudBackupError.downloadPending }
+        return try result.get()
+    }
+
+    func copy(from source: URL, to destination: URL, validateSource: ((URL) throws -> Void)? = nil) throws {
+        try coordinate(source) { url in
+            try validateSource?(url)
+            let manifest = try ICloudBackupPackage.readManifest(url)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            // Never recursively copy untrusted package contents. Unknown files and symlinks are excluded.
+            for (name, entry) in manifest.files {
+                let source = url.appendingPathComponent(name)
+                guard try ICloudBackupPackage.regularFileSize(source) == entry.bytes else { throw ICloudBackupError.invalid }
+                let target = destination.appendingPathComponent(name)
+                guard FileManager.default.createFile(atPath: target.path, contents: nil) else { throw ICloudBackupError.invalid }
+                let input = try FileHandle(forReadingFrom: source)
+                defer { try? input.close() }
+                let output = try FileHandle(forWritingTo: target)
+                defer { try? output.close() }
+                var copied: Int64 = 0
+                while true {
+                    try Task.checkCancellation()
+                    let chunkSize: Int = try autoreleasepool {
+                        guard let data = try input.read(upToCount: 256 * 1024), !data.isEmpty else { return 0 }
+                        let next = copied + Int64(data.count)
+                        guard next <= entry.bytes else { throw ICloudBackupError.invalid }
+                        try output.write(contentsOf: data)
+                        return data.count
+                    }
+                    guard chunkSize > 0 else { break }
+                    copied += Int64(chunkSize)
+                }
+                guard copied == entry.bytes else { throw ICloudBackupError.invalid }
+            }
+            let manifestData = try ICloudBackupPackage.readBounded(url.appendingPathComponent(ICloudBackupPackage.manifestName), maximumBytes: 64 * 1024)
+            try manifestData.write(to: destination.appendingPathComponent(ICloudBackupPackage.manifestName), options: .atomic)
+        }
     }
 }

@@ -31,6 +31,7 @@ struct SiteManagerHeader<MenuContent: View>: View {
                 .accessibilityLabel("站点 (\(totalCount))")
                 .accessibilityValue("已启用 \(enabledCount)")
                 .accessibilityAddTraits(.isHeader)
+                .allowsHitTesting(false)
             },
             trailing: {
                 HStack(spacing: AppSpacing.xSmall) {

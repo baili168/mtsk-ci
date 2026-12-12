@@ -19,11 +19,8 @@ struct SiteManagerReplicaView: View {
     @State private var searchText = ""
     @State private var appliedSearchText = ""
     @State private var projectionCache = SiteManagerProjectionCache()
-    @State private var isImportMenuPresented = false
-    @State private var isLocalFilePickerPresented = false
-    @State private var isURLImportPresented = false
+    @State private var isImportPresented = false
     @State private var importURLText = ""
-    @State private var isImportPreviewPresented = false
     @State private var isEditingList = false
     @State private var selectedSourceIDs: Set<String> = []
     @State private var toastMessage: String?
@@ -56,7 +53,7 @@ struct SiteManagerReplicaView: View {
                     // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
                     enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
                     onBack: { dismiss() },
-                    onImport: { isImportMenuPresented = true },
+                    onImport: { isImportPresented = true },
                     moreMenu: { siteMoreMenuContent }
                 )
 
@@ -126,26 +123,10 @@ struct SiteManagerReplicaView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .onAppear { presentExternalImportPreviewIfPending() }
             .onChangeCompat(of: viewModel.isExternalImportPreviewPending) { _ in presentExternalImportPreviewIfPending() }
-            .sheet(isPresented: importPreviewPresentation) {
-                if let preview = viewModel.importPreview {
-                    SourceImportPreviewSheet(
-                        preview: preview,
-                        isImporting: viewModel.isImporting,
-                        onCancel: {
-                            viewModel.cancelImportPreview()
-                            isImportPreviewPresented = false
-                        },
-                        onImport: { selectedAliases in
-                            Task {
-                                await viewModel.confirmImportPreview(selectedAliases: selectedAliases)
-                                if viewModel.importPreview == nil {
-                                    isImportPreviewPresented = false
-                                }
-                                showToast(viewModel.notice?.message ?? "导入已完成")
-                            }
-                        }
-                    )
-                }
+            .sheet(isPresented: $isImportPresented, onDismiss: {
+                viewModel.cancelImportPreview()
+            }) {
+                SourceImportSheet(viewModel: viewModel, urlText: $importURLText)
             }
             .sheet(item: $selectedDetailSource) { source in
                 CompatibleNavigationRoot {
@@ -232,66 +213,6 @@ struct SiteManagerReplicaView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text(disableRedundantMirrorsMessage)
-        }
-        .confirmationDialog("导入书源", isPresented: $isImportMenuPresented, titleVisibility: .visible) {
-            Button("从本地文件选择") {
-                isLocalFilePickerPresented = true
-            }
-            Button("从 URL 导入") {
-                isURLImportPresented = true
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("本地文件会复制到 App 内读取，可直接从“文件”里的本机/下载目录选择，不需要先上传 iCloud。")
-        }
-        .sheet(isPresented: $isLocalFilePickerPresented) {
-            LocalDocumentImportPicker(
-                allowedContentTypes: supportedImportTypes,
-                allowsMultipleSelection: false,
-                onPick: { result in
-                    isLocalFilePickerPresented = false
-                    switch result {
-                    case .success(let urls):
-                        guard let url = urls.first else { return }
-                        Task {
-                            await viewModel.previewFileImport(at: url)
-                            if viewModel.importPreview != nil {
-                                presentImportPreviewAfterModalDismissal()
-                                showToast("已解析，请确认导入")
-                            } else {
-                                showToast(viewModel.notice?.message ?? "导入失败")
-                            }
-                        }
-                    case .failure(let error):
-                        viewModel.presentError(error.localizedDescription)
-                        showToast(error.localizedDescription)
-                    }
-                },
-                onCancel: {
-                    isLocalFilePickerPresented = false
-                }
-            )
-        }
-        .sheet(isPresented: $isURLImportPresented) {
-            SourceURLImportSheet(
-                urlText: $importURLText,
-                isImporting: viewModel.isImporting,
-                onCancel: {
-                    isURLImportPresented = false
-                },
-                onImport: {
-                    Task {
-                        await viewModel.importFromURL(importURLText)
-                        if viewModel.importPreview != nil {
-                            isURLImportPresented = false
-                            presentImportPreviewAfterModalDismissal()
-                            showToast("已解析，请确认导入")
-                        } else {
-                            showToast(viewModel.notice?.message ?? "URL 导入失败")
-                        }
-                    }
-                }
-            )
         }
         .fileExporter(
             isPresented: $isSourceExporterPresented,
@@ -380,37 +301,11 @@ struct SiteManagerReplicaView: View {
         return ListSnapshot(filteredSources: projection.sources, sectionModels: projection.sections)
     }
 
-    private var supportedImportTypes: [UTType] {
-        SourceImportFileTypes.contentTypes
-    }
-
-    private var importPreviewPresentation: Binding<Bool> {
-        Binding(
-            get: {
-                isImportPreviewPresented && viewModel.importPreview != nil
-            },
-            set: { isPresented in
-                if !isPresented {
-                    isImportPreviewPresented = false
-                    viewModel.cancelImportPreview()
-                }
-            }
-        )
-    }
-
-    /// 外部打开的书源（文件、链接）解析完了：和本页「导入」一样弹出预览，由用户确认。
+    /// 外部打开的书源和站点页手动导入共用一个弹窗，已解析的内容直接进入预览。
     private func presentExternalImportPreviewIfPending() {
         guard viewModel.isExternalImportPreviewPending else { return }
         viewModel.isExternalImportPreviewPending = false
-        presentImportPreviewAfterModalDismissal()
-    }
-
-    private func presentImportPreviewAfterModalDismissal() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            if viewModel.importPreview != nil {
-                isImportPreviewPresented = true
-            }
-        }
+        if viewModel.importPreview != nil { isImportPresented = true }
     }
 
     private var filteredSources: [SourceSummary] {
@@ -536,7 +431,8 @@ struct SiteManagerReplicaView: View {
                 : "请调整搜索条件或启用状态筛选。",
             systemImage: "books.vertical",
             actionTitle: viewModel.sources.isEmpty ? "导入站点" : nil,
-            action: viewModel.sources.isEmpty ? { isImportMenuPresented = true } : nil
+            action: viewModel.sources.isEmpty ? { isImportPresented = true } : nil,
+            actionAccessibilityIdentifier: "source.import.empty.button"
         )
         .frame(maxWidth: .infinity, minHeight: 300)
     }

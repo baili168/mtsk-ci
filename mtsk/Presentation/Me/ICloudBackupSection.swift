@@ -1,5 +1,6 @@
 import SwiftUI
 
+#if !SELF_SIGNED_FULL_ACCESS
 struct ICloudBackupSection: View {
     @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var controller: ICloudBackupController
@@ -112,3 +113,4 @@ struct ICloudBackupSection: View {
         else { controller.message = error.localizedDescription }
     }
 }
+#endif

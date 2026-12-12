@@ -2,10 +2,18 @@ import Foundation
 
 @MainActor
 final class ICloudBackupController: ObservableObject {
+    #if SELF_SIGNED_FULL_ACCESS
+    typealias BackupStore = FolderBackupStore
+    static let automaticKey = "folder.backup.automatic"
+    static let includeBooksKey = "folder.backup.includeLocalBooks"
+    static let intervalKey = "folder.backup.intervalHours"
+    #else
+    typealias BackupStore = ICloudBackupStore
     static let automaticKey = "icloud.backup.automatic"
     static let includeBooksKey = "icloud.backup.includeLocalBooks"
     static let intervalKey = "icloud.backup.intervalHours"
-    let store: ICloudBackupStore
+    #endif
+    let store: BackupStore
     @Published private(set) var isWorking = false
     @Published var message: String?
     @Published private(set) var lastPreparedAt: Date?
@@ -14,9 +22,13 @@ final class ICloudBackupController: ObservableObject {
     private let makeViewModel: () -> MeViewModel
     private let defaults: UserDefaults
 
-    init(store: ICloudBackupStore? = nil, library: LocalBookLibrary, gate: PremiumGate,
+    init(store: BackupStore? = nil, library: LocalBookLibrary, gate: PremiumGate,
          defaults: UserDefaults = .standard, makeViewModel: @escaping () -> MeViewModel) {
+        #if SELF_SIGNED_FULL_ACCESS
+        self.store = store ?? FolderBackupStore(defaults: defaults)
+        #else
         self.store = store ?? ICloudBackupStore()
+        #endif
         self.library = library
         self.gate = gate
         self.defaults = defaults
@@ -30,7 +42,33 @@ final class ICloudBackupController: ObservableObject {
         }
     }
 
+    private func currentDestinationID() -> String? {
+        #if SELF_SIGNED_FULL_ACCESS
+        return store.accountID
+        #else
+        return ICloudBackupStore.currentAccountID()
+        #endif
+    }
+
+    private func requireDestination(_ expected: String?) throws {
+        guard let expected, store.accountID == expected, currentDestinationID() == expected else {
+            #if SELF_SIGNED_FULL_ACCESS
+            throw FolderBackupError.changed
+            #else
+            throw ICloudBackupError.accountChanged
+            #endif
+        }
+    }
+
     func refresh() async {
+        #if SELF_SIGNED_FULL_ACCESS
+        guard !isWorking, !store.isSearching else { return }
+        guard store.accountID != nil else {
+            message = nil
+            lastPreparedAt = nil
+            return
+        }
+        #endif
         message = nil
         do {
             try await gate.requireResolved(.iCloudBackup)
@@ -47,11 +85,20 @@ final class ICloudBackupController: ObservableObject {
 
     func backup(automatic: Bool = false) async throws {
         guard !isWorking, !library.isImporting else { throw ICloudBackupError.busy }
+        #if SELF_SIGNED_FULL_ACCESS
+        if automatic, !defaults.bool(forKey: Self.automaticKey) { return }
+        guard let selected = store.accountID else { throw FolderBackupError.chooseFolder }
+        #endif
         isWorking = true
         defer { isWorking = false }
         try await gate.requireResolved(.iCloudBackup)
         try await store.connect()
+        #if SELF_SIGNED_FULL_ACCESS
+        try requireDestination(selected)
+        let account = selected
+        #else
         guard let account = store.accountID else { throw ICloudBackupError.unavailable }
+        #endif
         let includeBooks = defaults.bool(forKey: Self.includeBooksKey)
         let localBooks = try await library.snapshotForBackup()
         let books = includeBooks ? localBooks : []
@@ -75,7 +122,13 @@ final class ICloudBackupController: ObservableObject {
         try Task.checkCancellation()
         if automatic, defaults.string(forKey: "icloud.backup.fingerprint.\(account)") == fingerprint,
            let latest = defaults.string(forKey: "icloud.backup.latest.\(account)"),
-           store.records.contains(where: { $0.id == latest && $0.isUploaded && $0.uploadError == nil }) { return }
+           let previous = store.records.first(where: { $0.id == latest }) {
+            #if SELF_SIGNED_FULL_ACCESS
+            if try await store.hasValidSnapshot(previous) { return }
+            #else
+            if previous.isUploaded && previous.uploadError == nil { return }
+            #endif
+        }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-backup-\(UUID().uuidString)", isDirectory: true)
         defer { Task.detached { try? FileManager.default.removeItem(at: directory) } }
         let root = library.rootURL
@@ -103,28 +156,37 @@ final class ICloudBackupController: ObservableObject {
         }
         let package = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         try Task.checkCancellation()
-        guard store.accountID == account, ICloudBackupStore.currentAccountID() == account else { throw ICloudBackupError.accountChanged }
         try await gate.requireResolved(.iCloudBackup)
+        try requireDestination(account)
+        #if SELF_SIGNED_FULL_ACCESS
+        if automatic, !defaults.bool(forKey: Self.automaticKey) { throw CancellationError() }
+        #endif
         try await store.publish(package)
         try Task.checkCancellation()
-        guard ICloudBackupStore.currentAccountID() == account else { throw ICloudBackupError.accountChanged }
+        try requireDestination(account)
         let now = Date()
         defaults.set(now, forKey: "icloud.backup.last.\(account)")
         defaults.set(fingerprint, forKey: "icloud.backup.fingerprint.\(account)")
         defaults.set(package.lastPathComponent, forKey: "icloud.backup.latest.\(account)")
         lastPreparedAt = now
+        #if SELF_SIGNED_FULL_ACCESS
+        message = "快照已保存到所选文件夹。云端同步状态请在“文件”中查看。"
+        #else
         message = "备份已生成并交给 iCloud，云端上传完成状态请查看下方列表。"
+        #endif
     }
 
     func automaticBackupIfNeeded(now: Date = Date()) async -> Bool {
         guard defaults.bool(forKey: Self.automaticKey), !isWorking else { return true }
-        guard let account = ICloudBackupStore.currentAccountID() else { return false }
-        let last = defaults.object(forKey: "icloud.backup.checked.\(account)") as? Date
-            ?? defaults.object(forKey: "icloud.backup.last.\(account)") as? Date
+        #if SELF_SIGNED_FULL_ACCESS
+        guard !store.isSearching, store.accountID != nil else { return true }
+        #endif
+        guard let account = currentDestinationID() else { return false }
+        let last = ["checked", "last"].compactMap { defaults.object(forKey: "icloud.backup.\($0).\(account)") as? Date }.max()
         guard Self.isDue(last: last, now: now, intervalHours: defaults.integer(forKey: Self.intervalKey)) else { return true }
         do {
             try await backup(automatic: true)
-            guard ICloudBackupStore.currentAccountID() == account else { throw ICloudBackupError.accountChanged }
+            try requireDestination(account)
             defaults.set(now, forKey: "icloud.backup.checked.\(account)")
             return true
         }
@@ -162,8 +224,8 @@ final class ICloudBackupController: ObservableObject {
             decodeWork.cancel()
         }
         try Task.checkCancellation()
-        guard account != nil, account == ICloudBackupStore.currentAccountID() else { throw ICloudBackupError.accountChanged }
         try await gate.requireResolved(.iCloudBackup)
+        try requireDestination(account)
         var bookResult: LocalBookArchiveRestoreResult?
         let booksArchive = package.appendingPathComponent(ICloudBackupPackage.booksName)
         if FileManager.default.fileExists(atPath: booksArchive.path) {
@@ -193,6 +255,6 @@ final class ICloudBackupController: ObservableObject {
         defer { isWorking = false }
         try await gate.requireResolved(.iCloudBackup)
         try await store.delete(record)
-        message = "已删除所选 iCloud 备份。"
+        message = "已删除所选备份。"
     }
 }

@@ -1510,10 +1510,15 @@ struct CloudBackupPage: View {
 
     private var backupList: some View {
         List {
+            #if SELF_SIGNED_FULL_ACCESS
+            FolderBackupSection(controller: container.iCloudBackupController)
+                .disabled(viewModel.isSyncingBackup)
+            #else
             ICloudBackupSection(controller: container.iCloudBackupController)
                 .disabled(viewModel.isSyncingBackup)
             CloudReadingSyncSection()
                 .disabled(viewModel.isSyncingBackup)
+            #endif
             Section {
                 NavigationLink {
                     CloudBackupCategoryPage(
@@ -1545,7 +1550,7 @@ struct CloudBackupPage: View {
             } header: {
                 Text("分类备份")
             } footer: {
-                Text("站点、书架和阅读足迹可分别导入或导出。导出文件可保存到 iCloud Drive。上方的 iCloud 备份负责整套数据。")
+                Text("站点、书架和阅读足迹可分别导入或导出。导出文件可保存到 iCloud Drive。上方的整套备份可同时包含本地书籍。")
             }
 
             if let localLibrary {
@@ -2729,6 +2734,7 @@ private struct AppearanceSettingsSection: View {
             }
             .accessibilityIdentifier("app.theme.installed")
 
+            #if !SELF_SIGNED_FULL_ACCESS
             NavigationLink {
                 AppIconSettingsView(gate: premiumGate)
             } label: {
@@ -2738,6 +2744,7 @@ private struct AppearanceSettingsSection: View {
                 }
             }
             .accessibilityIdentifier("settings.appIcons")
+            #endif
         } header: {
             Text("外观")
         } footer: {

@@ -46,7 +46,7 @@ struct LocalLibraryBackupSection: View {
         } header: {
             Text("本地书库")
         } footer: {
-            Text("本地导入的 EPUB、PDF、TXT 原文件连同书名、封面、目录规则和阅读位置可单独导出 ZIP；iCloud 备份也可按开关纳入这些内容，普通数据文件与 WebDAV 自动同步不含原件。已在书架上的同一本书恢复时保留本地。")
+            Text("本地导入的 EPUB、PDF、TXT 原文件连同书名、封面、目录规则和阅读位置可单独导出 ZIP；整套备份也可按开关纳入这些内容，普通数据文件与 WebDAV 自动同步不含原件。已在书架上的同一本书恢复时保留本地。")
         }
         .sheet(item: $exportedArchive, onDismiss: removeExportedArchive) { file in
             ExportFilePicker(url: file.url) { saved in
