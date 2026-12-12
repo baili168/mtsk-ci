@@ -36,7 +36,7 @@ jobs:
             -parallel-testing-enabled NO \
             -retry-tests-on-failure -test-iterations 2 \
             -onlyUsePackageVersionsFromResolvedFile -resultBundlePath build/import.xcresult \
-            DEVELOPMENT_TEAM= 2>&1 | tee build/import.log
+            ONLY_ACTIVE_ARCH=YES DEVELOPMENT_TEAM= 2>&1 | tee build/import.log
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

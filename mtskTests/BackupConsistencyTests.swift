@@ -4,6 +4,54 @@ import Testing
 
 @MainActor
 struct BackupConsistencyTests {
+    @Test func readingLayoutSettingsRoundTripThroughTheExplicitWhitelist() async throws {
+        try await withFixture { _, model, defaults in
+            let values: [String: Any] = [
+                "tr_turnPageType": 2,
+                "reader.typeset.style": 1,
+                "reader.theme.previousIndex": 3,
+                "reader.theme.preferredNightIndex": 4,
+                "reader.layout.presetID": "custom",
+                "reader.layout.topMargin": 19.5,
+                "reader.layout.bottomMargin": 21.5,
+                "reader.layout.marginsAreExtraSpace.v1": true,
+                "reader.layout.widgetLeft": 11.0,
+                "reader.layout.widgetRight": 12.0,
+                "reader.layout.widgetBottom": 13.0,
+                "reader.layout.widgetTitleLeft": 14.0,
+                "reader.layout.widgetTitleTop": 15.0,
+                "reader.typography.fontWeight": 2.0,
+                "reader.typography.wordSpacing": 1.5,
+                "reader.typography.paragraphSpacing": 6.0,
+                "reader.typography.titleWordSpacing": 1.0,
+                "reader.typography.titleLineSpacing": 2.0,
+                "reader.typography.titleParagraphSpacing": 3.0,
+                "reader.typography.titleFontWeight": 4.0,
+                "reader.typography.titleFontSizeOffset": 5.0,
+                "reader.typography.titleAlignment": 1,
+                "reader.padding.horizontal": 17.0,
+                "reader.padding.vertical": 18.0,
+                "reader.header.fontSize": 13.0,
+                "reader.header.fontWeight": 1.0
+            ]
+            for (key, value) in values { defaults.set(value, forKey: key) }
+            // A similarly named private/local grant key must never enter the whitelist.
+            defaults.set("not-a-reading-option", forKey: "reader.layout.privateToken")
+            let exported = try await model.exportBackupData(forICloud: true)
+            let package = try model.decodeValidatedICloudBackup(from: exported.data)
+            let keys = Set(package.settings.map(\.key))
+            #expect(Set(values.keys).isSubset(of: keys))
+            #expect(!keys.contains("reader.layout.privateToken"))
+            for key in values.keys { defaults.removeObject(forKey: key) }
+            try await model.restoreICloudBackup(package: package)
+            for (key, value) in values {
+                let actual = try #require(defaults.object(forKey: key))
+                #expect(NSDictionary(dictionary: [key: actual]).isEqual(to: [key: value]), "Setting was not restored: \(key)")
+            }
+            #expect(defaults.string(forKey: "reader.layout.privateToken") == "not-a-reading-option")
+        }
+    }
+
     @Test func searchLimitIsCheckedBeforePublishingWithoutChangingHistory() async throws {
         try await withFixture { _, model, defaults in
             let save = SaveSearchHistoryUseCase(defaults: defaults)

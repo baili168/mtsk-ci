@@ -94,6 +94,7 @@ struct LocalBackupControllerTests {
         try await source.library.importFile(original)
         let book = try #require(source.library.books.first)
         try await source.library.edit(id: book.id, title: "保存的书名", coverData: nil, removeCustomCover: false)
+        try await source.library.move(id: book.id, toGroupID: "saved-group")
         await source.library.saveProgress(id: book.id, chapter: 1, progression: 0.25, refreshShelf: true)
         let archive = try await source.controller.create(includeBooks: true)
         let target = f.side("B")
@@ -109,10 +110,16 @@ struct LocalBackupControllerTests {
         let restored = try #require(target.library.books.first)
         #expect(restored.id == book.id)
         #expect(restored.title == "保存的书名")
+        #expect(restored.groupID == "saved-group")
         #expect(restored.chapterIndex == 1)
         #expect(restored.progression == 0.25)
         let bytes = try Data(contentsOf: target.library.rootURL.appendingPathComponent(book.id).appendingPathComponent("original.txt"))
         #expect(bytes == Data(text.utf8))
+        // Restoring the same snapshot again must not replace a user's current grouping.
+        try await target.library.move(id: restored.id, toGroupID: "local-group")
+        _ = try await target.controller.prepareRestore(url: archive.url)
+        try await target.controller.confirmRestore()
+        #expect(target.library.books.first?.groupID == "local-group")
     }
 
     @Test func corruptOuterPayloadAndInnerBookHashNeverWriteData() async throws {

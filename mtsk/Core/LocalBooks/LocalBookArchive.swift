@@ -165,6 +165,9 @@ enum LocalBookArchive {
         if saved.title != imported.title || coverData != nil {
             try await library.edit(id: imported.id, title: saved.title, coverData: coverData, removeCustomCover: false)
         }
+        // Existing complete books are skipped by restore(). Only newly imported or
+        // interrupted restores reach here, so retain their saved shelf membership.
+        try await library.move(id: imported.id, toGroupID: saved.groupID)
         if imported.format == .txt, let pattern = saved.txtChapterPattern,
            pattern != imported.txtChapterPattern || saved.txtChapterTitleReplacement != imported.txtChapterTitleReplacement {
             try await library.rebuildTXTChapters(id: imported.id, pattern: pattern,
