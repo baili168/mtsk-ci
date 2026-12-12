@@ -192,19 +192,21 @@ struct LocalBackupControllerTests {
         let saved = try #require(source.library.books.first)
         let sourceReader = LocalBookPublicationReader(book: saved, directoryURL: source.library.rootURL.appendingPathComponent(id))
         let sourceText = try await sourceReader.chapter(at: 1).text
-        #expect(!sourceText.contains("卷2 自定义标题"))
+        #expect(sourceText.contains("这是卷2第一段特有前文"))
         try #require((sourceText as NSString).range(of: "这是一句要恢复的划线2").location != NSNotFound)
         let note = Self.note(book: saved, index: 1, text: sourceText, quote: "这是一句要恢复的划线2")
         try #require(!note.quoteText.isEmpty && !note.prefixContext.isEmpty && !note.suffixContext.isEmpty)
         try await SQLiteBookAnnotationRepository(database: source.database).save(note)
         let missing = BookAnnotationEntry(bookID: note.bookID, sourceID: "local", chapterID: note.chapterID,
             chapterURL: note.chapterURL, chapterIndex: 1, utf16Location: 0, utf16Length: 4,
-            quoteText: "不存在的引用", prefixContext: "不匹配前文", suffixContext: "不匹配后文")
+            quoteText: "不存在的引用", prefixContext: "不匹配前文", suffixContext: "不匹配后文",
+            createdAt: Date(timeIntervalSince1970: 300), updatedAt: Date(timeIntervalSince1970: 400))
         try await SQLiteBookAnnotationRepository(database: source.database).save(missing)
         let wrongContext = BookAnnotationEntry(bookID: note.bookID, sourceID: "local", chapterID: note.chapterID,
             chapterURL: note.chapterURL, chapterIndex: 1, utf16Location: note.utf16Location,
             utf16Length: note.utf16Length, quoteText: note.quoteText,
-            prefixContext: "不匹配的前文", suffixContext: note.suffixContext)
+            prefixContext: "不匹配的前文", suffixContext: note.suffixContext,
+            createdAt: Date(timeIntervalSince1970: 300), updatedAt: Date(timeIntervalSince1970: 400))
         try await SQLiteBookAnnotationRepository(database: source.database).save(wrongContext)
         let backup = try await source.controller.create(includeBooks: true)
         let target = f.side("existing-target")
