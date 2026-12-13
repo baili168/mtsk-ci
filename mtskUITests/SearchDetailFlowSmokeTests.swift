@@ -32,6 +32,28 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         runFullFlow(themeCase(named: "dengxia"))
     }
 
+    /// The slow second source keeps the search session running. The quick
+    /// result must still open immediately; cancellation/merge work must not
+    /// run inside the same main-queue transaction as the navigation push.
+    @MainActor
+    func testResultTapWhileSearchIsStillRunningOpensDetail() {
+        let app = launch(theme: themeCase(named: "refined"),
+                         extraArguments: ["-ui-test-search-running"],
+                         database: "search-detail-running-\(UUID()).sqlite")
+        defer { app.terminate() }
+
+        search(app)
+        let result = app.buttons["search.result.C15 确定性测试书"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 15), "Quick result did not render while slow source was running")
+        XCTAssertTrue(app.staticTexts["search.progress.summary"].firstMatch.waitForExistence(timeout: 8),
+                      "Search should still be running when the result is tapped")
+
+        result.tap()
+        XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 12),
+                      "Detail was blocked by an in-flight search")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     @MainActor
     func testSearchResultsScrollAndSelectMiddleResult() {
         let app = launch(theme: themeCase(named: "refined"),

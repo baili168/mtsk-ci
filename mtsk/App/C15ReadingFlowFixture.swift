@@ -177,6 +177,24 @@ enum C15ReadingFlowFixture {
             sources[alias + "-login"] = loginSource
         }
 
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-running") {
+            // A second source that never answers keeps the search session open
+            // after the quick C15 result is visible. This is the state in which
+            // a real user taps a result while cancellation/merge work is active.
+            var slow = source
+            slow["sourceName"] = "C15 慢速搜索源"
+            slow["sourceUrl"] = "https://10.255.255.1"
+            slow["weight"] = "99"
+            slow["searchBook"] = action(
+                actionID: "searchBook",
+                requestInfo: "https://10.255.255.1/search?q=%@keyWord",
+                list: "//li",
+                bookName: "//a/text()",
+                detailUrl: "//a/@href"
+            )
+            sources["c15-slow-search"] = slow
+        }
+
         guard let data = try? JSONSerialization.data(
             withJSONObject: sources,
             options: [.sortedKeys]
