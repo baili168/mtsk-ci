@@ -612,7 +612,14 @@ struct SearchView<Detail: View>: View {
         isKeywordFocused = false
         activeDetailItem = item
         Task { @MainActor in
-            await Task.yield()
+            if #available(iOS 17.0, *) {
+                await Task.yield()
+            } else {
+                // iOS 16 is sensitive to cancelling the search in the same
+                // transaction as the navigation push. Let the push and its
+                // transition finish before stopping the background search.
+                try? await Task.sleep(nanoseconds: 450_000_000)
+            }
             guard activeDetailItem?.stableID == item.stableID else { return }
             viewModel.pauseSearch(reason: "openDetail", flushPending: false)
         }
