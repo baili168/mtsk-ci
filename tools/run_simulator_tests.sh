@@ -98,7 +98,7 @@ xcodebuild test-without-building \
 # public CI must not fail when the external video site is unreachable.
 if [[ ( "$MODE" == "tests" || "$MODE" == "all" ) && "${MTSK_RUN_LIVE_VIDEO:-0}" == "1" ]]; then
   set_live_flag 1
-  xcodebuild test-without-building \
+  MTSK_LIVE_VIDEO_SOURCE=1 SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE=1 xcodebuild test-without-building \
     -xctestrun "$XCTESTRUN" \
     -destination "platform=iOS Simulator,id=$SIMULATOR" \
     -only-testing:mtskTests/Y5VideoLiveTests/testY5VideoCatalogResolveAndAVPlayerReady \

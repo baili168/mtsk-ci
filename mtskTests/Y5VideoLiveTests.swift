@@ -117,3 +117,4 @@ final class Y5VideoLiveTests: XCTestCase {
         // comes from the same Y5 site and its rules are exercised above.
         return "https://m.jysct15.com/detail/148644"
     }
+}
