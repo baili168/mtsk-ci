@@ -950,8 +950,14 @@ final class SearchViewModel: ObservableObject {
         guard progressFlushTask == nil else { return }
         progressFlushTask = Task { [weak self] in
             let nanoseconds = UInt64(max(0, delay) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            do {
+                try await Task.sleep(nanoseconds: nanoseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard !Task.isCancelled else { return }
                 self?.flushPendingProgress(sessionID: sessionID)
             }
         }
@@ -966,7 +972,9 @@ final class SearchViewModel: ObservableObject {
             progressFlushStats.maxMs = max(progressFlushStats.maxMs, ms)
         }
         guard isCurrentSearchSession(sessionID) else {
-            clearProgressThrottle()
+            // This callback belongs to an older, cancelled search. Its pending
+            // state is no longer authoritative, but the throttle storage may
+            // already belong to a newer session; never clear that session here.
             return
         }
         guard pendingProgressItems != nil || pendingProgressReports != nil || pendingProgressRawItems != nil else {

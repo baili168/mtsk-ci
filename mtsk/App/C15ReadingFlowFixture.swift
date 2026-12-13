@@ -177,21 +177,23 @@ enum C15ReadingFlowFixture {
             sources[alias + "-login"] = loginSource
         }
 
-        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-running") {
-            // A second source that never answers keeps the search session open
-            // after the quick C15 result is visible. This is the state in which
-            // a real user taps a result while cancellation/merge work is active.
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-running")
+            || ProcessInfo.processInfo.arguments.contains("-ui-test-search-multi-source-finish") {
+            // Several independent sources return the same book, while one slow
+            // source keeps the initial result genuinely partial. The regression
+            // UI test waits for this source to finish, starts the same query
+            // again, and taps the cover rather than the row's text area.
+            for index in 1...3 {
+                var extra = source
+                extra["sourceName"] = "C15 并发搜索源 \(index)"
+                extra["sourceUrl"] = sourceURL + "#multi-\(index)"
+                extra["weight"] = String(100 - index)
+                sources["c15-multi-search-\(index)"] = extra
+            }
             var slow = source
             slow["sourceName"] = "C15 慢速搜索源"
-            slow["sourceUrl"] = "https://10.255.255.1"
-            slow["weight"] = "99"
-            slow["searchBook"] = action(
-                actionID: "searchBook",
-                requestInfo: "https://10.255.255.1/search?q=%@keyWord",
-                list: "//li",
-                bookName: "//a/text()",
-                detailUrl: "//a/@href"
-            )
+            slow["sourceUrl"] = sourceURL + "#slow"
+            slow["weight"] = "95"
             sources["c15-slow-search"] = slow
         }
 
@@ -244,6 +246,14 @@ enum C15ReadingFlowFixture {
     """
 
     private static var searchURL: String {
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-multi-source-finish") {
+            let toc = chapterListURL
+            let rows = ["夜无疆", "他书也能打开", "另一本搜索结果"].map { title in
+                let detail = detailPageURL(title: title, tocURL: toc)
+                return "<li><a href=\"\(detail)\">\(title)</a><span>\(author)</span></li>"
+            }.joined()
+            return dataURLRequestScript(mediaType: "text/html", body: "<ul>\(rows)</ul>")
+        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-search-many-results") {
             return manySearchURL
         }

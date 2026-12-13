@@ -32,7 +32,57 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         runFullFlow(themeCase(named: "dengxia"))
     }
 
-    /// The slow second source keeps the search session running. The quick
+    /// Multi-source completion and resubmitting a completed query exercise the
+    /// reported recovery path before opening by tapping the cover itself.
+    @MainActor
+    func testCompletedMultiSourceResultsSurviveResearchAndCoverTapOpensDetail() {
+        let app = launch(theme: themeCase(named: "refined"),
+                         extraArguments: ["-ui-test-search-multi-source-finish", "-ui-test-search-focus-race"],
+                         database: "search-detail-multi-finish-\(UUID()).sqlite")
+        defer { app.terminate() }
+
+        search(app, keyword: "夜无疆")
+        let result = app.buttons["search.result.夜无疆"].firstMatch
+        let otherResult = app.buttons["search.result.他书也能打开"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 15), "Initial streamed result did not render")
+        XCTAssertTrue(otherResult.waitForExistence(timeout: 5), "A second independent book must be selectable")
+        XCTAssertTrue(app.staticTexts["search.progress.summary"].firstMatch.waitForExistence(timeout: 8),
+                      "Expected several source searches to still be running")
+
+        let progress = app.staticTexts["search.progress.summary"].firstMatch
+        let finished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !progress.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 35), .completed,
+                       "Multi-source search did not finish")
+        XCTAssertTrue(result.waitForExistence(timeout: 5), "Results disappeared when all sources finished")
+        XCTAssertTrue(result.isHittable)
+
+        // Focusing the submitted query must keep its completed results visible.
+        // Submit again without clearing or changing the user's query.
+        let field = app.textFields["search.keyword.field"].firstMatch
+        field.tap()
+        XCTAssertTrue(result.exists, "Focus alone must not hide completed results")
+        field.typeText("\n")
+        XCTAssertTrue(result.waitForExistence(timeout: 5), "Result did not return after submitting the completed query")
+        XCTAssertTrue(result.isHittable)
+
+        // First open a different book, then the matching book, then repeat the
+        // first. Every coordinate lands inside the 73pt-wide cover region.
+        for title in ["他书也能打开", "夜无疆", "他书也能打开"] {
+            let row = app.buttons["search.result.\(title)"].firstMatch
+            wait(row, "cover before opening \(title)")
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
+            wait(app.buttons["detail.back.button"].firstMatch, "detail after cover tap \(title)", timeout: 15)
+            XCTAssertTrue(app.staticTexts[title].firstMatch.exists, "Wrong detail after cover tap")
+            tapDetailBack(app)
+            wait(row, "same search result after detail return")
+        }
+        // A final search-page control proves the app still processes interaction.
+        tap(app.buttons["search.back.button"], "leave completed search")
+        wait(app.buttons["root.search.button"], "root after search round trips")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /// A slow second source keeps the search session running. The quick
     /// result must still open immediately; cancellation/merge work must not
     /// run inside the same main-queue transaction as the navigation push.
     @MainActor
@@ -48,9 +98,9 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["search.progress.summary"].firstMatch.waitForExistence(timeout: 8),
                       "Search should still be running when the result is tapped")
 
-        result.tap()
+        result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
         XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 12),
-                      "Detail was blocked by an in-flight search")
+                      "Tapping the cover was blocked by an in-flight search")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -128,6 +178,8 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
             "-ui-test-reset-navigation",
             "-ui-test-reading-fixture",
             "-bookshelf.openAnimation", "NO",
+            "-search_filterResultT", "0",
+            "-search_filterSourceT", "all",
             "-app.skin", theme.skin,
             "-app.theme", theme.themeID
         ] + extraArguments
@@ -154,12 +206,12 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         wait(app.buttons["root.drawer.button"], "root after settings")
     }
 
-    private func search(_ app: XCUIApplication) {
+    private func search(_ app: XCUIApplication, keyword: String = "C15") {
         tap(app.buttons["root.search.button"], "search entry")
         let field = app.textFields["search.keyword.field"].firstMatch
         wait(field, "search field")
         field.tap()
-        field.typeText("C15\n")
+        field.typeText(keyword + "\n")
     }
 
     private func openDetail(_ app: XCUIApplication, result: XCUIElement) {

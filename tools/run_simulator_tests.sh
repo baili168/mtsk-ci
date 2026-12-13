@@ -15,6 +15,9 @@ case "$MODE" in
   unit)
     SCOPE=(-only-testing:mtskTests)
     ;;
+  search)
+    SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests -only-testing:mtskUITests/SearchDetailFlowSmokeTests)
+    ;;
   live)
     # Keep the live network path to one deterministic test class; overriding
     # the target lets the video test owner name it without editing this script.
@@ -24,7 +27,7 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests -only-testing:mtskUITests)
     ;;
   *)
-    echo "usage: $0 [unit|tests]" >&2
+    echo "usage: $0 [unit|tests|search|live]" >&2
     exit 2
     ;;
 esac
@@ -34,8 +37,14 @@ mkdir -p build
 # the xctestrun lets a retry skip compilation entirely.
 rm -rf build/build-for-testing.log build/import.log build/import.xcresult
 
+RUNTIME="${MTSK_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-2}"
+DEVICE_NAME="${MTSK_SIM_DEVICE:-iPhone 17}"
+xcrun simctl list runtimes > build/simulator-environment.log
+xcodebuild -version >> build/simulator-environment.log
 SIMULATOR="$(xcrun simctl list devices available -j \
-  | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name == "iPhone 17") | .udid')"
+  | jq -er --arg runtime "$RUNTIME" --arg name "$DEVICE_NAME" \
+    '.devices[$runtime][] | select(.name == $name) | .udid' | head -n 1)"
+printf 'Runtime=%s Device=%s UDID=%s\n' "$RUNTIME" "$DEVICE_NAME" "$SIMULATOR" | tee -a build/simulator-environment.log
 xcrun simctl bootstatus "$SIMULATOR" -b
 
 COMMON=(

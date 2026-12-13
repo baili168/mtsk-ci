@@ -18,6 +18,9 @@ struct AppSearchBar: View {
     var submitLabel: SubmitLabel = .search
     var onSubmit: (() -> Void)? = nil
     var onClear: (() -> Void)? = nil
+    /// Bind the actual text field, rather than its surrounding HStack.
+    var focus: FocusState<Bool>.Binding? = nil
+    @FocusState private var localFocus: Bool
 
     private var height: CGFloat {
         switch style {
@@ -50,6 +53,7 @@ struct AppSearchBar: View {
                 .accessibilityHidden(true)
 
             TextField(placeholder, text: $text)
+                .focused(focus ?? $localFocus)
                 .appChromeFont(size: fontSize)
                 .foregroundStyle(.primary)
                 .textInputAutocapitalization(.never)

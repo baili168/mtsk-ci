@@ -412,10 +412,18 @@ final class DependencyContainer: ObservableObject {
     )
 
     lazy var searchBooksUseCase: SearchBooksUseCase = {
-        SearchBooksUseCase(
+        let searchRunner: any SourceActionRunning
+        #if DEBUG
+        searchRunner = C15SearchFixtureRunner.isEnabled
+            ? C15SearchFixtureRunner(base: userFacingSourceActionRunner) as any SourceActionRunning
+            : userFacingSourceActionRunner
+        #else
+        searchRunner = userFacingSourceActionRunner
+        #endif
+        return SearchBooksUseCase(
             environment: environment,
             sourceRepository: sourceRepository,
-            runner: userFacingSourceActionRunner,
+            runner: searchRunner,
             deduplicator: deduplicator,
             appLogger: logger,
             progressRepository: progressRepository,

@@ -26,6 +26,9 @@ struct SearchView<Detail: View>: View {
     @State private var relatedWords: [String] = []
     @State private var searchGeneration = 0
     @State private var localKeyword = ""
+    /// Submission owns the results/history choice; a late focus event must not
+    /// replace results when isSearching changes back to false.
+    @State private var isEditingQuery = true
     let currentSourceID: String?
     let initialQuery: String?
     let initialScope: SearchScope?
@@ -35,9 +38,6 @@ struct SearchView<Detail: View>: View {
     @State private var selectedOriginsBook: SearchBookItem?
     @State private var diagnosticReport: SourceRunReport?
     @State private var activeDetailItem: SearchBookItem?
-    /// Set before pausing the session while a detail push is being prepared. Keeps
-    /// every result row from starting its cover download in the same transaction.
-
 
     init(viewModel: SearchViewModel, currentSourceID: String? = nil, initialQuery: String? = nil, initialScope: SearchScope? = nil,
          detailFactory: @escaping (SearchBookItem) -> Detail) {
@@ -78,8 +78,8 @@ struct SearchView<Detail: View>: View {
                         relatedWordContent
                     }
                     if showsHistoryWhileEditing {
-                        // 点输入框就能看到历史，不用先清空旧关键词；点一个词直接搜索，
-                        // 失焦或开始搜索后恢复结果。
+                        // 修改关键词时显示历史；已提交查询的结果不会因为
+                        // 搜索结束或焦点回调而被历史替换。
                         historyContent
                     } else if !viewModel.results.isEmpty || viewModel.canLoadNextPage || viewModel.isLoadingNextPage {
                         resultsList
@@ -120,7 +120,43 @@ struct SearchView<Detail: View>: View {
                 .padding(.bottom, AppSpacing.extraLarge)
             }
         }
-        .compatibleNavigationDestination(item: $activeDetailItem, destination: detailFactory)
+        // Keep this page's optional destination on the stable link path. Search
+        // progress can publish repeatedly while this view is alive, so avoid
+        // coupling its isPresented destination binding to the same view state.
+        .background(
+            NavigationLink(
+                destination: Group {
+                    if let item = activeDetailItem {
+                        detailFactory(item)
+                            .onAppear {
+                                // The destination is now on screen. Let SwiftUI finish
+                                // this appearance transaction before publishing search
+                                // state to the covered page.
+                                focusTask?.cancel()
+                                Task { @MainActor in
+                                    await Task.yield()
+                                    guard activeDetailItem?.stableID == item.stableID else { return }
+                                    isKeywordFocused = false
+                                    if viewModel.isSearching || viewModel.isLoadingNextPage {
+                                        viewModel.pauseSearch(reason: "openDetail", flushPending: false)
+                                    }
+                                }
+                            }
+                    } else {
+                        EmptyView()
+                    }
+                },
+                isActive: Binding(
+                    get: { activeDetailItem != nil },
+                    set: { if !$0 { activeDetailItem = nil } }
+                )
+            ) {
+                EmptyView()
+            }
+            .allowsHitTesting(false)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+        )
         .background((InkPaper.pageCanvas).ignoresSafeArea())
         .hidesNavigationBarCompat()
         .sheet(item: $selectedOriginsBook, onDismiss: {
@@ -185,8 +221,16 @@ struct SearchView<Detail: View>: View {
             if !Task.isCancelled, trimmedKeyword.isEmpty, activeDetailItem == nil {
                 focusTask?.cancel()
                 focusTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    guard !Task.isCancelled else { return }
+                    #if DEBUG
+                    let focusDelay: UInt64 = ProcessInfo.processInfo.arguments.contains("-ui-test-search-focus-race")
+                        ? 4_000_000_000
+                        : 600_000_000
+                    #else
+                    let focusDelay: UInt64 = 600_000_000
+                    #endif
+                    try? await Task.sleep(nanoseconds: focusDelay)
+                    guard !Task.isCancelled, trimmedKeyword.isEmpty,
+                          !viewModel.isSearching, activeDetailItem == nil else { return }
                     isKeywordFocused = true
                 }
             }
@@ -383,11 +427,14 @@ struct SearchView<Detail: View>: View {
                     localKeyword = ""
                     viewModel.keyword = ""
                     viewModel.clearTransientSearchState()
+                    isEditingQuery = true
                     scheduleHistoryLoad(delayNanoseconds: 120_000_000)
-                }
+                },
+                focus: $isKeywordFocused
             )
-            .focused($isKeywordFocused)
             .onChangeCompat(of: localKeyword) { newValue in
+                isEditingQuery = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    != viewModel.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
                 scheduleRelatedWords(for: newValue)
                 if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    !viewModel.results.isEmpty || viewModel.errorMessage != nil {
@@ -499,7 +546,7 @@ struct SearchView<Detail: View>: View {
     }
 
     private var showsRelatedWords: Bool {
-        showSearchRel && isKeywordFocused && !relatedWords.isEmpty && !viewModel.isSearching
+        isEditingQuery && showSearchRel && isKeywordFocused && !relatedWords.isEmpty && !viewModel.isSearching
     }
 
     private var relatedWordContent: some View {
@@ -533,9 +580,10 @@ struct SearchView<Detail: View>: View {
         }
     }
 
-    /// 输入框聚焦、有历史、当前没在搜索时，内容区让位给历史列表。
+    /// Only an edited query may replace submitted results with history.
     private var showsHistoryWhileEditing: Bool {
-        isKeywordFocused && showSearchHistory && !viewModel.histories.isEmpty && !viewModel.isSearching
+        isEditingQuery && isKeywordFocused && showSearchHistory
+            && !viewModel.histories.isEmpty && !viewModel.isSearching
     }
 
     /// 历史/推荐词标签。`padding`、`background` 必须在 Button 的 label 里面：写在 Button
@@ -604,25 +652,9 @@ struct SearchView<Detail: View>: View {
 
     private func openDetail(for item: SearchBookItem) {
         guard activeDetailItem == nil else { return }
-        // Push first, then stop the search in a separate main-queue turn. On
-        // iOS 16, mutating the result model in the same transaction as the
-        // navigation-destination update could leave SwiftUI's navigation update
-        // spinning; the search is still cancelled before any new work starts.
-        focusTask?.cancel()
-        isKeywordFocused = false
+        // Keep this action limited to navigation state. Search cancellation and
+        // keyboard focus changes run after the destination begins appearing.
         activeDetailItem = item
-        Task { @MainActor in
-            if #available(iOS 17.0, *) {
-                await Task.yield()
-            } else {
-                // iOS 16 is sensitive to cancelling the search in the same
-                // transaction as the navigation push. Let the push and its
-                // transition finish before stopping the background search.
-                try? await Task.sleep(nanoseconds: 450_000_000)
-            }
-            guard activeDetailItem?.stableID == item.stableID else { return }
-            viewModel.pauseSearch(reason: "openDetail", flushPending: false)
-        }
     }
 
     @ViewBuilder
@@ -698,6 +730,9 @@ struct SearchView<Detail: View>: View {
 
     private func startSearch() {
         viewModel.keyword = localKeyword
+        isEditingQuery = false
+        focusTask?.cancel()
+        focusTask = nil
         relatedWordTask?.cancel()
         relatedWords = []
         searchTask?.cancel()

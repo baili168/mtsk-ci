@@ -13,6 +13,7 @@ on:
         options:
           - all
           - tests
+          - search
           - unit
           - live
           - build
@@ -27,7 +28,7 @@ concurrency:
 jobs:
   source-import:
     name: Test self-signed features on iPhone simulator
-    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'tests' || inputs.mode == 'unit' || inputs.mode == 'live')
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'tests' || inputs.mode == 'search' || inputs.mode == 'unit' || inputs.mode == 'live')
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
