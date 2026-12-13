@@ -124,45 +124,25 @@ struct SearchView<Detail: View>: View {
         .overlay(alignment: .topLeading) {
             searchSubmissionSignal
         }
-        // Keep this page's optional destination on the stable link path. Search
-        // progress can publish repeatedly while this view is alive, so avoid
-        // coupling its isPresented destination binding to the same view state.
-        .background(
-            NavigationLink(
-                destination: Group {
-                    if let item = activeDetailItem {
-                        detailFactory(item)
-                            .onAppear {
-                                // The destination is now on screen. Let SwiftUI finish
-                                // this appearance transaction before publishing search
-                                // state to the covered page.
-                                container.logger.logRuntime("search detail appeared results=\(viewModel.results.count)",
-                                    category: "search", level: .info)
-                                focusTask?.cancel()
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    guard activeDetailItem?.stableID == item.stableID else { return }
-                                    isKeywordFocused = false
-                                    if viewModel.isSearching || viewModel.isLoadingNextPage {
-                                        viewModel.pauseSearch(reason: "openDetail", flushPending: false)
-                                    }
-                                }
-                            }
-                    } else {
-                        EmptyView()
+        .compatibleNavigationDestination(item: $activeDetailItem) { item in
+            detailFactory(item)
+                .onAppear {
+                    // The destination is now on screen. Let SwiftUI finish
+                    // this appearance transaction before publishing search
+                    // state to the covered page.
+                    container.logger.logRuntime("search detail appeared results=\(viewModel.results.count)",
+                        category: "search", level: .info)
+                    focusTask?.cancel()
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard activeDetailItem?.stableID == item.stableID else { return }
+                        isKeywordFocused = false
+                        if viewModel.isSearching || viewModel.isLoadingNextPage {
+                            viewModel.pauseSearch(reason: "openDetail", flushPending: false)
+                        }
                     }
-                },
-                isActive: Binding(
-                    get: { activeDetailItem != nil },
-                    set: { if !$0 { activeDetailItem = nil } }
-                )
-            ) {
-                EmptyView()
-            }
-            .allowsHitTesting(false)
-            .frame(width: 0, height: 0)
-            .opacity(0)
-        )
+                }
+        }
         .background((InkPaper.pageCanvas).ignoresSafeArea())
         .hidesNavigationBarCompat()
         .sheet(item: $selectedOriginsBook, onDismiss: {
