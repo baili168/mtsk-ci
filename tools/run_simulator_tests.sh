@@ -94,8 +94,9 @@ if [[ "$MODE" == "live" ]]; then set_live_flag 1; else set_live_flag 0; fi
 RETRY_ARGS=(-retry-tests-on-failure -test-iterations 2)
 if [[ "$MODE" == "search" ]]; then
   # Search regressions must report a first-attempt failure instead of hiding it
-  # behind XCTest's automatic retry.
-  RETRY_ARGS=()
+  # behind XCTest's automatic retry. Keep one explicit iteration so Bash 3.2's
+  # nounset mode does not reject expanding an empty array.
+  RETRY_ARGS=(-test-iterations 1)
 fi
 
 xcodebuild test-without-building \
