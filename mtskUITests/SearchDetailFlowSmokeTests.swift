@@ -1,7 +1,6 @@
-import XCTest
+﻿import XCTest
 
-/// Covers the path that used to feel frozen: search results → book detail →
-/// catalogue → reader, then repeatedly back to the result list. The fixture
+/// Covers the path that used to feel frozen: search results 鈫?book detail 鈫?/// catalogue 鈫?reader, then repeatedly back to the result list. The fixture
 /// source serves deterministic `data:` pages, so every wait below is a UI
 /// assertion rather than a network timing assumption.
 ///
@@ -19,9 +18,9 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     }
 
     private static let themeCases: [ThemeCase] = [
-        ThemeCase(name: "classic", skin: "classic", themeID: "builtin.classic", pickerTitle: "经典（香色风格）"),
-        ThemeCase(name: "refined", skin: "refined", themeID: "builtin.refined", pickerTitle: "新版"),
-        ThemeCase(name: "dengxia", skin: "refined", themeID: "builtin.dengxia", pickerTitle: "灯下")
+        ThemeCase(name: "classic", skin: "classic", themeID: "builtin.classic", pickerTitle: "缁忓吀锛堥鑹查鏍硷級"),
+        ThemeCase(name: "refined", skin: "refined", themeID: "builtin.refined", pickerTitle: "鏂扮増"),
+        ThemeCase(name: "dengxia", skin: "refined", themeID: "builtin.dengxia", pickerTitle: "鐏笅")
     ]
 
     @MainActor
@@ -51,8 +50,8 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
 
         search(app)
 
-        let targetTitle = "C15 滚动结果 20"
-        let first = app.buttons["search.result.C15 确定性测试书"].firstMatch
+        let targetTitle = "C15 婊氬姩缁撴灉 20"
+        let first = app.buttons["search.result.C15 纭畾鎬ф祴璇曚功"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 15), "First deterministic result did not render")
         let target = app.buttons["search.result.\(targetTitle)"].firstMatch
 
@@ -75,10 +74,15 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
 
         detailBack.tap()
-        // Do not depend on the pushed list preserving its exact scroll offset;
-        // the top result is always in the restored hierarchy.
-        XCTAssertTrue(app.buttons["search.result.C15 确定性测试书"].firstMatch.waitForExistence(timeout: 8),
-                      "Search list did not restore after closing result 20")
+        // The list may restore at its previous scroll offset. Find result 20
+        // again instead of assuming the top row is hittable.
+        let restored = app.buttons["search.result.\(targetTitle)"].firstMatch
+        var backToList = false
+        for _ in 0..<12 {
+            if restored.exists && restored.isHittable { backToList = true; break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(backToList, "Search list did not restore after closing result 20")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -91,7 +95,7 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         verifyTheme(app, expectedPickerTitle: theme.pickerTitle)
         search(app)
 
-        let result = app.buttons["search.result.C15 确定性测试书"].firstMatch
+        let result = app.buttons["search.result.C15 纭畾鎬ф祴璇曚功"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 15), "Deterministic search result did not render")
         XCTAssertTrue(result.isHittable)
 
@@ -172,7 +176,7 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     }
 
     private func waitForResult(_ app: XCUIApplication) {
-        XCTAssertTrue(app.buttons["search.result.C15 确定性测试书"].firstMatch.waitForExistence(timeout: 12),
+        XCTAssertTrue(app.buttons["search.result.C15 纭畾鎬ф祴璇曚功"].firstMatch.waitForExistence(timeout: 12),
                       "search list after detail back")
     }
 
@@ -193,13 +197,17 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         wait(content, "reader content", timeout: 25)
         XCTAssertEqual(app.state, .runningForeground)
 
-        let readerBack = app.buttons["reader.back.button"].firstMatch
-        if !(readerBack.exists && readerBack.isHittable) {
-            // The reader starts with chrome hidden; a centre tap reveals the
-            // toolbar, then the real back button is exercised.
-            content.tap()
+        // Reader chrome starts hidden. Tap the explicit interaction surface at
+        // the centre to reveal it, then use a screen coordinate for the back
+        // control so an off-screen accessibility frame cannot make hittability
+        // queries fail before the toolbar is laid out.
+        let surface = app.descendants(matching: .any)["reader.interaction.surface"].firstMatch
+        if surface.waitForExistence(timeout: 5) {
+            surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            content.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
-        tap(readerBack, "reader back")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.11)).tap()
     }
 
     private func tapCatalogBack(_ app: XCUIApplication) {

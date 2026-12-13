@@ -59,15 +59,22 @@ final class MediaDetailCatalogTests: XCTestCase {
     private func withModel(_ body: (BookDetailViewModel, MediaCatalogRunner, SQLiteProgressRepository) async throws -> Void) async throws {
         let filename = "media-catalog-\(UUID()).sqlite"
         let container = DependencyContainer(databaseFilename: filename)
-        let raw = #"{"bookSourceName":"视频测试源","bookSourceUrl":"https://media-catalog.example","bookSourceType":4,"ruleToc":{"chapterList":"a","chapterName":"text","chapterUrl":"href"}}"#
+        // ChapterListInFlightStore is process-wide and keys by source/URL. A
+        // fixed fixture identity would let one test join another test's failed
+        // in-flight catalog; every fixture therefore gets a unique source.
+        let unique = UUID().uuidString.prefix(8)
+        let alias = "视频测试源-\(unique)"
+        let sourceURL = "https://media-catalog-\(unique).example"
+        let detailURL = sourceURL + "/detail/1"
+        let raw = #"{"bookSourceName":"\#(alias)","bookSourceUrl":"\#(sourceURL)","bookSourceType":4,"ruleToc":{"chapterList":"a","chapterName":"text","chapterUrl":"href"}}"#
         _ = try await container.importSourcesUseCase.execute(rawJSON: raw)
-        let runner = MediaCatalogRunner()
+        let runner = MediaCatalogRunner(alias: alias, sourceName: alias, sourceURL: sourceURL)
         let fetchDetail = FetchBookDetailUseCase(sourceRepository: container.sourceRepository, runner: runner)
         let fetchCatalog = FetchChapterListUseCase(sourceRepository: container.sourceRepository,
             cacheRepository: container.cacheRepository, runner: runner)
-        let item = SearchBookItem(sourceID: "视频测试源", sourceName: "视频测试源", sourceType: "video",
-            weight: 0, bookName: "视频测试", author: nil, detailUrl: "https://media-catalog.example/detail/1",
-            url: "https://media-catalog.example/detail/1", cover: nil, desc: nil, category: nil,
+        let item = SearchBookItem(sourceID: alias, sourceName: alias, sourceType: "video",
+            weight: 0, bookName: "视频测试", author: nil, detailUrl: detailURL,
+            url: detailURL, cover: nil, desc: nil, category: nil,
             status: nil, lastChapterTitle: nil, wordCount: nil)
         let model = BookDetailViewModel(item: item, searchBooksUseCase: container.searchBooksUseCase,
             fetchBookDetailUseCase: fetchDetail, fetchChapterListUseCase: fetchCatalog,
@@ -84,13 +91,21 @@ final class MediaDetailCatalogTests: XCTestCase {
 private actor MediaCatalogRunner: SourceActionRunning {
     private(set) var catalogCalls = 0
     private var failCatalog = false
+    private let alias: String
+    private let sourceName: String
+    private let sourceURL: String
     var episodes: [ChapterItem] {
-        (1...3).map { ChapterItem(sourceID: "视频测试源", title: "第\($0)集",
-            url: "https://media-catalog.example/episode/\($0)", bookUrl: "https://media-catalog.example/detail/1", index: $0 - 1) }
+        (1...3).map { ChapterItem(sourceID: alias, title: "第\($0)集",
+            url: sourceURL + "/episode/\($0)", bookUrl: sourceURL + "/detail/1", index: $0 - 1) }
+    }
+    init(alias: String, sourceName: String, sourceURL: String) {
+        self.alias = alias
+        self.sourceName = sourceName
+        self.sourceURL = sourceURL
     }
     func setFailCatalog(_ value: Bool) { failCatalog = value }
     private func report(_ action: String) -> SourceRunReport {
-        SourceRunReport(sourceID: "视频测试源", sourceName: "视频测试源", actionID: action,
+        SourceRunReport(sourceID: alias, sourceName: sourceName, actionID: action,
             success: true, runtimeEngine: "fixture", requestURL: nil, message: nil, elapsedMs: 0)
     }
     func runBookDetail(source: NormalizedBookSource, inputURL: String, book: [String: String]) async throws -> (BookDetailModel, SourceRunReport) {
