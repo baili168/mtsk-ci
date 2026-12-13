@@ -91,24 +91,26 @@ PY
 }
 if [[ "$MODE" == "live" ]]; then set_live_flag 1; else set_live_flag 0; fi
 
-RETRY_ARGS=(-retry-tests-on-failure -test-iterations 2)
-if [[ "$MODE" == "search" ]]; then
-  # Search regressions must report a first-attempt failure instead of hiding it
-  # behind XCTest's automatic retry. Keep one explicit iteration so Bash 3.2's
-  # nounset mode does not reject expanding an empty array.
-  RETRY_ARGS=(-test-iterations 1)
-fi
+run_tests_without_building() {
+  xcodebuild test-without-building \
+    -xctestrun "$XCTESTRUN" \
+    -destination "platform=iOS Simulator,id=$SIMULATOR" \
+    "${SCOPE[@]}" \
+    -parallel-testing-enabled NO \
+    "$@" \
+    -resultBundlePath build/import.xcresult \
+    ONLY_ACTIVE_ARCH=YES \
+    DEVELOPMENT_TEAM= \
+    2>&1 | tee build/import.log
+}
 
-xcodebuild test-without-building \
-  -xctestrun "$XCTESTRUN" \
-  -destination "platform=iOS Simulator,id=$SIMULATOR" \
-  "${SCOPE[@]}" \
-  -parallel-testing-enabled NO \
-  "${RETRY_ARGS[@]}" \
-  -resultBundlePath build/import.xcresult \
-  ONLY_ACTIVE_ARCH=YES \
-  DEVELOPMENT_TEAM= \
-  2>&1 | tee build/import.log
+if [[ "$MODE" == "search" ]]; then
+  # Report the first attempt; XCTest rejects -test-iterations 1 and retries
+  # would hide a real search regression.
+  run_tests_without_building
+else
+  run_tests_without_building -retry-tests-on-failure -test-iterations 2
+fi
 
 # Real-network verification of the user-provided Y5 source. This runs in the
 # same job after the deterministic suite, reusing the xctestrun built above so
