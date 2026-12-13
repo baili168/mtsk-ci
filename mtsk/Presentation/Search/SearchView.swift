@@ -132,6 +132,8 @@ struct SearchView<Detail: View>: View {
                                 // The destination is now on screen. Let SwiftUI finish
                                 // this appearance transaction before publishing search
                                 // state to the covered page.
+                                container.logger.logRuntime("search detail appeared results=\(viewModel.results.count)",
+                                    category: "search", level: .info)
                                 focusTask?.cancel()
                                 Task { @MainActor in
                                     await Task.yield()
@@ -654,6 +656,8 @@ struct SearchView<Detail: View>: View {
         guard activeDetailItem == nil else { return }
         // Keep this action limited to navigation state. Search cancellation and
         // keyboard focus changes run after the destination begins appearing.
+        container.logger.logRuntime("search detail requested results=\(viewModel.results.count) searching=\(viewModel.isSearching)",
+            category: "search", level: .info)
         activeDetailItem = item
     }
 
@@ -739,7 +743,9 @@ struct SearchView<Detail: View>: View {
         searchGeneration += 1
         let generation = searchGeneration
         isKeywordFocused = false
-        viewModel.cancelSearch()
+        // Let the model decide whether this submission changes the session.
+        // Cancelling here destroys pagination/context even when search() then
+        // reuses the completed results for an identical query.
         searchTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }

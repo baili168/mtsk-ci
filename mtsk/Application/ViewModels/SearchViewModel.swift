@@ -193,6 +193,8 @@ final class SearchViewModel: ObservableObject {
         activeOperationID = operationID
         let sessionID = beginSearchSession(signature: signature)
         isSearching = true
+        isLoadingNextPage = false
+        nextPageBaseResults = nil
         canLoadNextPage = false
         emptySuggestion = nil
         currentPage = 1

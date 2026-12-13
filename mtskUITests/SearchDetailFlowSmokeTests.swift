@@ -99,8 +99,13 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
                       "Search should still be running when the result is tapped")
 
         result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
-        XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 12),
-                      "Tapping the cover was blocked by an in-flight search")
+        wait(app.buttons["detail.back.button"].firstMatch, "detail while another source is pending")
+        tapDetailBack(app)
+        waitForResult(app)
+        result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
+        wait(app.buttons["detail.back.button"].firstMatch, "second cover tap after resume")
+        tapDetailBack(app)
+        waitForResult(app)
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -229,9 +234,8 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         wait(app.buttons["search.result.C15 确定性测试书"].firstMatch, "search list after detail back")
     }
 
-    /// Open the catalogue, select the first chapter, and prove the reader shows
-    /// its content. Returning from the reader is covered by the detail round
-    /// trips above; keeping this terminal avoids fragile hidden-chrome taps.
+    /// Exercise the complete push/pop chain, including showing reader chrome
+    /// before using its back control and opening another result afterwards.
     private func openCatalogAndRead(_ app: XCUIApplication) {
         let catalog = app.buttons["detail.catalog.button"].firstMatch
         var swipes = 0
@@ -247,6 +251,17 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
 
         let content = app.descendants(matching: .any)["reader.content"].firstMatch
         wait(content, "reader content", timeout: 25)
+        let readerBack = app.buttons["reader.back.button"].firstMatch
+        if !readerBack.isHittable {
+            content.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.50)).tap()
+        }
+        tap(readerBack, "reader back after showing toolbar")
+        tap(app.buttons["chapter.list.back.button"].firstMatch, "catalogue back after reader")
+        tapDetailBack(app)
+        waitForResult(app)
+        openDetail(app, result: app.buttons["search.result.C15 确定性测试书"].firstMatch)
+        tapDetailBack(app)
+        waitForResult(app)
         XCTAssertEqual(app.state, .runningForeground)
     }
 

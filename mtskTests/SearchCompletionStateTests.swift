@@ -89,6 +89,79 @@ final class SearchCompletionStateTests: XCTestCase {
         XCTAssertFalse(harness.model.isSearching)
     }
 
+    func testNewQueryWhileLoadingNextPageResetsPaginationAndIgnoresOldCancellation() async throws {
+        let harness = try makeHarness()
+        let oldSearch = harness.startSearch(keyword: "old")
+        // Release only page-one requests; releaseAll(old) would also open page two.
+        for alias in ["A", "B", "C"] {
+            let request = try await harness.waitForRequest(alias: alias, keyword: "old")
+            await harness.runner.release(request)
+        }
+        try await harness.waitForTask(oldSearch, description: "old first page finished")
+        let oldSessionID = try harness.sessionID()
+        XCTAssertTrue(harness.model.canLoadNextPage)
+        XCTAssertEqual(harness.model.results.count, 3)
+        XCTAssertEqual(harness.model.sessionState.page, 1)
+
+        // A proves the second page really reached the runner. Hold its next
+        // source in the repository so the old task group's cancellation cannot
+        // finish before the new query establishes its own state and results.
+        let heldSource = XCTestExpectation(description: "old page-two B source load held")
+        await harness.repository.holdNextLoad(alias: "B", expectation: heldSource)
+        let oldPage = harness.startNextPage()
+        let oldPageRequest = try await harness.waitForRequest(alias: "A", keyword: "old", page: 2)
+        XCTAssertTrue(harness.model.isLoadingNextPage)
+        XCTAssertFalse(harness.model.isSearching)
+        XCTAssertFalse(harness.model.canLoadNextPage)
+        await harness.runner.release(oldPageRequest)
+        try await harness.wait(for: heldSource)
+
+        let newResult = harness.expectResults(["new-A"])
+        let newSearch = harness.startSearch(keyword: "new", force: true)
+        let newRequest = try await harness.waitForRequest(alias: "A", keyword: "new")
+        let newSessionID = try harness.sessionID()
+        XCTAssertNotEqual(newSessionID, oldSessionID)
+        XCTAssertTrue(harness.model.isSearching)
+        XCTAssertFalse(harness.model.isLoadingNextPage,
+                       "Starting a new query must reset pagination before the old task can finish")
+        XCTAssertTrue(harness.model.results.isEmpty)
+        XCTAssertTrue(harness.model.rawItems.isEmpty)
+        XCTAssertTrue(harness.model.reports.isEmpty)
+        XCTAssertEqual(harness.model.sessionState.query, "new")
+        XCTAssertEqual(harness.model.sessionState.page, 1)
+
+        await harness.runner.release(newRequest)
+        try await harness.wait(for: newResult)
+        XCTAssertEqual(harness.model.results.map(\.bookName), ["new-A"])
+        XCTAssertEqual(harness.model.rawItems.map(\.bookName), ["new-A"])
+        XCTAssertFalse(harness.model.isLoadingNextPage)
+        await harness.runner.releaseAll(keyword: "new")
+        try await harness.waitForTask(newSearch, description: "new query finished while old cancellation is held")
+        XCTAssertTrue(harness.model.canLoadNextPage)
+        let stateBeforeOldCancellation = harness.model.sessionState
+        let reportsBeforeOldCancellation = harness.model.reports
+        // Only now let the old page observe cancellation and run its catch/defer.
+        // The new page has more results, so stale cancellation setting hasMore
+        // to false is observable instead of accidentally matching the busy state.
+        await harness.repository.releaseHeldLoads()
+        try await harness.waitForTask(oldPage, description: "old page cancellation finished after new results")
+        XCTAssertEqual(harness.model.sessionState.runID, String(newSessionID))
+        XCTAssertEqual(harness.model.sessionState, stateBeforeOldCancellation)
+        XCTAssertEqual(harness.model.reports, reportsBeforeOldCancellation)
+        XCTAssertNil(harness.model.errorMessage)
+        let calls = await harness.runner.calls
+        XCTAssertEqual(calls.filter { $0.keyword == "old" && $0.page == 2 }, [oldPageRequest],
+                       "The held old source must exit on cancellation before calling the runner")
+        XCTAssertEqual(Set(harness.model.results.map(\.bookName)), ["new-A", "new-B", "new-C"])
+        XCTAssertEqual(Set(harness.model.rawItems.map(\.bookName)), ["new-A", "new-B", "new-C"])
+        XCTAssertEqual(harness.model.reports.count, 3)
+        XCTAssertEqual(harness.model.sessionState.results, harness.model.results)
+        XCTAssertEqual(harness.model.sessionState.page, 1)
+        XCTAssertTrue(harness.model.canLoadNextPage)
+        XCTAssertFalse(harness.model.isLoadingNextPage)
+        XCTAssertFalse(harness.model.isSearching)
+    }
+
     func testPauseAndResumeAfterCompletionKeepResultsWithoutRepeatingSources() async throws {
         let harness = try makeHarness()
         let search = harness.startSearch(keyword: "keyword")
@@ -271,6 +344,7 @@ final class SearchCompletionStateTests: XCTestCase {
     private final class Harness {
         let model: SearchViewModel
         let runner: ControlledRunner
+        let repository: ControlledRepository
         private let defaults: UserDefaults
         private let defaultsSuite: String
         private var tasks: [Task<Void, Never>] = []
@@ -279,7 +353,7 @@ final class SearchCompletionStateTests: XCTestCase {
         init(maxSearchConcurrency: Int) throws {
             defaultsSuite = "search-completion-state-\(UUID().uuidString)"
             defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
-            let repository = ControlledRepository(sources: try ["A", "B", "C"].map(Self.storedSource))
+            repository = ControlledRepository(sources: try ["A", "B", "C"].map(Self.storedSource))
             runner = ControlledRunner()
             // The default single slot fixes A -> B -> C for the pause tests,
             // independently of thermal limits; the streaming test requests three.
@@ -304,6 +378,15 @@ final class SearchCompletionStateTests: XCTestCase {
             let task = Task {
                 guard !Task.isCancelled else { return }
                 await model.search(force: force)
+            }
+            tasks.append(task)
+            return task
+        }
+
+        func startNextPage() -> Task<Void, Never> {
+            let task = Task {
+                guard !Task.isCancelled else { return }
+                await model.loadNextPage()
             }
             tasks.append(task)
             return task
@@ -365,9 +448,9 @@ final class SearchCompletionStateTests: XCTestCase {
             try await wait(for: completed, file: file, line: line)
         }
 
-        func waitForRequest(alias: String, keyword: String, attempt: Int = 1,
+        func waitForRequest(alias: String, keyword: String, page: Int = 1, attempt: Int = 1,
                             file: StaticString = #filePath, line: UInt = #line) async throws -> Request {
-            let request = Request(alias: alias, keyword: keyword, page: 1, attempt: attempt)
+            let request = Request(alias: alias, keyword: keyword, page: page, attempt: attempt)
             let started = XCTestExpectation(description: "request started: \(request)")
             await runner.notifyWhenStarted(request, expectation: started)
             try await wait(for: started, file: file, line: line)
@@ -421,9 +504,11 @@ final class SearchCompletionStateTests: XCTestCase {
             subscriptions.removeAll()
             // Retain active work before cancelSearch drops its handles.
             if let task = try? storedTask(named: "activeSearchTask") { tasks.append(task) }
+            if let task = try? storedTask(named: "activeNextPageTask") { tasks.append(task) }
             if let task = try? storedTask(named: "progressFlushTask") { tasks.append(task) }
             model.cancelSearch()
             for task in tasks { task.cancel() }
+            await repository.releaseHeldLoads()
             await runner.shutdown()
             for task in tasks { await task.value }
             do { try await waitForRunnerIdle() }
@@ -444,7 +529,43 @@ final class SearchCompletionStateTests: XCTestCase {
 
     private actor ControlledRepository: SourceRepositoryProtocol {
         let sources: [StoredSource]
+        private var nextHeldAlias: String?
+        private var heldLoadStarted: XCTestExpectation?
+        private var heldLoadGates: [RequestGate] = []
+
         init(sources: [StoredSource]) { self.sources = sources }
+
+        func holdNextLoad(alias: String, expectation: XCTestExpectation) {
+            nextHeldAlias = alias
+            heldLoadStarted = expectation
+        }
+
+        func releaseHeldLoads() {
+            nextHeldAlias = nil
+            heldLoadStarted = nil
+            let gates = heldLoadGates
+            heldLoadGates.removeAll()
+            for gate in gates { gate.finish(.success(())) }
+        }
+
+        func loadSearchSource(_ candidate: SearchSourceCandidate) async throws -> StoredSource? {
+            if let heldAlias = nextHeldAlias, candidate.alias == heldAlias {
+                // Hold one invocation only. A new session may load the same
+                // alias while this old invocation is waiting to observe cancel.
+                nextHeldAlias = nil
+                let started = heldLoadStarted
+                heldLoadStarted = nil
+                let gate = RequestGate()
+                heldLoadGates.append(gate)
+                started?.fulfill()
+                // Deliberately defer cancellation until the test opens the gate.
+                // This keeps the old task group's catch/defer behind the barrier.
+                try await gate.wait()
+            }
+            try Task.checkCancellation()
+            return sources.first { $0.alias == candidate.alias }
+        }
+
         func upsert(_ source: StoredSource) async throws -> Bool { throw ReaderError.invalidRequestInfo }
         func fetchAll() async throws -> [StoredSource] { sources }
         func fetchEnabled() async throws -> [StoredSource] { sources }

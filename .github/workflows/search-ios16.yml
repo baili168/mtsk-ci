@@ -2,12 +2,17 @@ name: Search regression on iOS 16.2
 
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Replay the new UI coverage against Build32 search code
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: search-ios16-${{ github.ref }}
+  group: search-ios16-${{ github.ref }}-${{ inputs.baseline && 'baseline' || 'fixed' }}
   cancel-in-progress: true
 
 jobs:
@@ -20,6 +25,15 @@ jobs:
       MTSK_SIM_DEVICE: Search Regression iPhone 14
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore Build32 search implementation for baseline comparison
+        if: inputs.baseline
+        shell: bash
+        run: |
+          git show 47c345b:mtsk/Presentation/Search/SearchView.swift > mtsk/Presentation/Search/SearchView.swift
+          git show 47c345b:mtsk/Presentation/DesignSystem/AppSearchBar.swift > mtsk/Presentation/DesignSystem/AppSearchBar.swift
+          git show 47c345b:mtsk/Application/ViewModels/SearchViewModel.swift > mtsk/Application/ViewModels/SearchViewModel.swift
       - name: Install and boot iOS 16.2 runtime
         shell: bash
         run: |
