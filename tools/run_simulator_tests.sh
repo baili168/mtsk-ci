@@ -68,12 +68,14 @@ import plistlib, sys
 path, enabled = sys.argv[1:]
 with open(path, 'rb') as file:
     run = plistlib.load(file)
+run.setdefault('EnvironmentVariables', {})['MTSK_LIVE_VIDEO_SOURCE'] = enabled
 for config in run.get('TestConfigurations', []):
+    config.setdefault('EnvironmentVariables', {})['MTSK_LIVE_VIDEO_SOURCE'] = enabled
     for target in config.get('TestTargets', []):
-        env = target.setdefault('EnvironmentVariables', {})
-        env['MTSK_LIVE_VIDEO_SOURCE'] = enabled
-        # simctl only forwards SIMCTL_CHILD_* variables into the app process.
-        env['SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE'] = enabled
+        for field in ('EnvironmentVariables', 'TestingEnvironmentVariables'):
+            env = target.setdefault(field, {})
+            env['MTSK_LIVE_VIDEO_SOURCE'] = enabled
+            env['SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE'] = enabled
 with open(path, 'wb') as file:
     plistlib.dump(run, file)
 PY
@@ -98,6 +100,10 @@ xcodebuild test-without-building \
 # public CI must not fail when the external video site is unreachable.
 if [[ ( "$MODE" == "tests" || "$MODE" == "all" ) && "${MTSK_RUN_LIVE_VIDEO:-0}" == "1" ]]; then
   set_live_flag 1
+  # simctl-launched app processes inherit launchctl's environment. Set both the
+  # plain and SIMCTL_CHILD_ names because Xcode versions differ in forwarding.
+  xcrun simctl spawn "$SIMULATOR" launchctl setenv MTSK_LIVE_VIDEO_SOURCE 1
+  xcrun simctl spawn "$SIMULATOR" launchctl setenv SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE 1
   MTSK_LIVE_VIDEO_SOURCE=1 SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE=1 xcodebuild test-without-building \
     -xctestrun "$XCTESTRUN" \
     -destination "platform=iOS Simulator,id=$SIMULATOR" \
