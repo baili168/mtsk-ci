@@ -35,6 +35,9 @@ struct SearchView<Detail: View>: View {
     @State private var selectedOriginsBook: SearchBookItem?
     @State private var diagnosticReport: SourceRunReport?
     @State private var activeDetailItem: SearchBookItem?
+    /// Set before pausing the session while a detail push is being prepared. Keeps
+    /// every result row from starting its cover download in the same transaction.
+    @State private var isOpeningDetail = false
 
     init(viewModel: SearchViewModel, currentSourceID: String? = nil, initialQuery: String? = nil, initialScope: SearchScope? = nil,
          detailFactory: @escaping (SearchBookItem) -> Detail) {
@@ -189,6 +192,7 @@ struct SearchView<Detail: View>: View {
             }
         }
         .onAppear {
+            if activeDetailItem == nil { isOpeningDetail = false }
             guard activeDetailItem == nil, selectedOriginsBook == nil else { return }
             let didRefreshSourceTypeFilter = viewModel.refreshSourceTypeFilterPreference()
             if didRefreshSourceTypeFilter {
@@ -207,7 +211,12 @@ struct SearchView<Detail: View>: View {
             }
         }
         .onChangeCompat(of: activeDetailItem?.stableID) { detailID in
-            if detailID == nil, scenePhase == .active { viewModel.resumeSessionFromPause() }
+            if detailID == nil {
+                isOpeningDetail = false
+                if scenePhase == .active { viewModel.resumeSessionFromPause() }
+            } else {
+                isOpeningDetail = true
+            }
         }
         .onDisappear {
             focusTask?.cancel()
@@ -218,6 +227,7 @@ struct SearchView<Detail: View>: View {
 
             // 仅在彻底离开搜索功能（既非推入详情页，亦非弹出书源选择面板）时销毁会话
             if activeDetailItem == nil && selectedOriginsBook == nil {
+                isOpeningDetail = false
                 viewModel.cancelSearch()
             }
         }
@@ -566,7 +576,7 @@ struct SearchView<Detail: View>: View {
                                 showsSourceName: !viewModel.isScopedToSource,
                                 isInBookshelf: viewModel.isInBookshelf(item),
                                 showsDescription: true,
-                                loadsCover: !viewModel.isSearching,
+                                loadsCover: !viewModel.isSearching && !isOpeningDetail && activeDetailItem == nil,
                                 onSelectOrigins: { originItem in
                                     selectedOriginsBook = originItem
                                 }
@@ -598,10 +608,17 @@ struct SearchView<Detail: View>: View {
     }
 
     private func openDetail(for item: SearchBookItem) {
-        guard activeDetailItem == nil else { return }
+        guard activeDetailItem == nil, !isOpeningDetail else { return }
+        // Gate the result rows first: `pauseSearch` flips `isSearching`, and the
+        // rows' `loadsCover` would otherwise all start cover downloads in the same
+        // update that pushes the detail page.
+        isOpeningDetail = true
         focusTask?.cancel()
         isKeywordFocused = false
-        viewModel.pauseSearch(reason: "openDetail")
+        // Fast pause: cancel network work now, but leave the last progress
+        // snapshot for `resumeSessionFromPause` instead of running a potentially
+        // large dedup/sort merge inside this button action.
+        viewModel.pauseSearch(reason: "openDetail", flushPending: false)
         activeDetailItem = item
     }
 

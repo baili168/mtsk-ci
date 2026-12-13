@@ -140,7 +140,7 @@ final class SearchViewModel: ObservableObject {
     private var lastProgressFlushAt = Date.distantPast
     /// 这一轮搜索把进度刷到界面时在主线程上花的时间（次数、合计、最长一次），搜索结束时记一笔。
     private var progressFlushStats = (count: 0, totalMs: 0.0, maxMs: 0.0)
-    private let progressUpdateInterval: TimeInterval = 0.65
+    private let progressUpdateInterval: TimeInterval
     /// True while a resume continuation streams. Observer payloads then cover
     /// only the not-yet-reported sources, so they must merge into the running
     /// accumulation instead of replacing it (otherwise completed results
@@ -154,12 +154,14 @@ final class SearchViewModel: ObservableObject {
         fetchSearchHistoryUseCase: FetchSearchHistoryUseCase,
         saveSearchHistoryUseCase: SaveSearchHistoryUseCase,
         userDefaults: UserDefaults = .standard,
+        progressUpdateInterval: TimeInterval = 0.65,
         logger: AppLogger
     ) {
         self.searchBooksUseCase = searchBooksUseCase
         self.fetchSearchHistoryUseCase = fetchSearchHistoryUseCase
         self.saveSearchHistoryUseCase = saveSearchHistoryUseCase
         self.userDefaults = userDefaults
+        self.progressUpdateInterval = progressUpdateInterval
         self.logger = logger
         sourceTypeFilter = SearchSourceTypeFilter.fromPersistedValue(
             userDefaults.string(forKey: StorageKey.sourceTypeFilter)
@@ -498,10 +500,26 @@ final class SearchViewModel: ObservableObject {
         updateSessionState(isPaused: false)
     }
 
-    /// 进入详情或页面挂起时调用：刷新待合并进度并暂停后台任务，保留当前已有结果
-    func pauseSearch(reason: String? = nil) {
+    /// 进入详情或页面挂起时调用：刷新待合并进度并暂停后台任务，保留当前已有结果。
+    ///
+    /// - Parameter flushPending: When opening a detail page, the caller should pass
+    ///   `false`. `flushPendingProgress` may merge every accumulated raw result on the
+    ///   main actor (see the pagination/resume branch below); doing that inside the
+    ///   row tap action delays the navigation push and makes the app look frozen.
+    ///   The pending snapshot is kept and applied by `resumeSessionFromPause` when the
+    ///   user comes back; a partially loaded page is then re-requested so that page
+    ///   is completed rather than dropped.
+    func pauseSearch(reason: String? = nil, flushPending: Bool = true) {
         guard !sessionState.isPaused else { return }
-        flushPendingProgress(sessionID: activeSearchSessionID)
+        if flushPending {
+            flushPendingProgress(sessionID: activeSearchSessionID)
+            clearProgressThrottle()
+        } else {
+            // Stop the delayed throttle task without dropping the snapshot it would
+            // have applied. A later flush (on resume) still sees the pending data.
+            progressFlushTask?.cancel()
+            progressFlushTask = nil
+        }
         isResuming = false
         pausedPagination = isLoadingNextPage
         if pausedPagination { canLoadNextPage = true }
@@ -511,14 +529,24 @@ final class SearchViewModel: ObservableObject {
         activeSearchTask = nil
         activeNextPageTask?.cancel()
         activeNextPageTask = nil
-        clearProgressThrottle()
         isSearching = false
         isLoadingNextPage = false
         logSession(
             event: "pause",
-            detail: "reason=\(reason ?? "unspecified") completed=\(reports.count) results=\(results.count)"
+            detail: "reason=\(reason ?? "unspecified") completed=\(reports.count) results=\(results.count) flush=\(flushPending)"
         )
-        updateSessionState(isPaused: true)
+        if flushPending {
+            updateSessionState(isPaused: true)
+        } else {
+            // The tap path only needs the pause flag published. Rebuilding
+            // per-source states and origin summaries scans every raw/result item
+            // and would reintroduce the main-thread work this path avoids.
+            var state = sessionState
+            state.isPaused = true
+            state.hasMore = canLoadNextPage
+            state.results = results
+            sessionState = state
+        }
     }
 
     /// 从详情或外部返回搜索页时恢复活跃会话（若处于挂起状态）
@@ -542,9 +570,20 @@ final class SearchViewModel: ObservableObject {
             updateSessionState(isPaused: false)
             return
         }
+        // Opening a detail uses the fast pause path, which deliberately keeps the
+        // last progress snapshot unmerged so the tap action never runs the full
+        // dedup/sort on the main actor. Apply it now, before deciding which sources
+        // are still unfinished: otherwise a completed source whose report was
+        // pending would be re-queried and its results could momentarily disappear.
+        let resumeSessionID = context.sessionID
+        flushPendingProgress(sessionID: resumeSessionID)
+        guard isCurrentSearchSession(resumeSessionID), !isSearchCancelled else { return }
         updateSessionState(isPaused: false)
         if pausedPagination {
             pausedPagination = false
+            // The pending page snapshot was applied above; restarting the page
+            // replaces that page's raw slice with the complete response, so a
+            // partially received page is completed rather than dropped.
             Task { await loadNextPage() }
             return
         }
@@ -989,6 +1028,10 @@ final class SearchViewModel: ObservableObject {
 
     fileprivate func searchFinished(isEmpty: Bool, hasMore: Bool, sessionID: Int) {
         guard isCurrentSearchSession(sessionID) else { return }
+        // A fast pause for the detail push keeps its snapshot for resume. A late
+        // completion callback must not flush that snapshot (or rebuild the whole
+        // session state) after the user already left the results page.
+        guard !sessionState.isPaused else { return }
         flushPendingProgress(sessionID: sessionID)
         logProgressFlushStats(outcome: "finished")
         // 对标安卓 onSearchFinish(isEmpty, hasMore)
@@ -1005,6 +1048,7 @@ final class SearchViewModel: ObservableObject {
 
     fileprivate func searchCancelled(reason: String?, sessionID: Int) {
         guard isCurrentSearchSession(sessionID) else { return }
+        guard !sessionState.isPaused else { return }
         logProgressFlushStats(outcome: "cancelled")
         clearProgressThrottle()
         errorMessage = reason

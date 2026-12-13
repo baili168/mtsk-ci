@@ -72,6 +72,7 @@ final class VideoPlayerViewModel: ObservableObject {
     private var ownershipObserver: NSObjectProtocol?
     private var endObserver: NSObjectProtocol?
     private var didRetryWithRefresh = false
+    private var loadGeneration = 0
     private var pendingSeek: TimeInterval?
     private var lastPositionSave = Date.distantPast
     private var isStopped = false
@@ -211,9 +212,16 @@ final class VideoPlayerViewModel: ObservableObject {
             return error
         }
         guard !loaded.isEmpty, !isStopped else { return nil }
+        let previous = currentChapter
         if let matched = loaded.first(where: { $0.id == currentChapter.id || $0.url == currentChapter.url }) {
             chapters = loaded
             currentChapter = matched
+            // The catalog object can carry a different id for the same
+            // episode URL. Restart the in-flight address request with the
+            // refreshed object so the stale response cannot land later.
+            if phase == .resolving, matched.id != previous.id || matched.url != previous.url {
+                load(currentChapter, forceRefresh: false)
+            }
         } else if repositioning, let first = loaded.first(where: { !$0.isVolume }) {
             chapters = loaded
             currentChapter = first
@@ -319,6 +327,8 @@ final class VideoPlayerViewModel: ObservableObject {
         guard !isStopped else { return }
         loadTask?.cancel()
         accessFailure = nil
+        loadGeneration &+= 1
+        let generation = loadGeneration
         player.pause()
         player.replaceCurrentItem(with: nil)
         clearItemObservers()
@@ -335,7 +345,15 @@ final class VideoPlayerViewModel: ObservableObject {
             do {
                 let stream = try await resolveStream(chapter, next, context, forceRefresh)
                 try Task.checkCancellation()
-                guard chapter.id == currentChapter.id else { return }
+                guard !isStopped, !Task.isCancelled, generation == loadGeneration else { return }
+                // Catalog refresh may replace the current chapter object while
+                // the address is still being resolved. Same URL is the same
+                // episode; a genuinely different chapter must not play the
+                // stale stream. The refresh path restarts the load explicitly.
+                guard chapter.id == currentChapter.id || chapter.url == currentChapter.url else {
+                    if phase == .resolving { phase = .idle }
+                    return
+                }
                 play(stream)
             } catch is CancellationError {
                 return

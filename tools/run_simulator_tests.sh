@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Build once for testing, then run without rebuilding. Keeping the xctestrun
+# products makes retries and repeated local runs cheap on the Intel runner.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+MODE="${1:-tests}"
+if [[ ! -f mtsk.xcodeproj/project.pbxproj ]]; then
+  echo "run this script from the mtsk repository root" >&2
+  exit 2
+fi
+case "$MODE" in
+  unit)
+    SCOPE=(-only-testing:mtskTests)
+    ;;
+  live)
+    # Keep the live network path to one deterministic test class; overriding
+    # the target lets the video test owner name it without editing this script.
+    SCOPE=(-only-testing:"${MTSK_LIVE_TEST_TARGET:-mtskTests/Y5VideoLiveTests}")
+    ;;
+  tests|ui|all)
+    SCOPE=(-only-testing:mtskTests -only-testing:mtskUITests)
+    ;;
+  *)
+    echo "usage: $0 [unit|tests]" >&2
+    exit 2
+    ;;
+esac
+
+mkdir -p build
+# Keep TestDerivedData on a reused runner: build-for-testing refreshes it and
+# the xctestrun lets a retry skip compilation entirely.
+rm -rf build/build-for-testing.log build/import.log build/import.xcresult
+
+SIMULATOR="$(xcrun simctl list devices available -j \
+  | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name == "iPhone 17") | .udid')"
+xcrun simctl bootstatus "$SIMULATOR" -b
+
+COMMON=(
+  -project mtsk.xcodeproj
+  -scheme mtsk-FeedbackAudit
+  -configuration SelfSigned
+  -destination "platform=iOS Simulator,id=$SIMULATOR"
+  -parallel-testing-enabled NO
+  -onlyUsePackageVersionsFromResolvedFile
+  "${SCOPE[@]}"
+  ONLY_ACTIVE_ARCH=YES
+  DEVELOPMENT_TEAM=
+)
+
+xcodebuild build-for-testing "${COMMON[@]}" \
+  -derivedDataPath build/TestDerivedData \
+  2>&1 | tee build/build-for-testing.log
+
+XCTESTRUN="$(find build/TestDerivedData/Build/Products -name '*.xctestrun' | head -n 1)"
+if [[ -z "$XCTESTRUN" ]]; then
+  echo "build-for-testing produced no .xctestrun" >&2
+  exit 1
+fi
+
+# Pass the opt-in flag explicitly into the test runner; shell environment alone
+# is not guaranteed to be inherited by the XCTest-hosted app.
+set_live_flag() {
+  python3 - "$XCTESTRUN" "$1" <<'PY'
+import plistlib, sys
+path, enabled = sys.argv[1:]
+with open(path, 'rb') as file:
+    run = plistlib.load(file)
+for config in run.get('TestConfigurations', []):
+    for target in config.get('TestTargets', []):
+        env = target.setdefault('EnvironmentVariables', {})
+        env['MTSK_LIVE_VIDEO_SOURCE'] = enabled
+        # simctl only forwards SIMCTL_CHILD_* variables into the app process.
+        env['SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE'] = enabled
+with open(path, 'wb') as file:
+    plistlib.dump(run, file)
+PY
+}
+if [[ "$MODE" == "live" ]]; then set_live_flag 1; else set_live_flag 0; fi
+
+xcodebuild test-without-building \
+  -xctestrun "$XCTESTRUN" \
+  -destination "platform=iOS Simulator,id=$SIMULATOR" \
+  "${SCOPE[@]}" \
+  -parallel-testing-enabled NO \
+  -retry-tests-on-failure \
+  -test-iterations 2 \
+  -resultBundlePath build/import.xcresult \
+  ONLY_ACTIVE_ARCH=YES \
+  DEVELOPMENT_TEAM= \
+  2>&1 | tee build/import.log
+
+# Real-network verification of the user-provided Y5 source. This runs in the
+# same job after the deterministic suite, reusing the xctestrun built above so
+# it does not need another 40-minute simulator compile. It is opt-in, because
+# public CI must not fail when the external video site is unreachable.
+if [[ ( "$MODE" == "tests" || "$MODE" == "all" ) && "${MTSK_RUN_LIVE_VIDEO:-0}" == "1" ]]; then
+  set_live_flag 1
+  xcodebuild test-without-building \
+    -xctestrun "$XCTESTRUN" \
+    -destination "platform=iOS Simulator,id=$SIMULATOR" \
+    -only-testing:mtskTests/Y5VideoLiveTests/testY5VideoCatalogResolveAndAVPlayerReady \
+    -parallel-testing-enabled NO \
+    -resultBundlePath build/video-live.xcresult \
+    ONLY_ACTIVE_ARCH=YES \
+    DEVELOPMENT_TEAM= \
+    2>&1 | tee build/video-live.log
+fi

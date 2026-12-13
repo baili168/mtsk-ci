@@ -14,6 +14,7 @@ on:
           - all
           - tests
           - unit
+          - live
           - build
 
 permissions:
@@ -26,47 +27,38 @@ concurrency:
 jobs:
   source-import:
     name: Test self-signed features on iPhone simulator
-    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'tests' || inputs.mode == 'unit')
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'tests' || inputs.mode == 'unit' || inputs.mode == 'live')
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      MTSK_LIVE_VIDEO_SOURCE: ${{ inputs.mode == 'live' && '1' || '0' }}
+      SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE: ${{ inputs.mode == 'live' && '1' || '0' }}
+      MTSK_LIVE_TEST_TARGET: ${{ vars.MTSK_LIVE_TEST_TARGET }}
+      MTSK_RUN_LIVE_VIDEO: ${{ inputs.mode == 'tests' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Run self-signed unit and UI regression tests
+      - name: Build once for testing and run self-signed regression tests
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          simulator=$(xcrun simctl list devices available -j | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name == "iPhone 17") | .udid')
-          xcrun simctl bootstatus "$simulator" -b
-          args=(-only-testing:mtskTests)
-          if [ "${{ inputs.mode }}" = "tests" ]; then
-            args+=(-only-testing:mtskUITests/SourceImportSmokeTests \
-              -only-testing:mtskUITests/ThemeSwitchSmokeTests \
-              -only-testing:mtskUITests/BackupPickerSmokeTests)
-          fi
-          xcodebuild test -project mtsk.xcodeproj -scheme mtsk-FeedbackAudit \
-            -configuration SelfSigned -destination "platform=iOS Simulator,id=$simulator" \
-            "${args[@]}" \
-            -parallel-testing-enabled NO \
-            -retry-tests-on-failure -test-iterations 2 \
-            -onlyUsePackageVersionsFromResolvedFile -resultBundlePath build/import.xcresult \
-            ONLY_ACTIVE_ARCH=YES DEVELOPMENT_TEAM= 2>&1 | tee build/import.log
-      - uses: actions/upload-artifact@v4
-        if: failure()
+        run: bash tools/run_simulator_tests.sh "${{ inputs.mode }}"
+      - name: Upload simulator test diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
         with:
           name: source-import-diagnostics-${{ github.run_number }}
           path: |
+            build/build-for-testing.log
             build/import.log
             build/import.xcresult/
-          retention-days: 3
+          if-no-files-found: warn
+          retention-days: 7
 
   build:
     name: Build iPhone IPA without signing
     if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all' || inputs.mode == 'build'
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     defaults:
@@ -148,29 +140,20 @@ jobs:
 
       - name: Run self-signed unit and UI regression tests
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all'
-        run: |
-          set -euo pipefail
-          simulator=$(xcrun simctl list devices available -j | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][] | select(.name == "iPhone 17") | .udid')
-          xcrun simctl bootstatus "$simulator" -b
-          xcodebuild test -project mtsk.xcodeproj -scheme mtsk-FeedbackAudit \
-            -configuration SelfSigned -destination "platform=iOS Simulator,id=$simulator" \
-            -only-testing:mtskTests -only-testing:mtskUITests/SourceImportSmokeTests \
-            -only-testing:mtskUITests/ThemeSwitchSmokeTests -only-testing:mtskUITests/BackupPickerSmokeTests \
-            -parallel-testing-enabled NO \
-            -retry-tests-on-failure -test-iterations 2 \
-            -onlyUsePackageVersionsFromResolvedFile -resultBundlePath build/import.xcresult \
-            ONLY_ACTIVE_ARCH=YES DEVELOPMENT_TEAM= 2>&1 | tee build/import.log
+        run: bash tools/run_simulator_tests.sh tests
 
       - name: Upload simulator test diagnostics
-        if: failure()
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: source-import-diagnostics-${{ github.run_number }}
           path: |
+            build/build-for-testing.log
             build/import.log
             build/import.xcresult/
           if-no-files-found: warn
-          retention-days: 3
+          retention-days: 7
 
       - name: Upload build logs and diagnostics
         if: always()

@@ -56,3 +56,5 @@ GitHub 托管 runner 的额度和可用性取决于仓库可见性、账户方�
 ## 验证范围
 
 工作流使用临时目录测试快照读写、校验和删除，并在 iPhone 模拟器中测试书源导入弹窗。打包时检查 ARM64 架构、最低系统版本、未签名状态和已排除的资源。文件夹授权、第三方安装工具兼容性及 iCloud Drive 上传仍需在真机上验证。
+
+手动触发可选 `all`、`tests`、`unit`、`live` 或 `build`：`tests` 会运行 `mtskTests` 和全部 `mtskUITests`（包括搜索到详情到目录/阅读的跨主题闭环、发现页启动、书源导入、主题切换和备份），`unit` 只跑单元测试，`live` 为需要联网的视频源集成测试保留 opt-in 开关。模拟器测试先用 `build-for-testing` 编译一次，再用 `test-without-building` 执行，失败重试不会重新编译。测试日志和结果包在成功、失败或取消时都会尝试上传为 `source-import-diagnostics-运行编号`。

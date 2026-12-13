@@ -226,7 +226,10 @@ enum C15ReadingFlowFixture {
     """
 
     private static var searchURL: String {
-        dataURLRequestScript(
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-many-results") {
+            return manySearchURL
+        }
+        return dataURLRequestScript(
             mediaType: "text/html",
             body: """
             <ul>
@@ -239,15 +242,34 @@ enum C15ReadingFlowFixture {
         )
     }
 
+    /// Extra deterministic search hits for the scroll/selection UI test.
+    /// Each row gets its own detail URL so the product cannot merge them as
+    /// duplicate origins; the catalogue page is shared, so the data URLs stay
+    /// linear instead of recursively embedding a fresh catalogue per result.
+    static let scrollSearchResultTitles: [String] = ["C15 确定性测试书"] + (2...32).map { "C15 滚动结果 \($0)" }
+
+    private static var manySearchURL: String {
+        let toc = chapterListURL
+        let rows = scrollSearchResultTitles.map { title in
+            let detail = detailPageURL(title: title, tocURL: toc)
+            return "<li><a href=\"\(detail)\">\(title)</a><span>\(author)</span></li>"
+        }.joined()
+        return dataURLRequestScript(mediaType: "text/html", body: "<ul>\(rows)</ul>")
+    }
+
     private static var detailURL: String {
+        detailPageURL(title: bookTitle, tocURL: chapterListURL)
+    }
+
+    private static func detailPageURL(title: String, tocURL: String) -> String {
         dataURL(
             mediaType: "text/html",
             body: """
             <html>
-              <h1>\(bookTitle)</h1>
+              <h1>\(title)</h1>
               <span class="author">\(author)</span>
               <div id="intro">这是 C15 的确定性简介。</div>
-              <a id="toc" href="\(chapterListURL)">目录</a>
+              <a id="toc" href="\(tocURL)">目录</a>
             </html>
             """
         )

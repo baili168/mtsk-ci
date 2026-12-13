@@ -47,11 +47,15 @@ struct ResolveVideoStreamUseCase {
         let source = try? await sourceRepository.resolveBookSource(alias: chapter.sourceID)
         let base = content.finalURL ?? source?.normalized.sourceUrl ?? chapter.url
         let raw = content.rawContent.isEmpty ? content.cleanContent : content.rawContent
+        // The Referer must be the page that owns the media, never the episode
+        // API endpoint. Some CDNs reject an API-path Referer even though the
+        // same request works from the book detail page.
+        let referer = bookContext["bookUrl"] ?? bookContext["tocUrl"] ?? content.finalURL ?? chapter.url
         return try Self.stream(
             content: raw,
             baseURL: base,
             sourceHeaders: source?.normalized.httpHeaders ?? [:],
-            referer: content.finalURL ?? chapter.url,
+            referer: referer,
             syntax: source?.format == .xiangse ? .nativeXBS : .extended,
             cookies: { url in
                 guard let source else { return [] }

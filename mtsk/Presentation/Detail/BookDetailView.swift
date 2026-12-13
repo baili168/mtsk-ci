@@ -1196,7 +1196,23 @@ struct BookDetailView: View {
         }
     }
 
+    @ViewBuilder
     private func catalogSection(detail: BookDetailModel) -> some View {
+        if viewModel.supportsVideoReader || viewModel.supportsComicReader {
+            if let list = viewModel.chapterListViewModel {
+                MediaDetailCatalogSummary(list: list, progress: viewModel.currentProgress,
+                    isVideo: viewModel.supportsVideoReader, conversionMode: effectiveFanjianMode,
+                    onShowAll: { isMediaCatalogPresented = true })
+            } else {
+                Text("正在准备目录…")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            standardCatalogSection(detail: detail)
+        }
+    }
+
+    private func standardCatalogSection(detail: BookDetailModel) -> some View {
         VStack(alignment: .leading, spacing: AppSpacing.small) {
             if let lastChapter = detail.lastChapterTitle, !lastChapter.isEmpty {
                 Text(ChineseConverter.convert(lastChapter, mode: effectiveFanjianMode))

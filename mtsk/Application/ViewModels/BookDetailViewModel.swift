@@ -246,12 +246,15 @@ final class BookDetailViewModel: ObservableObject {
         let playableChapters = seed.chapters.filter {
             !$0.isVolume && !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
+        guard !Task.isCancelled else { return nil }
         guard seed.tocError == nil, !seed.tocEmpty, !playableChapters.isEmpty else {
             accessFailure = SourceAccessFailure.from(seed.tocError)
             errorMessage = seed.blockedMessage(action: "播放")
             return nil
         }
-        let startChapter = requested.flatMap { pick in playableChapters.first { $0.id == pick.id } } ?? playableChapters[0]
+        let startChapter = requested.flatMap { pick in playableChapters.first { $0.id == pick.id || $0.url == pick.url } }
+            ?? playableChapters.first { $0.id == seed.chapter.id || $0.url == seed.chapter.url }
+            ?? playableChapters[0]
         let resolver = ResolveVideoStreamUseCase(
             fetchChapterContentUseCase: fetchChapterContentUseCase,
             sourceRepository: sourceRepository
@@ -322,6 +325,16 @@ final class BookDetailViewModel: ObservableObject {
     func loadMediaCatalog() async -> Result<[ChapterItem], MediaCatalogError> {
         guard supportsComicReader || supportsVideoReader, let detail else {
             return .failure(MediaCatalogError(message: unsupportedReaderMessage ?? "当前书源类型暂不支持目录阅读。"))
+        }
+        prepareChapterListViewModel(for: detail, initialProgress: currentProgress)
+        if let list = chapterListViewModel {
+            let loaded = await list.ensureLoaded()
+            guard !Task.isCancelled else { return .failure(MediaCatalogError(message: "已取消")) }
+            let playable = loaded.filter { !$0.isVolume && !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            guard !playable.isEmpty else {
+                return .failure(MediaCatalogError(message: list.errorMessage ?? "目录为空，暂无可用选集。"))
+            }
+            return .success(loaded)
         }
         let seed = await buildReaderSeed(for: detail, loadChapterListImmediately: true)
         if seed.tocError is CancellationError { return .failure(MediaCatalogError(message: "已取消")) }
@@ -990,7 +1003,7 @@ final class BookDetailViewModel: ObservableObject {
         initialProgress: ReadingProgressEntry? = nil,
         isPersistedBookshelfEntry: Bool? = nil
     ) {
-        guard supportsTextReader || supportsAudioPlayer else {
+        guard supportsTextReader || supportsAudioPlayer || supportsVideoReader || supportsComicReader else {
             chapterListPrefetchTask?.cancel()
             chapterListPrefetchTask = nil
             chapterListViewModel = nil
@@ -1443,7 +1456,7 @@ final class BookDetailViewModel: ObservableObject {
     private func makeChapterListLoader(detail: BookDetailModel) -> ReaderChapterListLoader {
         let sourceID = detail.sourceID
         let chapterListURL = resolvedChapterListURL(for: detail)
-        let prepared = supportsTextReader && chapterListViewModelKey == chapterListKey(for: detail) ? chapterListViewModel : nil
+        let prepared = chapterListViewModelKey == chapterListKey(for: detail) ? chapterListViewModel : nil
         return { [fetchChapterListUseCase] forceRefresh, refreshContext in
             if !forceRefresh, let prepared {
                 let chapters = await prepared.ensureLoaded()
