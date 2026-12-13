@@ -92,7 +92,10 @@ final class SearchCompletionStateTests: XCTestCase {
     func testCompletedSignatureCannotReuseDifferentResultsAfterCancelledQuery() async throws {
         let harness = try makeHarness()
         let completedA = harness.startSearch(keyword: "A")
-        await harness.runner.releaseAll(keyword: "A")
+        for alias in ["A", "B", "C"] {
+            let request = try await harness.waitForRequest(alias: alias, keyword: "A")
+            await harness.runner.release(request)
+        }
         try await harness.waitForTask(completedA, description: "query A finished")
         XCTAssertEqual(Set(harness.model.results.map(\.bookName)), ["A-A", "A-B", "A-C"])
 
@@ -229,7 +232,10 @@ final class SearchCompletionStateTests: XCTestCase {
     func testFastPauseOnPageTwoMergesPendingSnapshotWithPageOneBeforeRetry() async throws {
         let harness = try makeHarness()
         let firstPage = harness.startSearch(keyword: "pages")
-        await harness.runner.releaseAll(keyword: "pages")
+        for alias in ["A", "B", "C"] {
+            let request = try await harness.waitForRequest(alias: alias, keyword: "pages")
+            await harness.runner.release(request)
+        }
         try await harness.waitForTask(firstPage, description: "first page finished")
         let firstPageNames = Set(["pages-A", "pages-B", "pages-C"])
         XCTAssertEqual(Set(harness.model.results.map(\.bookName)), firstPageNames)
@@ -239,7 +245,12 @@ final class SearchCompletionStateTests: XCTestCase {
         let secondPage = harness.startNextPage()
         let firstPageTwoRequest = try await harness.waitForRequest(alias: "A", keyword: "pages", page: 2)
         await harness.runner.release(firstPageTwoRequest)
+        // B starts before the use case awaits A's progress observer. Supply the
+        // exact cumulative A snapshot in this actor turn, then pause without an
+        // await so the test always exercises a real delayed flush task.
         _ = try await harness.waitForRequest(alias: "B", keyword: "pages", page: 2)
+        let sessionID = try harness.sessionID()
+        harness.publishProgress(aliases: ["A"], keyword: "pages", page: 2, sessionID: sessionID)
         let pendingThrottle = try harness.captureThrottle()
 
         harness.model.pauseSearch(reason: "openDetail", flushPending: false)
@@ -261,9 +272,11 @@ final class SearchCompletionStateTests: XCTestCase {
         XCTAssertEqual(Set(harness.model.reports.map(\.sourceID)), ["A", "B", "C"])
 
         _ = try await harness.waitForRequest(alias: "A", keyword: "pages", page: 2, attempt: 2)
+        let retriedPageTask = try harness.resumedNextPageTask()
         await harness.runner.releaseAll(keyword: "pages")
         try await harness.wait(for: fullPage)
         try await harness.wait(for: pageTwoCompleted)
+        try await harness.waitForTask(retriedPageTask, description: "page-two retry finished")
         XCTAssertEqual(Set(harness.model.rawItems.map(\.bookName)), firstPageNames.union([
             "pages-page2-A", "pages-page2-B", "pages-page2-C"
         ]))
@@ -482,6 +495,13 @@ final class SearchCompletionStateTests: XCTestCase {
             return task
         }
 
+        func resumedNextPageTask() throws -> Task<Void, Never> {
+            let task = try XCTUnwrap(try storedTask(named: "activeNextPageTask"),
+                                     "Resuming a paused page must schedule a page task")
+            tasks.append(task)
+            return task
+        }
+
         func resume() throws -> Task<Void, Never> {
             model.resumeSessionFromPause()
             // resume-finish is published before runSearchContinuation's defer.
@@ -585,8 +605,8 @@ final class SearchCompletionStateTests: XCTestCase {
             _ = try await waitForRequest(alias: "C", keyword: keyword)
         }
 
-        func publishProgress(aliases: [String], keyword: String, sessionID: Int) {
-            let items = aliases.map { ControlledRunner.item(alias: $0, keyword: keyword) }
+        func publishProgress(aliases: [String], keyword: String, page: Int = 1, sessionID: Int) {
+            let items = aliases.map { ControlledRunner.item(alias: $0, keyword: keyword, page: page) }
             model.searchProgressUpdated(items, rawItems: items,
                 reports: aliases.map(ControlledRunner.report), sessionID: sessionID)
         }

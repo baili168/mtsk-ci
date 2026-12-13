@@ -16,6 +16,7 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         ThemeCase(name: "refined", skin: "refined", themeID: "builtin.refined", pickerTitle: "新版"),
         ThemeCase(name: "dengxia", skin: "refined", themeID: "builtin.dengxia", pickerTitle: "灯下")
     ]
+    private static let standardReaderTapZones = "2,2,3,2,1,3,3,3,3"
 
     @MainActor
     func testClassicThemeSearchDetailCatalogReaderRoundTrip() {
@@ -195,7 +196,9 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     }
 
     private func runFullFlow(_ theme: ThemeCase) {
-        let app = launch(theme: theme, extraArguments: [], database: "search-detail-\(theme.name)-\(UUID()).sqlite")
+        let app = launch(theme: theme,
+                         extraArguments: ["-reader.tapZones", Self.standardReaderTapZones],
+                         database: "search-detail-\(theme.name)-\(UUID()).sqlite")
         defer { app.terminate() }
 
         verifyTheme(app, expectedPickerTitle: theme.pickerTitle)
@@ -315,13 +318,23 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         wait(row, "first chapter row")
         row.tap()
 
-        let content = app.descendants(matching: .any)["reader.content"].firstMatch
-        wait(content, "reader content", timeout: 25)
+        let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
+        let rendered = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                let text = canvas.label + (canvas.value as? String ?? "")
+                return canvas.exists && text.contains("C15 第一章正文")
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 25), .completed,
+                       "Reader canvas did not render the fixture chapter")
+
+        // Use the window center, not the child renderer host's transition-time
+        // accessibility frame. The fixture pins this center zone to the menu.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.50)).tap()
         let readerBack = app.buttons["reader.back.button"].firstMatch
-        if !readerBack.isHittable {
-            content.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.50)).tap()
-        }
-        tap(readerBack, "reader back after showing toolbar")
+        waitReaderBack(readerBack, in: app)
+        readerBack.tap()
         tap(app.buttons["chapter.list.back.button"].firstMatch, "catalogue back after reader")
         tapDetailBack(app)
         waitForResult(app)
@@ -329,6 +342,23 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         tapDetailBack(app)
         waitForResult(app)
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    private func waitReaderBack(_ element: XCUIElement, in app: XCUIApplication) {
+        let window = app.windows.firstMatch
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                guard element.exists else { return false }
+                let frame = element.frame
+                let windowFrame = window.frame
+                guard frame.width > 0, frame.height > 0,
+                      windowFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+                return element.isHittable
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed,
+                       "Reader back button must be visible inside the app window")
     }
 
     private func wait(_ element: XCUIElement, _ context: String, timeout: TimeInterval = 12) {
