@@ -82,6 +82,32 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Keep navigation independent of the persistence assertions above: even an
+    /// old build that hides completed rows must be exercised after resubmission.
+    @MainActor
+    func testCoverNavigationAfterCompletedQueryResubmission() {
+        let app = launch(theme: themeCase(named: "refined"),
+                         extraArguments: ["-ui-test-search-multi-source-finish"],
+                         database: "search-cover-resubmit-\(UUID()).sqlite")
+        defer { app.terminate() }
+        search(app, keyword: "夜无疆")
+        let target = app.buttons["search.result.他书也能打开"].firstMatch
+        wait(target, "streamed alternative book")
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !app.staticTexts["search.progress.summary"].firstMatch.exists },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 35), .completed)
+        let field = app.textFields["search.keyword.field"].firstMatch
+        field.tap()
+        field.typeText("\n")
+        wait(target, "alternative result after repeat submission")
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
+        wait(app.buttons["detail.back.button"].firstMatch, "detail after resubmitting a finished search")
+        tapDetailBack(app)
+        wait(target, "search restored after detail pop")
+    }
+
     /// A slow second source keeps the search session running. The quick
     /// result must still open immediately; cancellation/merge work must not
     /// run inside the same main-queue transaction as the navigation push.
