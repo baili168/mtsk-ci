@@ -25,7 +25,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          xcodebuild -downloadPlatform iOS -buildVersion 16.2 2>&1 | tee build/ios16-install.log
+          sudo xcodebuild -runFirstLaunch 2>&1 | tee build/ios16-install.log
+          xcrun simctl list runtimes 2>&1 | tee -a build/ios16-install.log
+          xcodebuild -downloadPlatform iOS -buildVersion 16.2 2>&1 | tee -a build/ios16-install.log
           xcrun simctl list runtimes 2>&1 | tee -a build/ios16-install.log
           xcrun simctl create "$MTSK_SIM_DEVICE" com.apple.CoreSimulator.SimDeviceType.iPhone-14 "$MTSK_SIM_RUNTIME"
       - name: Build and exercise multi-source completion and cover navigation
