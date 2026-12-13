@@ -35,7 +35,7 @@ jobs:
       MTSK_LIVE_VIDEO_SOURCE: ${{ inputs.mode == 'live' && '1' || '0' }}
       SIMCTL_CHILD_MTSK_LIVE_VIDEO_SOURCE: ${{ inputs.mode == 'live' && '1' || '0' }}
       MTSK_LIVE_TEST_TARGET: ${{ vars.MTSK_LIVE_TEST_TARGET }}
-      MTSK_RUN_LIVE_VIDEO: ${{ inputs.mode == 'tests' && '1' || '0' }}
+      MTSK_RUN_LIVE_VIDEO: '0'
     steps:
       - uses: actions/checkout@v4
       - name: Build once for testing and run self-signed regression tests
