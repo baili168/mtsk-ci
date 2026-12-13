@@ -111,6 +111,7 @@ final class SearchViewModel: ObservableObject {
 
     private struct ActiveSearchContext: Equatable {
         let sessionID: Int
+        let signature: String
         let keyword: String
         let scope: SearchScope
         let resultFilterMode: SearchResultFilterMode
@@ -176,6 +177,7 @@ final class SearchViewModel: ObservableObject {
     // MARK: - Public API
 
     func search(force: Bool = false) async {
+        keyword = normalizedKeyword(keyword)
         let signature = searchSignature(page: 1)
         guard force || shouldStartSearch(signature: signature) else { return }
         activeSearchTask?.cancel()
@@ -209,7 +211,8 @@ final class SearchViewModel: ObservableObject {
 
         let context = ActiveSearchContext(
             sessionID: sessionID,
-            keyword: keyword,
+            signature: signature,
+            keyword: normalizedKeyword(keyword),
             scope: scope,
             resultFilterMode: resultFilterMode
         )
@@ -247,7 +250,7 @@ final class SearchViewModel: ObservableObject {
             skippedWebViewSourceCount = response.skippedWebViewSourceCount
             currentPage = response.page
             canLoadNextPage = response.hasMore
-            completedSearchSignature = signature
+            completedSearchSignature = context.signature
             errorMessage = searchFeedback(from: response)
             logSession(
                 event: "finish",
@@ -487,6 +490,8 @@ final class SearchViewModel: ObservableObject {
         activeOperationID = UUID()
         isSearchCancelled = true
         activeSearchSignature = nil
+        completedSearchSignature = nil
+        activeSearchContext = nil
         activeSearchTask?.cancel()
         activeSearchTask = nil
         activeNextPageTask?.cancel()
@@ -498,7 +503,6 @@ final class SearchViewModel: ObservableObject {
         canLoadNextPage = false
         emptySuggestion = nil
         skippedWebViewSourceCount = 0
-        activeSearchContext = nil
         updateSessionState(isPaused: false)
     }
 
@@ -565,10 +569,8 @@ final class SearchViewModel: ObservableObject {
         }
         // The session moved on (new keyword/scope/filter while paused):
         // unpause and let the next explicit search start fresh.
-        guard context.keyword == keyword,
-              context.scope == scope,
-              context.resultFilterMode == resultFilterMode else {
-            logSession(event: "resume-stale", detail: "context changed while paused")
+        guard context.signature == searchSignature(page: 1) else {
+            logSession(event: "resume-stale", detail: "search signature changed while paused")
             updateSessionState(isPaused: false)
             return
         }
@@ -641,6 +643,7 @@ final class SearchViewModel: ObservableObject {
                 mode: context.resultFilterMode
             )
             results = currentPage > 1 ? preservingVisibleOrder(in: merged) : merged
+            completedSearchSignature = context.signature
             logSession(
                 event: "resume-finish",
                 detail: "completed=\(reports.count) raw=\(rawItems.count) merged=\(results.count) targets=\(response.targetSourceCount)"
@@ -872,14 +875,19 @@ final class SearchViewModel: ObservableObject {
         activeSearchSessionID += 1
         isSearchCancelled = false
         activeSearchSignature = signature
+        completedSearchSignature = nil
         clearProgressThrottle()
         lastProgressFlushAt = .distantPast
         return activeSearchSessionID
     }
 
+    private func normalizedKeyword(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func searchSignature(page: Int) -> String {
         [
-            keyword.trimmingCharacters(in: .whitespacesAndNewlines),
+            normalizedKeyword(keyword),
             scope.title,
             preferredSourceAlias ?? "",
             sourceTypeFilter.rawValue,
@@ -892,12 +900,15 @@ final class SearchViewModel: ObservableObject {
         if isSearching, activeSearchSignature == signature {
             return false
         }
-        if !isSearching,
-           completedSearchSignature == signature,
-           !results.isEmpty {
-            return false
+        guard !isSearching,
+              completedSearchSignature == signature,
+              !results.isEmpty,
+              let context = activeSearchContext else {
+            return true
         }
-        return true
+        return context.sessionID != activeSearchSessionID
+            || isSearchCancelled
+            || context.signature != signature
     }
 
     fileprivate func isCurrentSearchOperation(_ sessionID: Int, operationID: UUID) -> Bool {
@@ -993,8 +1004,9 @@ final class SearchViewModel: ObservableObject {
         progressFlushTask?.cancel()
         progressFlushTask = nil
         lastProgressFlushAt = Date()
+        let mergingPaginationProgress = isLoadingNextPage || pausedPagination
         if let nextReports, shouldApplyReportsUpdate(nextReports) {
-            if isLoadingNextPage { mergeSourceReports(nextReports) } else { reports = nextReports }
+            if mergingPaginationProgress { mergeSourceReports(nextReports) } else { reports = nextReports }
         }
         if let nextRaw {
             replaceRawItems(nextRaw, page: activeResultPage)
@@ -1004,13 +1016,13 @@ final class SearchViewModel: ObservableObject {
             return
         }
         let merged: [SearchBookItem]
-        if isLoadingNextPage || isResuming {
+        if mergingPaginationProgress || isResuming {
             let ranked = SearchResultDeduplicator().mergeSearchResults(
                 rawItems,
                 keyword: keyword,
                 mode: resultFilterMode
             )
-            merged = isLoadingNextPage || currentPage > 1 ? preservingVisibleOrder(in: ranked) : ranked
+            merged = mergingPaginationProgress || currentPage > 1 ? preservingVisibleOrder(in: ranked) : ranked
         } else {
             merged = items
         }

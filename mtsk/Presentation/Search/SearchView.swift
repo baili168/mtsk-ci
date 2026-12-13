@@ -25,6 +25,7 @@ struct SearchView<Detail: View>: View {
     /// 搜索框联想词：只在输入中、还没开始搜索时显示（原生香色书源的 `relatedWord`）。
     @State private var relatedWords: [String] = []
     @State private var searchGeneration = 0
+    @State private var searchSubmissionCount = 0
     @State private var localKeyword = ""
     /// Submission owns the results/history choice; a late focus event must not
     /// replace results when isSearching changes back to false.
@@ -119,6 +120,9 @@ struct SearchView<Detail: View>: View {
                 }
                 .padding(.bottom, AppSpacing.extraLarge)
             }
+        }
+        .overlay(alignment: .topLeading) {
+            searchSubmissionSignal
         }
         // Keep this page's optional destination on the stable link path. Search
         // progress can publish repeatedly while this view is alive, so avoid
@@ -642,7 +646,8 @@ struct SearchView<Detail: View>: View {
                 searchPaginationFooter
                     .id("search-pagination-\(viewModel.results.count)")
                     .onAppear {
-                        guard viewModel.canLoadNextPage, !viewModel.isLoadingNextPage else { return }
+                        guard shouldAutoLoadSearchPagination,
+                              viewModel.canLoadNextPage, !viewModel.isLoadingNextPage else { return }
                         Task {
                             await viewModel.loadNextPage()
                         }
@@ -693,6 +698,7 @@ struct SearchView<Detail: View>: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(AppPressableButtonStyle())
+        .accessibilityIdentifier("search.loadMore.button")
         .disabled(viewModel.isLoadingNextPage)
         .padding(.vertical, 10)
     }
@@ -724,12 +730,35 @@ struct SearchView<Detail: View>: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(AppPressableButtonStyle())
+        .accessibilityIdentifier("search.loadMore.button")
         .disabled(viewModel.isLoadingNextPage)
         .padding(.vertical, 18)
     }
 
     private var trimmedKeyword: String {
         localKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var shouldAutoLoadSearchPagination: Bool {
+        #if DEBUG
+        return !ProcessInfo.processInfo.arguments.contains("-ui-test-search-manual-pagination")
+        #else
+        return true
+        #endif
+    }
+
+    @ViewBuilder
+    private var searchSubmissionSignal: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-submission-signal") {
+            Text(String(searchSubmissionCount))
+                .font(.system(size: 1))
+                .foregroundStyle(.clear)
+                .frame(width: 1, height: 1)
+                .accessibilityLabel(String(searchSubmissionCount))
+                .accessibilityIdentifier("search.submission.signal")
+        }
+        #endif
     }
 
     private func startSearch() {
@@ -755,6 +784,11 @@ struct SearchView<Detail: View>: View {
     }
 
     private func performSearch() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-search-submission-signal") {
+            searchSubmissionCount += 1
+        }
+        #endif
         await viewModel.search()
     }
 

@@ -37,7 +37,8 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     @MainActor
     func testCompletedMultiSourceResultsSurviveResearchAndCoverTapOpensDetail() {
         let app = launch(theme: themeCase(named: "refined"),
-                         extraArguments: ["-ui-test-search-multi-source-finish", "-ui-test-search-focus-race"],
+                         extraArguments: ["-ui-test-search-multi-source-finish", "-ui-test-search-focus-race",
+                                         "-ui-test-search-submission-signal"],
                          database: "search-detail-multi-finish-\(UUID()).sqlite")
         defer { app.terminate() }
 
@@ -61,7 +62,9 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         let field = app.textFields["search.keyword.field"].firstMatch
         field.tap()
         XCTAssertTrue(result.exists, "Focus alone must not hide completed results")
+        let submissionCount = currentSearchSubmissionCount(app)
         field.typeText("\n")
+        waitForSearchSubmission(app, after: submissionCount)
         XCTAssertTrue(result.waitForExistence(timeout: 5), "Result did not return after submitting the completed query")
         XCTAssertTrue(result.isHittable)
 
@@ -87,7 +90,8 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     @MainActor
     func testCoverNavigationAfterCompletedQueryResubmission() {
         let app = launch(theme: themeCase(named: "refined"),
-                         extraArguments: ["-ui-test-search-multi-source-finish"],
+                         extraArguments: ["-ui-test-search-multi-source-finish", "-ui-test-search-manual-pagination",
+                                         "-ui-test-search-submission-signal"],
                          database: "search-cover-resubmit-\(UUID()).sqlite")
         defer { app.terminate() }
         search(app, keyword: "夜无疆")
@@ -100,12 +104,27 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 35), .completed)
         let field = app.textFields["search.keyword.field"].firstMatch
         field.tap()
+        let submissionCount = currentSearchSubmissionCount(app)
         field.typeText("\n")
+        waitForSearchSubmission(app, after: submissionCount)
         wait(target, "alternative result after repeat submission")
         target.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
         wait(app.buttons["detail.back.button"].firstMatch, "detail after resubmitting a finished search")
         tapDetailBack(app)
         wait(target, "search restored after detail pop")
+
+        // This fixture's page two contains a separate deterministic title. The
+        // query was resubmitted before the detail round trip; preserving the
+        // original session is required for this explicit pagination request.
+        let loadMore = app.buttons["search.loadMore.button"].firstMatch
+        tap(loadMore, "load next page after detail return")
+        let pageTwoResult = app.buttons["search.result.C15 第二页结果"].firstMatch
+        wait(pageTwoResult, "independent second-page result", timeout: 20)
+        pageTwoResult.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
+        wait(app.buttons["detail.back.button"].firstMatch, "detail opened from restored page two")
+        XCTAssertTrue(app.staticTexts["C15 第二页结果"].firstMatch.exists)
+        tapDetailBack(app)
+        wait(pageTwoResult, "second-page result after detail pop")
     }
 
     /// A slow second source keeps the search session running. The quick
@@ -235,6 +254,27 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
                        "Launch arguments did not apply \(expectedPickerTitle)")
         tap(app.navigationBars.buttons.firstMatch, "settings back")
         wait(app.buttons["root.drawer.button"], "root after settings")
+    }
+
+    private func currentSearchSubmissionCount(_ app: XCUIApplication) -> Int {
+        let signal = app.descendants(matching: .any)["search.submission.signal"].firstMatch
+        XCTAssertTrue(signal.waitForExistence(timeout: 8), "Search submission signal should be present in this fixture")
+        guard let count = Int(signal.label) else {
+            XCTFail("Expected an integer submission count, got \(signal.label)")
+            return -1
+        }
+        return count
+    }
+
+    private func waitForSearchSubmission(_ app: XCUIApplication, after count: Int) {
+        let signal = app.descendants(matching: .any)["search.submission.signal"].firstMatch
+        let expectedValue = String(count + 1)
+        let submitted = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", expectedValue),
+            object: signal
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [submitted], timeout: 8), .completed,
+                       "Explicit re-submission did not reach SearchView.performSearch()")
     }
 
     private func search(_ app: XCUIApplication, keyword: String = "C15") {

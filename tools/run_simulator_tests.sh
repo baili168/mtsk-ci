@@ -91,13 +91,19 @@ PY
 }
 if [[ "$MODE" == "live" ]]; then set_live_flag 1; else set_live_flag 0; fi
 
+RETRY_ARGS=(-retry-tests-on-failure -test-iterations 2)
+if [[ "$MODE" == "search" ]]; then
+  # Search regressions must report a first-attempt failure instead of hiding it
+  # behind XCTest's automatic retry.
+  RETRY_ARGS=()
+fi
+
 xcodebuild test-without-building \
   -xctestrun "$XCTESTRUN" \
   -destination "platform=iOS Simulator,id=$SIMULATOR" \
   "${SCOPE[@]}" \
   -parallel-testing-enabled NO \
-  -retry-tests-on-failure \
-  -test-iterations 2 \
+  "${RETRY_ARGS[@]}" \
   -resultBundlePath build/import.xcresult \
   ONLY_ACTIVE_ARCH=YES \
   DEVELOPMENT_TEAM= \

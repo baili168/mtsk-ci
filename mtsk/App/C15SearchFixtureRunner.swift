@@ -15,9 +15,32 @@ struct C15SearchFixtureRunner: SourceActionRunning {
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
         if page > 1 {
-            return ([], SourceRunReport(sourceID: source.alias, sourceName: source.sourceName,
+            let report = SourceRunReport(sourceID: source.alias, sourceName: source.sourceName,
                 actionID: "searchBook", success: true, runtimeEngine: "fixture",
-                requestURL: nil, message: nil, elapsedMs: 0))
+                requestURL: nil, message: nil, elapsedMs: 0)
+            guard page == 2,
+                  keyword == "夜无疆",
+                  ProcessInfo.processInfo.arguments.contains("-ui-test-search-multi-source-finish") else {
+                return ([], report)
+            }
+            let detailURL = C15ReadingFlowFixture.searchPageTwoDetailURL
+            let item = SearchBookItem(
+                sourceID: source.alias,
+                sourceName: source.sourceName,
+                sourceType: source.sourceType,
+                weight: source.weight,
+                bookName: "C15 第二页结果",
+                author: C15ReadingFlowFixture.author,
+                detailUrl: detailURL,
+                url: detailURL,
+                cover: C15ReadingFlowFixture.searchFixtureCoverURL,
+                desc: "用于验证重复提交并往返详情后仍可加载下一页。",
+                category: nil,
+                status: nil,
+                lastChapterTitle: nil,
+                wordCount: nil
+            )
+            return ([item], report)
         }
         if source.alias == "c15-slow-search" {
             try await Task.sleep(nanoseconds: 8_000_000_000)

@@ -89,6 +89,40 @@ final class SearchCompletionStateTests: XCTestCase {
         XCTAssertFalse(harness.model.isSearching)
     }
 
+    func testCompletedSignatureCannotReuseDifferentResultsAfterCancelledQuery() async throws {
+        let harness = try makeHarness()
+        let completedA = harness.startSearch(keyword: "A")
+        await harness.runner.releaseAll(keyword: "A")
+        try await harness.waitForTask(completedA, description: "query A finished")
+        XCTAssertEqual(Set(harness.model.results.map(\.bookName)), ["A-A", "A-B", "A-C"])
+
+        let partialBResults = harness.expectResults(["B-A"])
+        let partialB = harness.startSearch(keyword: "B")
+        let firstBRequest = try await harness.waitForRequest(alias: "A", keyword: "B")
+        await harness.runner.release(firstBRequest)
+        try await harness.wait(for: partialBResults)
+        _ = try await harness.waitForRequest(alias: "B", keyword: "B")
+        XCTAssertEqual(harness.model.results.map(\.bookName), ["B-A"])
+
+        harness.model.cancelSearch()
+        try await harness.waitForTask(partialB, description: "partial query B cancelled")
+        try await harness.waitForRunnerIdle()
+        XCTAssertEqual(harness.model.results.map(\.bookName), ["B-A"], "Cancellation retains the visible partial results")
+
+        let priorCalls = await harness.runner.calls
+        let repeatedA = harness.startSearch(keyword: "A", force: false)
+        _ = try await harness.waitForRequest(alias: "A", keyword: "A", attempt: 2)
+        XCTAssertTrue(harness.model.results.isEmpty,
+                      "A's old completion marker must not reuse B's visible result")
+        XCTAssertEqual(harness.model.sessionState.query, "A")
+        XCTAssertEqual(harness.model.reports, [])
+        await harness.runner.releaseAll(keyword: "A")
+        try await harness.waitForTask(repeatedA, description: "query A was searched again")
+        let callsAfter = await harness.runner.calls
+        XCTAssertGreaterThan(callsAfter.count, priorCalls.count)
+        XCTAssertEqual(Set(harness.model.results.map(\.bookName)), ["A-A", "A-B", "A-C"])
+    }
+
     func testNewQueryWhileLoadingNextPageResetsPaginationAndIgnoresOldCancellation() async throws {
         let harness = try makeHarness()
         let oldSearch = harness.startSearch(keyword: "old")
@@ -192,6 +226,52 @@ final class SearchCompletionStateTests: XCTestCase {
         XCTAssertEqual(callsAfter, callsBefore)
     }
 
+    func testFastPauseOnPageTwoMergesPendingSnapshotWithPageOneBeforeRetry() async throws {
+        let harness = try makeHarness()
+        let firstPage = harness.startSearch(keyword: "pages")
+        await harness.runner.releaseAll(keyword: "pages")
+        try await harness.waitForTask(firstPage, description: "first page finished")
+        let firstPageNames = Set(["pages-A", "pages-B", "pages-C"])
+        XCTAssertEqual(Set(harness.model.results.map(\.bookName)), firstPageNames)
+        XCTAssertEqual(harness.model.sessionState.page, 1)
+        XCTAssertTrue(harness.model.canLoadNextPage)
+
+        let secondPage = harness.startNextPage()
+        let firstPageTwoRequest = try await harness.waitForRequest(alias: "A", keyword: "pages", page: 2)
+        await harness.runner.release(firstPageTwoRequest)
+        _ = try await harness.waitForRequest(alias: "B", keyword: "pages", page: 2)
+        let pendingThrottle = try harness.captureThrottle()
+
+        harness.model.pauseSearch(reason: "openDetail", flushPending: false)
+        try await harness.waitForTask(pendingThrottle, description: "page-two pending flush cancelled")
+        try await harness.waitForTask(secondPage, description: "partial page-two request paused")
+        try await harness.waitForRunnerIdle()
+        XCTAssertEqual(Set(harness.model.results.map(\.bookName)), firstPageNames,
+                       "Fast pause leaves the committed first page visible")
+        XCTAssertEqual(Set(harness.model.reports.map(\.sourceID)), ["A", "B", "C"])
+        XCTAssertEqual(Set(harness.model.rawItems.map(\.bookName)), firstPageNames)
+
+        let allPageNames = firstPageNames.union([
+            "pages-page2-A", "pages-page2-B", "pages-page2-C"
+        ])
+        let fullPage = harness.expectResultNames(allPageNames)
+        let pageTwoCompleted = harness.expectSessionState(page: 2, resultCount: 6)
+        harness.model.resumeSessionFromPause()
+        XCTAssertEqual(Set(harness.model.results.map(\.bookName)), firstPageNames.union(["pages-page2-A"]))
+        XCTAssertEqual(Set(harness.model.reports.map(\.sourceID)), ["A", "B", "C"])
+
+        _ = try await harness.waitForRequest(alias: "A", keyword: "pages", page: 2, attempt: 2)
+        await harness.runner.releaseAll(keyword: "pages")
+        try await harness.wait(for: fullPage)
+        try await harness.wait(for: pageTwoCompleted)
+        XCTAssertEqual(Set(harness.model.rawItems.map(\.bookName)), firstPageNames.union([
+            "pages-page2-A", "pages-page2-B", "pages-page2-C"
+        ]))
+        XCTAssertEqual(harness.model.reports.count, 3)
+        XCTAssertEqual(harness.model.sessionState.results, harness.model.results)
+        XCTAssertTrue(harness.model.canLoadNextPage)
+    }
+
     func testFastPauseRetainsPendingSnapshotAfterCancelledThrottleActuallyFinishes() async throws {
         let harness = try makeHarness()
         let search = harness.startSearch(keyword: "keyword")
@@ -204,6 +284,9 @@ final class SearchCompletionStateTests: XCTestCase {
         harness.publishProgress(aliases: ["A", "B"], keyword: "keyword", sessionID: sessionID)
         XCTAssertEqual(harness.model.results.map(\.bookName), ["keyword-A"])
         let cancelledThrottle = try harness.captureThrottle()
+        let repeatedWithWhitespace = harness.startSearch(keyword: "keyword  \n", force: false)
+        try await harness.waitForTask(repeatedWithWhitespace, description: "normalized duplicate submission returned")
+        XCTAssertEqual(harness.model.keyword, "keyword", "Submitted queries and their contexts use the normalized keyword")
 
         harness.model.pauseSearch(reason: "openDetail", flushPending: false)
         XCTAssertTrue(harness.model.sessionState.isPaused)
@@ -244,6 +327,13 @@ final class SearchCompletionStateTests: XCTestCase {
         XCTAssertEqual(harness.model.sessionState.results, harness.model.results)
         XCTAssertFalse(harness.model.sessionState.isPaused)
         XCTAssertFalse(harness.model.isSearching)
+
+        let callsBeforeDuplicate = await harness.runner.calls
+        let duplicateAfterResume = harness.startSearch(keyword: "keyword", force: false)
+        try await harness.waitForTask(duplicateAfterResume, description: "resumed completed query reused")
+        let callsAfterDuplicate = await harness.runner.calls
+        XCTAssertEqual(callsAfterDuplicate, callsBeforeDuplicate,
+                       "A completed continuation must mark its own query reusable")
     }
 
     func testCancelledOldThrottleCannotDiscardOrFlushNewSessionPendingSnapshot() async throws {
@@ -412,6 +502,26 @@ final class SearchCompletionStateTests: XCTestCase {
             let event = XCTestExpectation(description: "results: \(names)")
             model.$results
                 .filter { $0.map(\.bookName) == names }
+                .prefix(1)
+                .sink { _ in event.fulfill() }
+                .store(in: &subscriptions)
+            return event
+        }
+
+        func expectResultNames(_ names: Set<String>) -> XCTestExpectation {
+            let event = XCTestExpectation(description: "result names: \(names.sorted())")
+            model.$results
+                .filter { Set($0.map(\.bookName)) == names }
+                .prefix(1)
+                .sink { _ in event.fulfill() }
+                .store(in: &subscriptions)
+            return event
+        }
+
+        func expectSessionState(page: Int, resultCount: Int) -> XCTestExpectation {
+            let event = XCTestExpectation(description: "session state page=\(page), results=\(resultCount)")
+            model.$sessionState
+                .filter { $0.page == page && $0.results.count == resultCount && !$0.isPaused }
                 .prefix(1)
                 .sink { _ in event.fulfill() }
                 .store(in: &subscriptions)
@@ -677,13 +787,14 @@ final class SearchCompletionStateTests: XCTestCase {
                 // gate stores an outcome if cancellation preceded registration.
                 gate.finish(.failure(CancellationError()))
             }
-            return ([Self.item(alias: source.alias, keyword: keyword)], Self.report(alias: source.alias))
+            return ([Self.item(alias: source.alias, keyword: keyword, page: page)], Self.report(alias: source.alias))
         }
 
-        nonisolated static func item(alias: String, keyword: String) -> SearchBookItem {
-            let url = "https://\(alias.lowercased()).example/\(keyword)/book"
+        nonisolated static func item(alias: String, keyword: String, page: Int = 1) -> SearchBookItem {
+            let pageSuffix = page == 1 ? "" : "-page\(page)"
+            let url = "https://\(alias.lowercased()).example/\(keyword)\(pageSuffix)/book"
             return SearchBookItem(sourceID: alias, sourceName: alias, sourceType: "text", weight: 0,
-                bookName: "\(keyword)-\(alias)", author: "Author", detailUrl: url, url: url,
+                bookName: "\(keyword)\(pageSuffix)-\(alias)", author: "Author", detailUrl: url, url: url,
                 cover: nil, desc: nil, category: nil, status: nil, lastChapterTitle: nil, wordCount: nil)
         }
 

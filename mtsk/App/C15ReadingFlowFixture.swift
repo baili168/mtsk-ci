@@ -53,6 +53,10 @@ enum C15ReadingFlowFixture {
     static let firstChapterTitle = "第一章 起点"
     static let secondChapterTitle = "第二章 继续"
     static let thirdChapterTitle = "第三章 终局"
+    static let searchFixtureCoverURL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEkAAABiCAIAAACTeml+AAAByElEQVR42u3cvU5CMRTA8dNKQuIT+AxORCcgYXF2MxiMBhMnJ2ffwcnFyYGoEIg+gg6CgiIuJj4K6GCuC8EB24sfuRzKv2kIQy+cX3rS3ja31yxlOmJEjIj1fsY2mLBZgr+TMhJJoCVlsWHDhg0btnm09Sp9naGv1hf9DayVyFN7Z3213dLb7PuD99m65wPlWdctDjzxO3OyXX0ffc/uprXdK7e3huE9bLxlr9KunJRv66jky2lXmynWfO3L42oTP5boH0hdEWIL3nZ9+qFBsnaxEGy/jceDbW5sZuxKo8xm/s22vhdpuC+xVv5um/05IHZ/Uv8GpmHuDs0We+Ww1BrLSUZcOnqd2CYz1m+T/+/s5WSitnLxJcn5zVrGEmzYgrSdNFamFf3+8XOw/eaPAZv3yoNid1rrN/9cx1gyt+sAxTYhJ7Fhw4aN/UlyEhs2bNhYB5CT2LBhw4YNGzZs2LCxDiAn2Z8U9ifJSWzYsGHDhg3bT84JFyo5heeEC6Vc7Dlhc5M5dD0el6vm1a9v5P7yzvU8n+9cfme7pRzWabR++c4BK9HjTlMt7LHe9AcfP5Y8lW91vp8r9nAE72bBhg0bNmyB2oItn2d0ZuPFFw6lAAAAAElFTkSuQmCC"
+    static var searchPageTwoDetailURL: String {
+        detailPageURL(title: "C15 第二页结果", tocURL: chapterListURL)
+    }
 
     static func seedWidgetTrial(repository: any ProgressRepositoryProtocol) async throws {
         let id = alias + "::" + detailURL
@@ -116,7 +120,9 @@ enum C15ReadingFlowFixture {
                 list: "//li",
                 bookName: "//a/text()",
                 detailUrl: "//a/@href",
-                author: "//span/text()"
+                author: "//span/text()",
+                cover: ProcessInfo.processInfo.arguments.contains("-ui-test-search-multi-source-finish")
+                    ? "//img/@src" : nil
             ),
             "bookDetail": action(
                 actionID: "bookDetail",
@@ -250,7 +256,7 @@ enum C15ReadingFlowFixture {
             let toc = chapterListURL
             let rows = ["夜无疆", "他书也能打开", "另一本搜索结果"].map { title in
                 let detail = detailPageURL(title: title, tocURL: toc)
-                return "<li><a href=\"\(detail)\">\(title)</a><span>\(author)</span></li>"
+                return "<li><img src=\"\(searchFixtureCoverURL)\"/><a href=\"\(detail)\">\(title)</a><span>\(author)</span></li>"
             }.joined()
             return dataURLRequestScript(mediaType: "text/html", body: "<ul>\(rows)</ul>")
         }
@@ -383,6 +389,7 @@ enum C15ReadingFlowFixture {
         detailUrl: String? = nil,
         url: String? = nil,
         author: String? = nil,
+        cover: String? = nil,
         desc: String? = nil,
         chapterListUrl: String? = nil,
         content: String? = nil
@@ -401,6 +408,7 @@ enum C15ReadingFlowFixture {
         value["detailUrl"] = detailUrl
         value["url"] = url
         value["author"] = author
+        value["cover"] = cover
         value["desc"] = desc
         value["chapterListUrl"] = chapterListUrl
         value["content"] = content
