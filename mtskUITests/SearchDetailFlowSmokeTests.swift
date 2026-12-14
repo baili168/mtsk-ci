@@ -349,25 +349,33 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     }
 
     private func tapReaderBack(_ element: XCUIElement, in app: XCUIApplication) {
-        // During the toolbar slide-in XCTest can report a visible button as
-        // non-hittable. Tap its actual on-screen center once and verify the pop.
         let window = app.windows.firstMatch
-        let ready = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                guard element.exists else { return false }
-                let frame = element.frame
-                return !frame.isEmpty && window.frame.contains(frame) && frame.minY > 0
-            },
-            object: nil
-        )
-        guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
-            XCTFail("Reader back button did not appear inside the app window")
-            return
-        }
-        let frame = element.frame
         let bounds = window.frame
-        window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard element.exists else { return false }
+            let frame = element.frame
+            return !frame.isEmpty && bounds.contains(frame) && frame.minY > 0
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [ready], timeout: 15)
+        guard element.exists else { return XCTFail("Reader toolbar did not appear") }
+        let frame = element.frame
+        let center: CGVector
+        if !frame.isEmpty, bounds.contains(frame), frame.minY > 0 {
+            center = CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)
+        } else if result == .timedOut, bounds.size == CGSize(width: 390, height: 844),
+                  frame == CGRect(x: 6, y: -44, width: 44, height: 44) {
+            // iOS 16.2 on iPhone 14 can retain the hidden toolbar's AX frame.
+            // The screenshot puts the arrow at 47pt safe area + half the 44pt bar.
+            XCTAssertTrue(app.buttons["reader.toolbar.more"].firstMatch.waitForExistence(timeout: 5))
+            center = CGVector(dx: frame.midX, dy: 47 + frame.height / 2)
+        } else {
+            return XCTFail("Unexpected reader back frame \(frame) inside \(bounds)")
+        }
+        window.coordinate(withNormalizedOffset: .zero).withOffset(center).tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !app.descendants(matching: .any)["reader.canvas.left"].firstMatch.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 15), .completed, "Reader did not dismiss")
     }
 
     private func wait(_ element: XCUIElement, _ context: String, timeout: TimeInterval = 12) {
