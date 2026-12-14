@@ -43,7 +43,12 @@ esac
 mkdir -p build
 # Keep TestDerivedData on a reused runner: build-for-testing refreshes it and
 # the xctestrun lets a retry skip compilation entirely.
-rm -rf build/build-for-testing.log build/import.log build/import.xcresult
+if [[ "$MODE" == search && "${MTSK_REUSE_SEARCH_BUILD:-0}" == 1 ]]; then
+  grep -Fq '** TEST BUILD SUCCEEDED **' build/build-for-testing.log || exit 1
+  : > build/import.log
+else
+  rm -rf build/build-for-testing.log build/import.log build/import.xcresult
+fi
 
 RUNTIME="${MTSK_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-2}"
 DEVICE_NAME="${MTSK_SIM_DEVICE:-iPhone 17}"
@@ -67,9 +72,11 @@ COMMON=(
   DEVELOPMENT_TEAM=
 )
 
-xcodebuild build-for-testing "${COMMON[@]}" \
-  -derivedDataPath build/TestDerivedData \
-  2>&1 | tee build/build-for-testing.log
+if [[ "$MODE" != search || "${MTSK_REUSE_SEARCH_BUILD:-0}" != 1 ]]; then
+  xcodebuild build-for-testing "${COMMON[@]}" \
+    -derivedDataPath build/TestDerivedData \
+    2>&1 | tee build/build-for-testing.log
+fi
 
 XCTESTRUN="$(find build/TestDerivedData/Build/Products -name 'mtsk-FeedbackAudit_*.xctestrun' | head -n 1)"
 if [[ -z "$XCTESTRUN" ]]; then
@@ -134,8 +141,8 @@ sample_search_stalls() {
       pid=$(pgrep -f '/mtsk.app/mtsk( |$)' | head -n 1) || continue
       previous=$tap
       count=$((count + 1))
-      mkdir -p build/search-samples
-      sample "$pid" 2 10 -file "build/search-samples/tap-$tap.txt" || true
+      mkdir -p "$result_dir/search-samples"
+      sample "$pid" 2 10 -file "$result_dir/search-samples/tap-$tap.txt" || true
     fi
   done
 }
@@ -143,7 +150,12 @@ sample_search_stalls() {
 if [[ "$MODE" == "search" ]]; then
   # A reused workspace may already have result bundles. xcodebuild requires
   # fresh paths, so retain prior attempts under their own directories.
-  result_dir=$(mktemp -d build/search-results.XXXXXX)
+  if [[ "${MTSK_REUSE_SEARCH_BUILD:-0}" == 1 ]]; then
+    mkdir -p build/modern-search
+    result_dir=$(mktemp -d build/modern-search/search-results.XXXXXX)
+  else
+    result_dir=$(mktemp -d build/search-results.XXXXXX)
+  fi
 
   # The iOS 16 runner can become stale during the long first compilation.
   # Reboot before exercising the state tests, then isolate UI runner startup.

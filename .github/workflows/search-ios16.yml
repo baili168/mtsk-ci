@@ -3,6 +3,10 @@ name: Search regression on iOS 16.2
 on:
   workflow_dispatch:
     inputs:
+      include_modern:
+        description: Also run iOS 26.2 with the same test products
+        type: boolean
+        default: false
       baseline:
         description: Replay the new UI coverage against Build32 search code
         type: boolean
@@ -18,7 +22,7 @@ concurrency:
 jobs:
   search:
     runs-on: macos-15-intel
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.include_modern && 200 || 120 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       MTSK_SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-16-2
@@ -47,7 +51,8 @@ jobs:
           xcrun simctl list runtimes 2>&1 | tee -a build/ios16-install.log
           xcodebuild -downloadPlatform iOS -buildVersion 16.2 2>&1 | tee -a build/ios16-install.log
           xcrun simctl list runtimes 2>&1 | tee -a build/ios16-install.log
-          xcrun simctl create "$MTSK_SIM_DEVICE" com.apple.CoreSimulator.SimDeviceType.iPhone-14 "$MTSK_SIM_RUNTIME"
+          device=$(xcrun simctl create "$MTSK_SIM_DEVICE" com.apple.CoreSimulator.SimDeviceType.iPhone-14 "$MTSK_SIM_RUNTIME")
+          echo "IOS16_UDID=$device" >> "$GITHUB_ENV"
       - name: Build and exercise multi-source completion and cover navigation
         shell: bash
         run: bash tools/run_simulator_tests.sh search
@@ -65,4 +70,25 @@ jobs:
             build/search-results.*/**
             build/search-samples/
           if-no-files-found: warn
+          retention-days: 7
+      - name: Exercise iOS 26.2 with the same test products
+        if: ${{ !cancelled() && inputs.include_modern && !inputs.baseline }}
+        shell: bash
+        env:
+          MTSK_REUSE_SEARCH_BUILD: '1'
+          MTSK_SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-2
+          MTSK_SIM_DEVICE: iPhone 17
+        run: |
+          xcrun simctl shutdown "$IOS16_UDID" || true
+          bash tools/run_simulator_tests.sh search
+      - name: Upload iOS 26.2 diagnostics
+        if: ${{ !cancelled() && inputs.include_modern && !inputs.baseline }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: search-ios26-diagnostics-${{ github.run_number }}
+          path: |
+            build/modern-search/**
+            build/import.log
+            build/simulator-environment.log
+          if-no-files-found: error
           retention-days: 7
