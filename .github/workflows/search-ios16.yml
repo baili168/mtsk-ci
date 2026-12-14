@@ -3,6 +3,13 @@ name: Search regression on iOS 16.2
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: macOS runner for the simulator tests
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+        default: macos-15-intel
       include_modern:
         description: Also run iOS 26.2 with the same test products
         type: boolean
@@ -21,7 +28,7 @@ concurrency:
 
 jobs:
   search:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: ${{ inputs.include_modern && 200 || 120 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
