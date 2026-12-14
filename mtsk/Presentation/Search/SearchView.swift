@@ -7,6 +7,16 @@
 
 import SwiftUI
 
+#if DEBUG && targetEnvironment(simulator)
+@MainActor
+final class HostedSearchProbe {
+    var rows: [String: () -> Void] = [:]
+    var resubmit: (() -> Void)?
+    var submissions = 0
+    var visible = false
+}
+#endif
+
 struct SearchView<Detail: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -39,6 +49,9 @@ struct SearchView<Detail: View>: View {
     @State private var selectedOriginsBook: SearchBookItem?
     @State private var diagnosticReport: SourceRunReport?
     @State private var activeDetailItem: SearchBookItem?
+    #if DEBUG && targetEnvironment(simulator)
+    var hostedProbe: HostedSearchProbe?
+    #endif
 
     init(viewModel: SearchViewModel, currentSourceID: String? = nil, initialQuery: String? = nil, initialScope: SearchScope? = nil,
          detailFactory: @escaping (SearchBookItem) -> Detail) {
@@ -222,6 +235,10 @@ struct SearchView<Detail: View>: View {
             }
         }
         .onAppear {
+            #if DEBUG && targetEnvironment(simulator)
+            hostedProbe?.visible = true
+            hostedProbe?.resubmit = { startSearch() }
+            #endif
             guard activeDetailItem == nil, selectedOriginsBook == nil else { return }
             let didRefreshSourceTypeFilter = viewModel.refreshSourceTypeFilterPreference()
             if didRefreshSourceTypeFilter {
@@ -245,6 +262,9 @@ struct SearchView<Detail: View>: View {
             }
         }
         .onDisappear {
+            #if DEBUG && targetEnvironment(simulator)
+            hostedProbe?.visible = false
+            #endif
             focusTask?.cancel()
             focusTask = nil
             historyTask?.cancel()
@@ -597,9 +617,8 @@ struct SearchView<Detail: View>: View {
             LazyVGrid(columns: AppWideLayout.bookRowColumns, spacing: 0) {
                 ForEach(viewModel.results, id: \.searchResultID) { item in
                     VStack(spacing: 0) {
-                        Button {
-                            openDetail(for: item)
-                        } label: {
+                        let select = { openDetail(for: item) }
+                        Button(action: select) {
                             AppBookFeedRow(
                                 item: item,
                                 showsSourceName: !viewModel.isScopedToSource,
@@ -613,6 +632,10 @@ struct SearchView<Detail: View>: View {
                         }
                         .buttonStyle(AppRowHighlightButtonStyle())
                         .accessibilityIdentifier("search.result.\(item.bookName)")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .onAppear { hostedProbe?.rows[item.bookName] = select }
+                        .onDisappear { hostedProbe?.rows[item.bookName] = nil }
+                        #endif
 
                         if item.id != viewModel.results.last?.id {
                             Divider()
@@ -770,6 +793,9 @@ struct SearchView<Detail: View>: View {
         }
         #endif
         await viewModel.search()
+        #if DEBUG && targetEnvironment(simulator)
+        hostedProbe?.submissions += 1
+        #endif
     }
 
     private func cancelDebounceTask() {

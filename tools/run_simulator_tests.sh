@@ -16,7 +16,7 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests)
     ;;
   search)
-    SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests -only-testing:mtskUITests/SearchDetailFlowSmokeTests)
+    SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests -only-testing:mtskUITests/SearchDetailFlowSmokeTests -only-testing:mtskTests/HostedSearchTests)
     ;;
   live)
     # Keep the live network path to one deterministic test class; overriding
@@ -142,7 +142,31 @@ if [[ "$MODE" == "search" ]]; then
   reboot_simulator "after build-for-testing, before search state tests"
   run_tests_without_building "$result_dir/state.xcresult" build/import.log "${SCOPE[0]}"
 
-  reboot_simulator "between search state tests and UI tests"
+  # Only the hosted target receives these arguments. XCUITest launches its own fixtures.
+  python3 - "$XCTESTRUN" <<'PY'
+import plistlib, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+plan = plistlib.loads(path.read_bytes())
+targets = [target for cfg in plan.get('TestConfigurations', []) for target in cfg['TestTargets']]
+if not targets:
+    targets = [plan['mtskTests']]
+for target in targets:
+    if target.get('IsUITestBundle'):
+        continue
+    target.setdefault('CommandLineArguments', []).extend(['-ui-test-reading-fixture', '-ui-test-search-multi-source-finish', '-ui-test-search-manual-pagination'])
+# __TESTROOT__ is relative to this file.
+path.with_name('hosted.xctestrun').write_bytes(plistlib.dumps(plan))
+PY
+  original_plan="$XCTESTRUN"
+  XCTESTRUN="$(dirname "$original_plan")/hosted.xctestrun"
+  hosted_status=0
+  run_tests_without_building "$result_dir/hosted.xcresult" build/import.log "${SCOPE[2]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 120 || hosted_status=$?
+  grep -Fq "Test Case '-[mtskTests.HostedSearchTests testStreamFinishResubmitAndNavigateAcrossPages]' passed" build/import.log || hosted_status=65
+  XCTESTRUN="$original_plan"
+  open -a Simulator --args -CurrentDeviceUDID "$SIMULATOR" || echo 'Simulator.app unavailable, continuing headless'
+  xcrun simctl bootstatus "$SIMULATOR" -b
+  xcrun simctl io "$SIMULATOR" screenshot "$result_dir/before-ui.png"
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     sample_search_stalls &
     sampler_pid=$!
@@ -164,6 +188,7 @@ if [[ "$MODE" == "search" ]]; then
     fi
     reboot_simulator "before the single UI runner startup retry"
   done
+  if [[ $hosted_status != 0 ]]; then exit "$hosted_status"; fi
 else
   run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}" \
     -retry-tests-on-failure -test-iterations 2
