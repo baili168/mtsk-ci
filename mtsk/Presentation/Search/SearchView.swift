@@ -18,8 +18,34 @@ final class HostedSearchProbe {
 }
 #endif
 
-struct SearchView<Detail: View>: View {
+private extension View {
+    @ViewBuilder
+    func searchDetailDestination<Detail: View>(
+        item: Binding<SearchBookItem?>,
+        @ViewBuilder destination: @escaping (SearchBookItem) -> Detail
+    ) -> some View {
+        if #available(iOS 17, *) {
+            compatibleNavigationDestination(item: item, destination: destination)
+        } else {
+            // iOS 16.2 can keep laying out the search grid indefinitely when
+            // pushing a second destination on the stack that presented search.
+            fullScreenCover(item: item) { book in
+                CompatibleNavigationRoot { destination(book) }
+            }
+        }
+    }
+}
+
+private struct SearchBackButton: View {
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        AppBackButton(title: nil) { dismiss() }
+            .accessibilityIdentifier("search.back.button")
+    }
+}
+
+struct SearchView<Detail: View>: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @ObservedObject var viewModel: SearchViewModel
@@ -138,7 +164,7 @@ struct SearchView<Detail: View>: View {
         .overlay(alignment: .topLeading) {
             searchSubmissionSignal
         }
-        .compatibleNavigationDestination(item: $activeDetailItem) { item in
+        .searchDetailDestination(item: $activeDetailItem) { item in
             detailFactory(item)
                 .onAppear {
                     // The destination is now on screen. Let SwiftUI finish
@@ -416,10 +442,7 @@ struct SearchView<Detail: View>: View {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            AppBackButton(title: nil) {
-                dismiss()
-            }
-            .accessibilityIdentifier("search.back.button")
+            SearchBackButton()
 
             AppSearchBar(
                 text: $localKeyword,
@@ -625,7 +648,7 @@ struct SearchView<Detail: View>: View {
                                 showsSourceName: !viewModel.isScopedToSource,
                                 isInBookshelf: viewModel.isInBookshelf(item),
                                 showsDescription: true,
-                                loadsCover: !viewModel.isSearching && activeDetailItem == nil,
+                                loadsCover: !viewModel.isSearching,
                                 onSelectOrigins: { originItem in
                                     selectedOriginsBook = originItem
                                 }
