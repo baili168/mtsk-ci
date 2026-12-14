@@ -17,7 +17,9 @@ concurrency:
 
 jobs:
   search:
-    runs-on: macos-15-intel
+    # Use native Apple silicon for the legacy runtime. On Intel runners the
+    # iOS 16.2 UI test process can remain suspended in dyld before XCTest starts.
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
