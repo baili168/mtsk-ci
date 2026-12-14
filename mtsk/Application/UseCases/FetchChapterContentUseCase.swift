@@ -146,7 +146,7 @@ struct FetchChapterContentUseCase {
             if isUsableCachedContent {
                 trace?.mark("contentCacheLookupFinished", count: 1)
                 let filteredCached = try await cacheRichTextApplyingFilter(
-                    for: cachedContent, chapterURL: cacheLookupURL, trace: trace, bookScope: bookScope,
+                    for: cachedContent, chapterURL: cacheLookupURL, chapterTitle: chapterTitle, trace: trace, bookScope: bookScope,
                     prepareRichText: prepareDisplayRichText, normalizeTextPresentation: validateReadability
                 )
                 return (
@@ -287,7 +287,7 @@ struct FetchChapterContentUseCase {
             return result
         }
         let displayContent = try await cacheRichTextApplyingFilter(
-            for: result.0, chapterURL: requestChapterURL, trace: trace, bookScope: bookScope,
+            for: result.0, chapterURL: requestChapterURL, chapterTitle: chapterTitle, trace: trace, bookScope: bookScope,
             prepareRichText: prepareDisplayRichText, normalizeTextPresentation: validateReadability
         )
 
@@ -302,14 +302,14 @@ struct FetchChapterContentUseCase {
 
     /// A disk-only prefetch can be promoted without another network request.
     /// Build attributes only when that chapter is about to be displayed.
-    func prepareForDisplay(_ content: ChapterContentModel, chapterURL: String, bookURL: String? = nil, bookScope: ReaderFilterBookScope? = nil) async throws -> ChapterContentModel {
+    func prepareForDisplay(_ content: ChapterContentModel, chapterURL: String, chapterTitle: String? = nil, bookURL: String? = nil, bookScope: ReaderFilterBookScope? = nil) async throws -> ChapterContentModel {
         try Task.checkCancellation()
         // Page slots keep only clean text. Recover markup from the book-scoped
         // disk row when promoting a distant chapter; no network request needed.
         if content.rawContent.isEmpty,
            let cached = try await cacheRepository.fetch(sourceID: content.sourceID, chapterURL: chapterURL, bookURL: bookURL) {
             let original = await displayContent(from: cached, chapterURL: content.finalURL ?? chapterURL, nextPageURL: content.nextPageUrl, restoreParagraphs: true)
-            return try await cacheRichTextApplyingFilter(for: original, chapterURL: chapterURL, trace: nil, bookScope: bookScope)
+            return try await cacheRichTextApplyingFilter(for: original, chapterURL: chapterURL, chapterTitle: chapterTitle, trace: nil, bookScope: bookScope)
         }
         // Coordinator content is already filtered. Do not apply text replacement
         // rules twice when a prefetch is promoted to the visible window.
@@ -339,6 +339,7 @@ struct FetchChapterContentUseCase {
     private func cacheRichTextApplyingFilter(
         for content: ChapterContentModel,
         chapterURL: String,
+        chapterTitle: String?,
         trace: ReaderOpeningTrace?,
         bookScope: ReaderFilterBookScope?,
         prepareRichText: Bool = true,
@@ -349,7 +350,7 @@ struct FetchChapterContentUseCase {
         let snapshot = ReaderContentFilterSnapshot.shared.snapshot
         let filter = snapshot.filter.forBook(bookScope)
         let displayText = normalizeTextPresentation
-            ? ReaderInlineMedia.restoringParagraphBubbles(in: Self.prepareReadableText(content.cleanContent), from: content.rawContent)
+            ? Self.displayBody(content, chapterTitle: chapterTitle)
             : content.cleanContent
         let filteredClean = filter.isActive ? filter.apply(to: displayText) : displayText
         let filtered = filteredClean == content.cleanContent ? content : ChapterContentModel(
@@ -402,6 +403,14 @@ struct FetchChapterContentUseCase {
         }
         try Task.checkCancellation()
         return filtered
+    }
+
+    /// Both network and disk reads pass here before filtering, pagination and speech.
+    /// Keep source/cache text intact so a later change to the catalog title is reversible.
+    static func displayBody(_ content: ChapterContentModel, chapterTitle: String?) -> String {
+        let titles = [content.title, chapterTitle].compactMap { $0 }.map { ReaderInlineMedia.plainTitle($0) }
+        let text = ReaderInlineMedia.restoringParagraphBubbles(in: prepareReadableText(content.cleanContent), from: content.rawContent)
+        return ContentCleaner.removingRepeatedChapterTitle(from: text, titles: titles)
     }
 
     private static let detachedFullStop = try! NSRegularExpression(

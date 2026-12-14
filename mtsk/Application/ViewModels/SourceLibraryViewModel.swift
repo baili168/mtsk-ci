@@ -712,31 +712,71 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    func importFromURL(_ urlString: String) async {
-        await importFromURL(urlString, download: { url in
-            #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue"), url.host == "queue-fail.invalid" {
-                try await Task.sleep(nanoseconds: 3_000_000_000)
-                throw URLError(.cannotConnectToHost)
-            }
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-slow-source") {
-                if url.host == "slow.invalid" {
-                    try await Task.sleep(nanoseconds: 60_000_000_000)
-                    throw URLError(.timedOut)
-                }
-                if url.host == "preview.invalid", let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
-                    let rows = (0..<256).map { ["bookSourceName": "测试源\($0)", "bookSourceUrl": "\(url.absoluteString)/\($0)"] }
-                    return (try JSONSerialization.data(withJSONObject: rows), response)
-                }
-            }
-            #endif
-            return try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 20))
-        })
+    func importFromURL(_ urlString: String, scanned: Set<String> = []) async {
+        await importFromURL(urlString, scanned: scanned, download: Self.downloadImport)
     }
 
-    func importFromURL(_ urlString: String, download: SourceBatchImport.Download) async {
+    private static let downloadImport: SourceBatchImport.Download = { url in
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue"), url.host == "queue-fail.invalid" {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            throw URLError(.cannotConnectToHost)
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-slow-source") {
+            if url.host == "slow.invalid" {
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                throw URLError(.timedOut)
+            }
+            if url.host == "preview.invalid", let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+                let rows = (0..<256).map { ["bookSourceName": "测试源\($0)", "bookSourceUrl": "\(url.absoluteString)/\($0)"] }
+                return (try JSONSerialization.data(withJSONObject: rows), response)
+            }
+        }
+        #endif
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        return try await URLSession.shared.data(for: request)
+    }
+
+    func importFromURL(_ urlString: String, scanned: Set<String> = [], download: SourceBatchImport.Download) async {
         await prepareBatch { progress in
-            try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, download: download, progress: progress)
+            try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, scanned: scanned,
+                                                download: download, progress: progress)
+        }
+    }
+
+    func subscriptions() async throws -> [SourceSubscription] {
+        try await sourceRepository.database.sourceSubscriptions()
+    }
+
+    func unsubscribe(_ feed: SourceSubscription) async throws {
+        try await sourceRepository.database.removeSourceSubscription(feed)
+    }
+
+    func previewUpdate(_ feed: SourceSubscription) async {
+        await prepareBatch { progress in
+            try await SourceBatchImport.prepareUpdate(feed, using: importSourcesUseCase,
+                                                      download: Self.downloadImport, progress: progress)
+        }
+    }
+
+    func updateAllSubscriptions() async {
+        guard !isImporting, importPreview == nil else { return }
+        clearFeedback()
+        isImporting = true
+        defer { isImporting = false; importProgress = nil }
+        do {
+            let feeds = try await subscriptions()
+            guard !feeds.isEmpty else {
+                presentWarning("还没有订阅，请在导入页扫码并确认导入书源。")
+                return
+            }
+            let result = await SourceBatchImport.updateAll(feeds, using: importSourcesUseCase,
+                                                           download: Self.downloadImport) { self.importProgress = $0 }
+            if result.updated > 0 { await loadSources() }
+            if result.failed > 0 { presentWarning(result.message) }
+            else { presentSuccess(result.message) }
+        } catch {
+            presentFailure("无法读取书源订阅，请稍后重试。")
         }
     }
 
@@ -776,6 +816,10 @@ final class SourceLibraryViewModel: ObservableObject {
         importProgress = nil
     }
 
+    func selectedScanAddresses(_ aliases: Set<String>) -> Set<String> {
+        pendingImportPayload?.scannedAddresses(for: aliases) ?? []
+    }
+
     func confirmImportPreview(selectedAliases: Set<String>) async {
         guard !isImporting else { return }
         clearFeedback()
@@ -797,7 +841,7 @@ final class SourceLibraryViewModel: ObservableObject {
             clearPendingImportPreview()
             await loadSources()
         } catch {
-            logger.log("selected import failed: \(error.localizedDescription)", category: "source")
+            logger.log("selected import failed", category: "source")
             presentFailure(presentableImportError(error))
         }
     }

@@ -296,7 +296,9 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     }
 
     private func tapDetailBack(_ app: XCUIApplication) {
-        tap(app.buttons["detail.back.button"], "detail back")
+        let back = app.buttons["detail.back.button"].firstMatch
+        wait(back, "detail back", timeout: 25)
+        back.tap()
     }
 
     private func waitForResult(_ app: XCUIApplication) {
@@ -308,7 +310,10 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     private func openCatalogAndRead(_ app: XCUIApplication) {
         let catalog = app.buttons["detail.catalog.button"].firstMatch
         var swipes = 0
-        while !catalog.isHittable && swipes < 8 {
+        // A partially visible card can have its center under the home indicator.
+        // Scroll until the center is safely inside the window, then tap once.
+        let visibleArea = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 70)
+        while swipes < 8 && (!catalog.isHittable || !visibleArea.contains(CGPoint(x: catalog.frame.midX, y: catalog.frame.midY))) {
             app.swipeUp()
             swipes += 1
         }

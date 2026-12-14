@@ -13,6 +13,7 @@ struct SourceLibraryView: View {
     @StateObject var viewModel: SourceLibraryViewModel
     @State private var isFileImporterPresented = false
     @State private var isImportResultPresented = false
+    @State private var selectedDetailSource: SourceSummary?
     @State private var replayTargetSource: SourceSummary?
     @State private var replayKeywordDraft = ""
 
@@ -96,8 +97,8 @@ struct SourceLibraryView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(viewModel.filteredSources) { source in
-                        NavigationLink {
-                            SourceDetailLoader(alias: source.alias, library: viewModel)
+                        Button {
+                            selectedDetailSource = source
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(source.name)
@@ -127,7 +128,10 @@ struct SourceLibraryView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .contextMenu {
                             Button("四步回放验收") {
                                 presentReplaySheet(for: source)
@@ -157,6 +161,7 @@ struct SourceLibraryView: View {
         .appReadableListWidth()
         .inkScrollBackground()
         .navigationTitle("书源")
+        .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
         .fileImporter(
             isPresented: $isFileImporterPresented,
             allowedContentTypes: supportedImportTypes,

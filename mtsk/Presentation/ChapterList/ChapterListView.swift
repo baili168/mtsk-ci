@@ -105,7 +105,7 @@ struct ChapterListView: View {
                 }
             }
         }
-        .compatibleNavigationDestination(item: $selectedChapter) { chapter in
+        .readingFlowDestination(item: $selectedChapter) { chapter in
             ReaderView(viewModel: viewModel.makeReaderViewModel(for: chapter))
         }
         .hidesNavigationBarCompat()

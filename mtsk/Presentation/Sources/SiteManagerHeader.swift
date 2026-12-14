@@ -1,10 +1,18 @@
 import SwiftUI
 
+private struct SiteManagerBackButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        AppBackButton(title: "返回") { dismiss() }
+            .accessibilityIdentifier("source.manager.back.button")
+    }
+}
+
 /// 站点页顶部导航栏：基于统一 `AppTopBar`，与筛选区共享底色。
 struct SiteManagerHeader<MenuContent: View>: View {
     let totalCount: Int
     let enabledCount: Int
-    let onBack: () -> Void
     let onImport: () -> Void
     @ViewBuilder let moreMenu: () -> MenuContent
 
@@ -13,8 +21,7 @@ struct SiteManagerHeader<MenuContent: View>: View {
             showsBottomDivider: false,
             background: InkPaper.groupedCanvas,
             leading: {
-                AppBackButton(title: "返回", action: onBack)
-                    .accessibilityIdentifier("source.manager.back.button")
+                SiteManagerBackButton()
             },
             center: {
                 VStack(spacing: 1) {

@@ -31,6 +31,10 @@ jobs:
         if: inputs.baseline
         shell: bash
         run: |
+          # Build32 predates the simulator-only hosted probe. Use the original
+          # state and coordinate UI suites for this opt-in comparison.
+          git show 13563f1:tools/run_simulator_tests.sh > tools/run_simulator_tests.sh
+          printf '// Not available on Build32.\n' > mtskTests/HostedSearchTests.swift
           git show 47c345b:mtsk/Presentation/Search/SearchView.swift > mtsk/Presentation/Search/SearchView.swift
           git show 47c345b:mtsk/Presentation/DesignSystem/AppSearchBar.swift > mtsk/Presentation/DesignSystem/AppSearchBar.swift
           git show 47c345b:mtsk/Application/ViewModels/SearchViewModel.swift > mtsk/Application/ViewModels/SearchViewModel.swift

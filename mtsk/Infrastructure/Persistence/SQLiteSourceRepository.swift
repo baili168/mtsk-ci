@@ -116,7 +116,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     }
 
     private func upsertLocked(_ storedSource: StoredSource, identityResolved: Bool = false,
-                              existingIdentity: StoredSource? = nil, restoredUpdatedAt: Date? = nil) async throws -> Bool {
+                              existingIdentity: StoredSource? = nil, restoredUpdatedAt: Date? = nil,
+                              subscription: SourceSubscriptionImport? = nil, nativeKey: String = "") async throws -> Bool {
         // 香色以 sourceName 为主键（白皮书 §3.1），同一站点的多个香色源共用 sourceUrl 是常态：
         // 不按网址找已有行，`book_source_url` 也留空，避开按网址的唯一索引（`WHERE book_source_url <> ''`）。
         // 网址照样存在 `source_url`，按网址查找仍然可用。
@@ -190,7 +191,12 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         // 只有「事务前」或「事务后」两种可见状态, 中间态不存在。
         // PR-16/F2: 删行前按 source_id 收集正文文件路径(事务前快照), 事务后清理。
         let invalidatedFilePaths = try await contentFilePaths(aliases: invalidatedAliases)
-        try await database.executeTransaction(statements)
+        if let subscription {
+            try await database.commitSubscription(subscription, alias: storedSource.alias, nativeKey: nativeKey,
+                                                  existing: existing, statements: statements)
+        } else {
+            try await database.executeTransaction(statements)
+        }
         removeInvalidatedContentFiles(invalidatedFilePaths)
         return existing == nil
     }
@@ -526,7 +532,8 @@ extension SQLiteSourceRepository: SourceImportCommitting {
     }
 
     func commitImportedSource(preferredAlias: String, source: BookSource, rawJSON: String,
-                              isNativeXBS: Bool, selectedAliases: Set<String>?) async throws -> SourceImportCommitResult {
+                              isNativeXBS: Bool, selectedAliases: Set<String>?,
+                              subscription: SourceSubscriptionImport? = nil) async throws -> SourceImportCommitResult {
         try await operationGate.acquire()
         do {
             let identity = try await resolveImportIdentityLocked(preferredAlias: preferredAlias,
@@ -535,16 +542,42 @@ extension SQLiteSourceRepository: SourceImportCommitting {
                 await operationGate.release()
                 return .skipped
             }
+            let nativeKey = isNativeXBS ? preferredAlias : ""
+            var incoming = source
+            var raw = rawJSON
+            if case .refresh(let feed) = subscription {
+                guard let existing = identity.existing, feed.members[identity.alias] == nativeKey else {
+                    throw ReaderError.invalidSource("书源身份已变更，请重新预览。")
+                }
+                // Keep local grouping in both the list and exported rules. The enable column
+                // remains authoritative in upsertLocked, including for a disabled source.
+                if (existing.source.sourceGroup ?? "") != (source.sourceGroup ?? "") {
+                    guard var object = try JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any] else {
+                        throw ReaderError.invalidJSON
+                    }
+                    let groupKey = LegadoSourceAdapter.isLegadoSourceObject(object) ? "bookSourceGroup" : "sourceGroup"
+                    object[groupKey] = existing.source.sourceGroup ?? ""
+                    incoming = try LegadoSourceAdapter.decodeBookSource(from: object)
+                    let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                    raw = String(decoding: data, as: UTF8.self)
+                }
+                incoming = incoming.withEnabled(existing.source.enable != 0)
+            }
             if let existing = identity.existing,
-               BookSourceImportComparator.isEquivalent(existing.source, source),
-               !isNativeXBS || existing.rawJSON == rawJSON {
+               BookSourceImportComparator.isEquivalent(existing.source, incoming),
+               !isNativeXBS || existing.rawJSON == raw {
+                if case .subscribe = subscription, let subscription {
+                    try await database.commitSubscription(subscription, alias: identity.alias, nativeKey: nativeKey,
+                                                          existing: existing, statements: [])
+                }
                 await operationGate.release()
                 return .unchanged
             }
-            let stored = StoredSource(alias: identity.alias, rawJSON: rawJSON,
-                importedAt: Date(), updatedAt: Date(), source: source,
-                normalized: SourceNormalizer().normalize(alias: identity.alias, source: source))
-            let inserted = try await upsertLocked(stored, identityResolved: true, existingIdentity: identity.existing)
+            let stored = StoredSource(alias: identity.alias, rawJSON: raw,
+                importedAt: Date(), updatedAt: Date(), source: incoming,
+                normalized: SourceNormalizer().normalize(alias: identity.alias, source: incoming))
+            let inserted = try await upsertLocked(stored, identityResolved: true, existingIdentity: identity.existing,
+                                                  subscription: subscription, nativeKey: nativeKey)
             invalidateExecutionIndex()
             await operationGate.release()
             return inserted ? .inserted : .updated

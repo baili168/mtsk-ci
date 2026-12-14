@@ -11,7 +11,19 @@ import SwiftUI
 @MainActor
 final class SourceImportDraft {
     var text = ""
+    var scanned: Set<String> = []
     var preparation: Task<Void, Never>?
+
+    func removeConfirmed(_ addresses: Set<String>) {
+        guard !addresses.isEmpty else { return }
+        scanned.subtract(addresses)
+        text = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).filter { line in
+            let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let address = SourceSubscription.address(for: value) else { return true }
+            return !addresses.contains(address)
+        }.joined(separator: "\n")
+    }
+
     func cancel() {
         preparation?.cancel()
         preparation = nil
@@ -37,6 +49,8 @@ struct SourceImportSheet: View {
     @State private var inputSheet: InputSheet?
     @State private var errorMessage: String?
     @State private var scanMessage: String?
+    @State private var subscriptions: [SourceSubscription] = []
+    @State private var removing: SourceSubscription?
     @FocusState private var editing: Bool
 
     var body: some View {
@@ -48,9 +62,12 @@ struct SourceImportSheet: View {
                     onImport: { aliases in
                         Task {
                             errorMessage = nil
+                            let scanned = viewModel.selectedScanAddresses(aliases)
                             await viewModel.confirmImportPreview(selectedAliases: aliases)
-                            if viewModel.importPreview == nil { dismiss() }
-                            else { errorMessage = viewModel.errorMessage }
+                            if viewModel.importPreview == nil {
+                                if viewModel.importReport?.failedCount == 0 { draft.removeConfirmed(scanned) }
+                                dismiss()
+                            } else { errorMessage = viewModel.errorMessage }
                         }
                     }
                 ).disabled(viewModel.isImporting)
@@ -59,6 +76,21 @@ struct SourceImportSheet: View {
             }
         }
         .interactiveDismissDisabled(viewModel.isCommittingImport)
+        .task {
+            do { subscriptions = try await viewModel.subscriptions() }
+            catch { errorMessage = "无法读取书源订阅。" }
+        }
+        .alert(item: $removing) { feed in
+            Alert(title: Text("取消订阅？"), message: Text("已导入的书源将保留。"),
+                  primaryButton: .destructive(Text("取消订阅")) {
+                      Task {
+                          do {
+                              try await viewModel.unsubscribe(feed)
+                              subscriptions.removeAll { $0.id == feed.id }
+                          } catch { errorMessage = "取消订阅失败，请稍后重试。" }
+                      }
+                  }, secondaryButton: .cancel(Text("返回")))
+        }
         .onChangeCompat(of: urlText) { draft.text = $0 }
         .safeAreaInset(edge: .top, spacing: 0) { feedback }
         .sheet(item: $inputSheet) { sheet in
@@ -116,7 +148,7 @@ struct SourceImportSheet: View {
                         Text("书源网址").font(.headline)
                         Spacer()
                         if !urlText.isEmpty {
-                            Button("清空") { urlText = ""; resetFeedback() }
+                            Button("清空") { urlText = ""; draft.scanned.removeAll(); resetFeedback() }
                                 .accessibilityIdentifier("source.urlimport.clear.button")
                         }
                     }
@@ -137,7 +169,10 @@ struct SourceImportSheet: View {
                         .accessibilityLabel("书源网址，每行一个链接")
                         .accessibilityIdentifier("source.urlimport.field")
                     if let scanMessage { Text(scanMessage).font(.footnote).foregroundStyle(.secondary) }
-                    Text("支持 JSON、XBS 和 Legado 单文件 JS。解析后可逐项勾选，请只导入信任的书源。")
+                    Text("确认导入后，扫码地址将保存在本机，仅更新已选书源。请只导入信任的书源。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if !subscriptions.isEmpty { subscriptionList }
+                    Text("支持 JSON、XBS 和 Legado 单文件 JS。解析后可逐项勾选。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -153,7 +188,7 @@ struct SourceImportSheet: View {
                     .accessibilityIdentifier("source.import.cancel.button")
                 Button {
                     let input = urlText
-                    prepare { await viewModel.importFromURL(input) }
+                    prepare { await viewModel.importFromURL(input, scanned: draft.scanned) }
                 } label: {
                     Group { if viewModel.isImporting { ProgressView() } else { Text("解析并预览") } }
                         .frame(maxWidth: .infinity)
@@ -164,6 +199,29 @@ struct SourceImportSheet: View {
             }
         }
         .padding(AppSpacing.large)
+    }
+
+    private var subscriptionList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("书源订阅").font(.headline)
+            ForEach(subscriptions) { feed in
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(feed.firstName).lineLimit(1)
+                        Text("\(feed.host) · \(feed.members.count) 个书源")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("在线更新") { prepare { await viewModel.previewUpdate(feed) } }
+                        .accessibilityIdentifier("source.subscription.update")
+                    Menu {
+                        Button("取消订阅", role: .destructive) { removing = feed }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 36, height: 44)
+                    }.accessibilityLabel("订阅操作")
+                }
+            }
+        }
     }
 
     private func cancelAndDismiss() {
@@ -205,6 +263,7 @@ struct SourceImportSheet: View {
         inputSheet = nil
         let links = SourceQRLinks.parse(raw)
         guard !links.isEmpty else { errorMessage = "二维码中没有可用的书源网址。"; return }
+        draft.scanned.formUnion(links.compactMap { SourceSubscription.address(for: $0) })
         var existing = Set(urlText.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) })
         let added = links.filter { existing.insert($0).inserted }
         guard !added.isEmpty else { scanMessage = "链接已在列表中。"; return }
@@ -223,7 +282,19 @@ enum SourceQRLinks {
             guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased() else { continue }
             if ["legado", "yuedu", "mtsk"].contains(scheme), parts.host?.lowercased() == "import",
                ["", "/", "/booksource", "/booksources"].contains(parts.path.lowercased()) {
-                for item in parts.queryItems ?? [] where ["src", "url"].contains(item.name.lowercased()) {
+                let links = (parts.queryItems ?? []).filter { ["src", "url"].contains($0.name.lowercased()) }
+                // Some QR generators embed a literal URL. Its query belongs to that URL,
+                // including '&' and already-encoded values. Encoded/multi-link wrappers use queryItems.
+                if links.count == 1, let query = parts.percentEncodedQuery,
+                   let separator = query.firstIndex(of: "="),
+                   ["src", "url"].contains(query[..<separator].lowercased()) {
+                    let nested = String(query[query.index(after: separator)...])
+                    if nested.contains("?"), isLink(nested), !nested.lowercased().contains("%0a") {
+                        result.append(nested)
+                        continue
+                    }
+                }
+                for item in links {
                     result += (item.value ?? "").split(whereSeparator: \.isNewline).map(String.init).filter(isLink)
                 }
             } else if isLink(text) { result.append(text) }

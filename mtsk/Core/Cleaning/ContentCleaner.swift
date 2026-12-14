@@ -516,6 +516,58 @@ struct ContentCleaner {
         return line.contains("章") || line.contains("回") || line.contains("节")
     }
 
+    // MARK: - Chapter headings
+
+    private static let pageSuffix = try! NSRegularExpression(
+        pattern: #"(?:[（(]第?[0-9]{1,3}[/／][0-9]{1,3}页?[）)]|第[0-9]{1,3}[/／][0-9]{1,3}页)$"#
+    )
+
+    /// Remote pages may include their own heading in the selected body. Compare whole
+    /// lines only, retaining original indentation, line endings and inline media.
+    static func removingRepeatedChapterTitle(from text: String, titles: [String]) -> String {
+        func key(_ title: String) -> String {
+            title.filter { !$0.isWhitespace && $0 != "\u{FEFF}" && $0 != "\u{200B}" }
+        }
+        func withoutPageSuffix(_ value: String) -> String {
+            let range = NSRange(value.startIndex..., in: value)
+            guard let match = pageSuffix.firstMatch(in: value, range: range) else { return value }
+            return (value as NSString).substring(to: match.range.location)
+        }
+        let headings = Set(titles.map { withoutPageSuffix(key($0)) }.filter { !$0.isEmpty })
+        guard !headings.isEmpty else { return text }
+
+        let source = text as NSString
+        var deletions: [NSRange] = []
+        var offset = 0
+        var atStart = true
+        var foundOpeningTitle = false
+        let mayHavePageNumbers = text.contains("/") || text.contains("／")
+        while offset < source.length {
+            let start = offset
+            var end = 0
+            source.getLineStart(nil, end: &offset, contentsEnd: &end, for: NSRange(location: start, length: 0))
+            let line = source.substring(with: NSRange(location: start, length: end - start))
+            if !atStart && !line.contains("/") && !line.contains("／") { continue }
+            let candidate = key(line)
+            if candidate.isEmpty { continue }
+            let heading = withoutPageSuffix(candidate)
+            // Flattened caches have no page boundaries. After the opening lines,
+            // require an explicit page number to avoid deleting a line of prose.
+            if headings.contains(heading), atStart || heading != candidate {
+                if atStart { foundOpeningTitle = true }
+                else { deletions.append(NSRange(location: start, length: offset - start)) }
+            } else if atStart {
+                if foundOpeningTitle {
+                    deletions.append(NSRange(location: 0, length: start))
+                }
+                atStart = false
+                if !mayHavePageNumbers { break }
+            }
+        }
+        // An empty or title-only response must not be turned into an empty chapter.
+        return atStart ? text : applyingDeletions(deletions, to: text)
+    }
+
     // MARK: - Orphan Closing Punctuation Folding
 
     /// Returns sorted, non-overlapping UTF-16 separator ranges to delete in order to merge

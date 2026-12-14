@@ -339,25 +339,29 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             horizontalPadding: leftMargin, topMargin: topMargin, bottomMargin: bottomMargin,
             widgetInsets: widgetInsets, visibility: pageInfoVisibility,
             allowsDoubleColumn: isDoubleColumn, fontSize: 20)
-        titleLabel.isHidden = !pageInfoVisibility.showChapterTitle || (titleLabel.text ?? "").isEmpty
+        let columnSize = viewportLayout?.columnSize ?? CGSize(
+            width: isDoubleColumn ? (layout.body.width - ReaderViewportLayout.columnSpacing) / 2 : layout.body.width,
+            height: layout.body.height)
+        let headingHeight = min(pageModel?.titleBlock?.height ?? 0, max(columnSize.height - 40, 0))
+        // Keep the page geometry and any interactive title attachment even when
+        // the chapter heading already displays the same text on this page.
+        let showsHeader = pageInfoVisibility.showChapterTitle && !(titleLabel.text ?? "").isEmpty
+        let repeatsHeading = headingHeight > 0 && pageModel?.titleBlock?.text == titleLabel.text
+        titleLabel.isHidden = !showsHeader || repeatsHeading
         titleLabel.frame = layout.title
 
-        titleMediaButton.isHidden = titleLabel.isHidden || titleMediaButton.media == nil
+        titleMediaButton.isHidden = !showsHeader || titleMediaButton.media == nil
         if !titleMediaButton.isHidden, let media = titleMediaButton.media {
             let size = media.size(fontSize: CGFloat(pageInfoVisibility.headerStyle.fontSize), maxWidth: 44, maxHeight: layout.title.height)
             titleLabel.frame.size.width = max(0, titleLabel.frame.width - size.width - 6)
-            let titleWidth = min(titleLabel.frame.width, titleLabel.sizeThatFits(titleLabel.frame.size).width)
-            titleMediaButton.frame = CGRect(x: titleLabel.frame.minX + titleWidth + 6, y: titleLabel.frame.midY - size.height / 2, width: size.width, height: size.height)
+            let titleWidth = repeatsHeading ? 0 : min(titleLabel.frame.width, titleLabel.sizeThatFits(titleLabel.frame.size).width) + 6
+            titleMediaButton.frame = CGRect(x: titleLabel.frame.minX + titleWidth, y: titleLabel.frame.midY - size.height / 2, width: size.width, height: size.height)
         }
 
         footerWidget.frame = layout.footer
         layoutFooterItems()
 
-        let columnSize = viewportLayout?.columnSize ?? CGSize(
-            width: isDoubleColumn ? (layout.body.width - ReaderViewportLayout.columnSpacing) / 2 : layout.body.width,
-            height: layout.body.height)
         // 章首页：标题块占掉正文顶部一段高度，正文整体下移（切页时第一页已按同样高度少排）。
-        let headingHeight = min(pageModel?.titleBlock?.height ?? 0, max(columnSize.height - 40, 0))
         if let block = pageModel?.titleBlock, headingHeight > 0 {
             chapterHeadingLabel.attributedText = block.attributedText
             chapterHeadingLabel.isHidden = false
@@ -448,13 +452,12 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         titleLabel.font = pageInfoVisibility.headerStyle.font
         viewIfLoaded?.setNeedsLayout()
 
-        // 顶部章节标题
-        if pageInfoVisibility.showChapterTitle, let title = model?.chapterTitle, !title.isEmpty {
-            titleLabel.text = title
-            titleLabel.isHidden = false
-        } else {
-            titleLabel.text = nil
+        // updateLayout decides whether the heading actually fits. A clock or
+        // battery refresh must not unhide a duplicate header between layouts.
+        titleLabel.text = pageInfoVisibility.showChapterTitle ? model?.chapterTitle : nil
+        if (titleLabel.text ?? "").isEmpty {
             titleLabel.isHidden = true
+            titleMediaButton.isHidden = true
         }
 
         // 页脚右侧进度：章节页进度 / 全书百分比，两个开关都关则为空。

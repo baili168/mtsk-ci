@@ -58,13 +58,14 @@ struct ImportSourcesUseCase {
     /// Batch confirmation uses the exact JSON that was previewed, without running a JS extractor again.
     @MainActor
     func execute(decodedJSON jsonData: Data, selectedAliases: Set<String>? = nil,
-                 selectedInputAliases: Set<String>?) async throws -> SourceImportReport {
+                 selectedInputAliases: Set<String>?, subscription: SourceSubscriptionImport? = nil) async throws -> SourceImportReport {
         // Confirmation is a commit boundary. SQLite upsert checks the current task's cancellation
         // flag. Keep this whole document in an independent task so a disappearing sheet cannot
         // leave a partially imported list. Live identities are rechecked before each upsert.
         let worker = SourceImportWorker(validator: validator, normalizer: normalizer, repository: repository)
         let result = try await Task.detached(priority: Task.currentPriority) {
-            try await worker.commit(jsonData, selectedAliases: selectedAliases, selectedInputAliases: selectedInputAliases)
+            try await worker.commit(jsonData, selectedAliases: selectedAliases, selectedInputAliases: selectedInputAliases,
+                                    subscription: subscription)
         }.value
         switch result {
         case .rules(let rules): return importReplacementRules(rules)
@@ -195,7 +196,11 @@ private struct SourceImportWorker: Sendable {
         case sources(SourceImportReport)
     }
 
-    func commit(_ jsonData: Data, selectedAliases: Set<String>?, selectedInputAliases: Set<String>?) async throws -> Commit {
+    func commit(_ jsonData: Data, selectedAliases: Set<String>?, selectedInputAliases: Set<String>?,
+                subscription: SourceSubscriptionImport?) async throws -> Commit {
+        guard subscription == nil || repository is SourceImportCommitting else {
+            throw ReaderError.storageFailure("当前书源库不支持订阅。")
+        }
         let jsonObject = try JSONSerialization.jsonObject(with: jsonData)
         if let rules = ReaderFilterRuleCodec.previewImport(jsonObject: jsonObject) {
             return .rules(rules)
@@ -258,7 +263,8 @@ private struct SourceImportWorker: Sendable {
                 let isNativeXBS = XBSImportCompatibility.isXBSSourceObject(importObject)
                 if let atomic = repository as? SourceImportCommitting {
                     let result = try await atomic.commitImportedSource(preferredAlias: alias, source: source,
-                        rawJSON: rawJSONString, isNativeXBS: isNativeXBS, selectedAliases: selectedAliases)
+                        rawJSON: rawJSONString, isNativeXBS: isNativeXBS, selectedAliases: selectedAliases,
+                        subscription: subscription)
                     switch result {
                     case .inserted: imported += 1
                     case .updated: updated += 1

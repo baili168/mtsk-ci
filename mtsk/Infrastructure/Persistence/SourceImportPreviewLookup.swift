@@ -24,7 +24,8 @@ enum SourceImportCommitResult: Sendable {
 /// Explicit source edits intentionally continue using the separate upsert contract.
 protocol SourceImportCommitting: SourceRepositoryProtocol {
     func commitImportedSource(preferredAlias: String, source: BookSource, rawJSON: String,
-                              isNativeXBS: Bool, selectedAliases: Set<String>?) async throws -> SourceImportCommitResult
+                              isNativeXBS: Bool, selectedAliases: Set<String>?,
+                              subscription: SourceSubscriptionImport?) async throws -> SourceImportCommitResult
 }
 
 enum SourceRestorePolicy: Sendable {

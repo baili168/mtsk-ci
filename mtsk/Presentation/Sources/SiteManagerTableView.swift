@@ -398,6 +398,7 @@ private final class SiteSourceCell: UITableViewCell {
         backgroundColor = ink ? InkPaper.uiCanvas : .systemBackground
         contentView.backgroundColor = backgroundColor
         titleLabelView.font = ink ? .systemFont(ofSize: 15.5) : .systemFont(ofSize: 15)
+        accessibilityIdentifier = "source.manager.row.\(source.alias)"
         titleLabelView.text = SiteManagerFormatter.formatSiteTitle(for: source)
         if ink {
             titleLabelView.textColor = source.isEnabled ? InkPaper.uiInk : InkPaper.uiInkTertiary

@@ -1292,7 +1292,7 @@ final class ReaderStore: ObservableObject {
         let expectedBookID = bookID
         if let existing = pageWindowContent(for: chapter, at: index) {
             if ReaderRichTextPolicy.preparesDisplayAttributes {
-                _ = try? await fetchChapterContentUseCase.prepareForDisplay(existing, chapterURL: chapter.url, bookURL: readerBookContext(for: chapter)["bookUrl"], bookScope: readerFilterBookScope)
+                _ = try? await fetchChapterContentUseCase.prepareForDisplay(existing, chapterURL: chapter.url, chapterTitle: chapter.title, bookURL: readerBookContext(for: chapter)["bookUrl"], bookScope: readerFilterBookScope)
             }
             return
         }
@@ -3055,7 +3055,7 @@ final class ReaderStore: ObservableObject {
             let displayOutput: ChapterContentModel
             if preparesVisibleWindow {
                 if ReaderRichTextPolicy.preparesDisplayAttributes {
-                    displayOutput = try await useCase.prepareForDisplay(output, chapterURL: request.chapter.url, bookURL: request.bookContext["bookUrl"], bookScope: ReaderFilterBookScope(sourceID: request.chapter.sourceID, context: request.bookContext))
+                    displayOutput = try await useCase.prepareForDisplay(output, chapterURL: request.chapter.url, chapterTitle: request.chapter.title, bookURL: request.bookContext["bookUrl"], bookScope: ReaderFilterBookScope(sourceID: request.chapter.sourceID, context: request.bookContext))
                 } else {
                     displayOutput = output
                 }
@@ -3380,7 +3380,7 @@ final class ReaderStore: ObservableObject {
             var visibleContent = slottedContent
             if ReaderRichTextPolicy.preparesDisplayAttributes {
                 visibleContent = (try? await fetchChapterContentUseCase.prepareForDisplay(slottedContent,
-                    chapterURL: targetChapter.url, bookURL: readerBookContext(for: targetChapter)["bookUrl"], bookScope: readerFilterBookScope)) ?? slottedContent
+                    chapterURL: targetChapter.url, chapterTitle: targetChapter.title, bookURL: readerBookContext(for: targetChapter)["bookUrl"], bookScope: readerFilterBookScope)) ?? slottedContent
             }
             guard isCurrentChapterLoad(generation), !Task.isCancelled else { return false }
             isLoading = false

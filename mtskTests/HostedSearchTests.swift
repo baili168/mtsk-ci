@@ -84,11 +84,21 @@ final class HostedSearchTests: XCTestCase {
             let select = try XCTUnwrap(probe.rows[title])
             NSLog("Hosted selection %@", title)
             select()
-            try await until("detail visible \(title)") { !probe.visible && detail.model?.item.bookName == title }
+            // A full-screen presentation can keep the underlying SwiftUI view
+            // mounted on iOS 16. Check the presented controller and the actual
+            // detail's onAppear rather than relying on search.onDisappear.
+            try await until("detail visible \(title)") {
+                guard detail.model?.item.bookName == title else { return false }
+                if #available(iOS 17, *) { return !probe.visible }
+                guard let presented = host.presentedViewController else { return false }
+                return presented.viewIfLoaded?.window != nil && !presented.isBeingPresented
+            }
             try await until("detail loaded \(title)") { detail.model?.report?.success == true && detail.model?.detail?.title == title }
             let close = try XCTUnwrap(detail.close)
             close()
-            try await until("back to results \(title)") { probe.visible && detail.model == nil && probe.rows[title] != nil }
+            try await until("back to results \(title)") {
+                probe.visible && detail.model == nil && probe.rows[title] != nil && host.presentedViewController == nil
+            }
             XCTAssertEqual(model.sessionState.query, "夜无疆")
             XCTAssertEqual(model.sessionState.scope, .all)
             XCTAssertEqual(model.sessionState.runID, session)

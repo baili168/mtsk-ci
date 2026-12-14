@@ -79,20 +79,6 @@ struct SourceDetailView: View {
             .padding(.bottom, AppSpacing.small)
         }
         .background(InkPaper.pageCanvas)
-        .navigationTitle(viewModel.source.source.sourceName)
-        .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                NavigationLink {
-                    SourceDebuggerSettingsPage(container: container, sourceAlias: viewModel.source.alias)
-                } label: {
-                    Image(systemName: "ladybug")
-                }
-                .accessibilityLabel("调试当前书源")
-                .accessibilityIdentifier("source.detail.debugger")
-            }
-        }
         .task {
             if let source = await container.xbsSourceRegistry.xbsSource(alias: viewModel.source.alias) {
                 sharingSource = source

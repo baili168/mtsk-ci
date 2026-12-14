@@ -45,6 +45,12 @@ struct BookDetailView: View {
     @State private var bookshelfNotice: String?
     @AppStorage(BookshelfCustomGroups.storageKey) private var bookshelfGroupsJSON = ""
     @State private var activeReader: ActiveReader?
+    @State private var presentedCatalog: CatalogPresentation?
+
+    private struct CatalogPresentation: Identifiable {
+        let list: ChapterListViewModel
+        var id: ObjectIdentifier { ObjectIdentifier(list) }
+    }
     @State private var isOpeningReader = false
     @State private var isMediaCatalogPresented = false
     @State private var pendingCatalogChapter: ChapterItem?
@@ -291,7 +297,10 @@ struct BookDetailView: View {
             }
             activeReader = .comic(ComicReaderBootstrapView.switchedContext(from: prepared))
         }
-        .compatibleNavigationDestination(item: $activeReader) { presentation in
+        .fullScreenCover(item: $presentedCatalog) { catalog in
+            CompatibleNavigationRoot { ChapterListView(viewModel: catalog.list) }
+        }
+        .readingFlowDestination(item: $activeReader) { presentation in
             switch presentation {
             case .text(let vm):
                 ReaderView(viewModel: vm)
@@ -623,9 +632,7 @@ struct BookDetailView: View {
 
             if let chapterListViewModel = viewModel.chapterListViewModel,
                viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
-                NavigationLink {
-                    ChapterListView(viewModel: chapterListViewModel)
-                } label: {
+                catalogLink(chapterListViewModel) {
                     catalogIcon
                 }
                 .buttonStyle(AppPressableButtonStyle())
@@ -870,9 +877,7 @@ struct BookDetailView: View {
 
             if let chapterListViewModel = viewModel.chapterListViewModel,
                viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
-                NavigationLink {
-                    ChapterListView(viewModel: chapterListViewModel)
-                } label: {
+                catalogLink(chapterListViewModel) {
                     Image(systemName: "list.bullet.indent")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(InkPaper.ink)
@@ -970,14 +975,23 @@ struct BookDetailView: View {
         .accessibilityHidden(true)
     }
 
+    @ViewBuilder
+    private func catalogLink<Label: View>(_ list: ChapterListViewModel, @ViewBuilder label: () -> Label) -> some View {
+        if #available(iOS 17, *) {
+            NavigationLink { ChapterListView(viewModel: list) } label: { label() }
+        } else {
+            Button { presentedCatalog = CatalogPresentation(list: list) } label: {
+                label().contentShape(Rectangle())
+            }
+        }
+    }
+
     /// 「目录 共 N 章」标题 + 带序号的章节卡片（只用已缓存的目录，不额外发起网络请求）。
     @ViewBuilder
     private func inkCatalogBlock(detail: BookDetailModel) -> some View {
         if let list = viewModel.chapterListViewModel,
            viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
-            NavigationLink {
-                ChapterListView(viewModel: list)
-            } label: {
+            catalogLink(list) {
                 InkDetailCatalogCard(list: list, progress: viewModel.currentProgress,
                                      latestTitle: detail.lastChapterTitle, conversionMode: effectiveFanjianMode)
             }
@@ -1231,9 +1245,7 @@ struct BookDetailView: View {
             }
             if viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
                 if let chapterListViewModel = viewModel.chapterListViewModel {
-                    NavigationLink {
-                        ChapterListView(viewModel: chapterListViewModel)
-                    } label: {
+                    catalogLink(chapterListViewModel) {
                         detailNavigationRow(
                             title: "查看所有目录",
                             subtitle: detail.lastChapterTitle.flatMap { $0.isEmpty ? nil : ChineseConverter.convert($0, mode: effectiveFanjianMode) }

@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct SiteManagerReplicaView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: SourceLibraryViewModel
     var onImportDismissed: () -> Void = {}
@@ -33,7 +32,7 @@ struct SiteManagerReplicaView: View {
     @State private var xiangseExportCandidates: [SourceSummary]?
     @State private var isSourceExporterPresented = false
     @State private var deleteConfirmation: SiteDeleteConfirmation?
-    @State private var selectedDetailSource: StoredSource?
+    @State private var selectedDetailSource: SourceSummary?
     @State private var isCheckSheetPresented = false
     @State private var isDisableSearchFailingConfirmPresented = false
     @State private var isDisableRedundantMirrorsConfirmPresented = false
@@ -54,7 +53,6 @@ struct SiteManagerReplicaView: View {
                     totalCount: snapshot.displayedSiteCount,
                     // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
                     enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
-                    onBack: { dismiss() },
                     onImport: { isImportPresented = true },
                     moreMenu: { siteMoreMenuContent }
                 )
@@ -90,7 +88,8 @@ struct SiteManagerReplicaView: View {
                             searchFailingAliases: viewModel.searchFailingAliases,
                             bottomPadding: siteListBottomPadding,
                             onTap: { summary in
-                                Task { selectedDetailSource = await viewModel.loadSource(summary) }
+                                guard selectedDetailSource == nil else { return }
+                                selectedDetailSource = summary
                             },
                             onToggleEnabled: { source in
                                 Task { await viewModel.setSourcesEnabled([source], enabled: !source.isEnabled) }
@@ -135,18 +134,7 @@ struct SiteManagerReplicaView: View {
                     .onAppear { onImportPresentationChanged(true) }
             }
             .onDisappear { onImportPresentationChanged(false) }
-            .sheet(item: $selectedDetailSource) { source in
-                CompatibleNavigationRoot {
-                    SourceDetailView(viewModel: viewModel.makeSourceDetailViewModel(source: source))
-                        .toolbar {
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                Button("关闭") {
-                                    selectedDetailSource = nil
-                                }
-                            }
-                        }
-                }
-            }
+            .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
 
             .sheet(isPresented: $isCheckSheetPresented) {
                 SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
@@ -176,6 +164,12 @@ struct SiteManagerReplicaView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 14)
                 .transition(.appMoveFade(edge: .bottom))
+            }
+
+            if !isImportPresented, let progress = viewModel.importProgress {
+                ProgressView(progress)
+                    .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.bottom, 26)
             }
 
             if let toastMessage {
@@ -349,6 +343,14 @@ struct SiteManagerReplicaView: View {
 
     @ViewBuilder
     private var siteMoreMenuContent: some View {
+        Button {
+            Task { await viewModel.updateAllSubscriptions() }
+        } label: {
+            Label("一键更新全部订阅", systemImage: "arrow.clockwise.circle")
+        }
+        .disabled(viewModel.isImporting || viewModel.importPreview != nil)
+        .accessibilityIdentifier("source.subscriptions.updateAll")
+
         Button {
             exportActionTargets()
         } label: {

@@ -16,7 +16,15 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests)
     ;;
   search)
-    SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests -only-testing:mtskUITests/SearchDetailFlowSmokeTests -only-testing:mtskTests/HostedSearchTests)
+    UNIT_SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests
+                -only-testing:mtskTests/ChapterBodyTitleTests
+                -only-testing:mtskTests/SourceSubscriptionTests
+                -only-testing:mtskTests/SourceBatchImportTests)
+    UI_SCOPE=(-only-testing:mtskUITests/SearchDetailFlowSmokeTests
+              -only-testing:mtskUITests/SourceDetailNavigationUITests
+              -only-testing:mtskUITests/SourceImportSmokeTests)
+    HOSTED_SCOPE=-only-testing:mtskTests/HostedSearchTests
+    SCOPE=("${UNIT_SCOPE[@]}" "${UI_SCOPE[@]}" "$HOSTED_SCOPE")
     ;;
   live)
     # Keep the live network path to one deterministic test class; overriding
@@ -140,7 +148,8 @@ if [[ "$MODE" == "search" ]]; then
   # The iOS 16 runner can become stale during the long first compilation.
   # Reboot before exercising the state tests, then isolate UI runner startup.
   reboot_simulator "after build-for-testing, before search state tests"
-  run_tests_without_building "$result_dir/state.xcresult" build/import.log "${SCOPE[0]}"
+  unit_status=0
+  run_tests_without_building "$result_dir/state.xcresult" build/import.log "${UNIT_SCOPE[@]}" || unit_status=$?
 
   # Only the hosted target receives these arguments. XCUITest launches its own fixtures.
   python3 - "$XCTESTRUN" <<'PY'
@@ -169,7 +178,7 @@ PY
     trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
   fi
   hosted_status=0
-  run_tests_without_building "$result_dir/hosted.xcresult" build/import.log "${SCOPE[2]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 120 || hosted_status=$?
+  run_tests_without_building "$result_dir/hosted.xcresult" build/import.log "$HOSTED_SCOPE" -test-timeouts-enabled YES -default-test-execution-time-allowance 120 || hosted_status=$?
   grep -Fq "Test Case '-[mtskTests.HostedSearchTests testStreamFinishResubmitAndNavigateAcrossPages]' passed" build/import.log || hosted_status=65
   XCTESTRUN="$original_plan"
   open -a Simulator --args -CurrentDeviceUDID "$SIMULATOR" || echo 'Simulator.app unavailable, continuing headless'
@@ -178,7 +187,7 @@ PY
   for attempt in 1 2; do
     printf '\n=== Search UI attempt %s ===\n' "$attempt" | tee -a build/import.log
     ui_log="$result_dir/ui-$attempt.log"
-    if run_tests_without_building "$result_dir/ui-$attempt.xcresult" "$ui_log" "${SCOPE[1]}" | tee -a build/import.log; then
+    if run_tests_without_building "$result_dir/ui-$attempt.xcresult" "$ui_log" "${UI_SCOPE[@]}" | tee -a build/import.log; then
       break
     else
       status=$?
@@ -191,7 +200,11 @@ PY
     fi
     reboot_simulator "before the single UI runner startup retry"
   done
+  if [[ $unit_status != 0 ]]; then exit "$unit_status"; fi
   if [[ $hosted_status != 0 ]]; then exit "$hosted_status"; fi
+  for suite in "${UNIT_SCOPE[@]}" "${UI_SCOPE[@]}"; do
+    grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
+  done
 else
   run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}" \
     -retry-tests-on-failure -test-iterations 2

@@ -18,24 +18,6 @@ final class HostedSearchProbe {
 }
 #endif
 
-private extension View {
-    @ViewBuilder
-    func searchDetailDestination<Detail: View>(
-        item: Binding<SearchBookItem?>,
-        @ViewBuilder destination: @escaping (SearchBookItem) -> Detail
-    ) -> some View {
-        if #available(iOS 17, *) {
-            compatibleNavigationDestination(item: item, destination: destination)
-        } else {
-            // iOS 16.2 can keep laying out the search grid indefinitely when
-            // pushing a second destination on the stack that presented search.
-            fullScreenCover(item: item) { book in
-                CompatibleNavigationRoot { destination(book) }
-            }
-        }
-    }
-}
-
 private struct SearchBackButton: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -164,7 +146,7 @@ struct SearchView<Detail: View>: View {
         .overlay(alignment: .topLeading) {
             searchSubmissionSignal
         }
-        .searchDetailDestination(item: $activeDetailItem) { item in
+        .readingFlowDestination(item: $activeDetailItem) { item in
             detailFactory(item)
                 .onAppear {
                     // The destination is now on screen. Let SwiftUI finish
