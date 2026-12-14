@@ -63,7 +63,7 @@ xcodebuild build-for-testing "${COMMON[@]}" \
   -derivedDataPath build/TestDerivedData \
   2>&1 | tee build/build-for-testing.log
 
-XCTESTRUN="$(find build/TestDerivedData/Build/Products -name '*.xctestrun' | head -n 1)"
+XCTESTRUN="$(find build/TestDerivedData/Build/Products -name 'mtsk-FeedbackAudit_*.xctestrun' | head -n 1)"
 if [[ -z "$XCTESTRUN" ]]; then
   echo "build-for-testing produced no .xctestrun" >&2
   exit 1
@@ -121,7 +121,7 @@ sample_search_stalls() {
   local previous='' tap log=build/import.log pid count=0
   while (( count < 6 )); do
     sleep 5
-    tap=$(awk '/Tap "search.result\./ { line=NR } /detail.back.button|Test Case / { line=0 } END { print line+0 }' "$log")
+    tap=$(awk '/Tap "search.result\.|Hosted selection / { line=NR } /detail.back.button|Hosted completed detail visible|Test Case / { line=0 } END { print line+0 }' "$log")
     if [[ "$tap" != 0 && "$tap" != "$previous" ]] && (( $(date +%s) - $(stat -f %m "$log") >= 8 )); then
       pid=$(pgrep -f '/mtsk.app/mtsk( |$)' | head -n 1) || continue
       previous=$tap
@@ -154,24 +154,27 @@ if not targets:
 for target in targets:
     if target.get('IsUITestBundle'):
         continue
-    target.setdefault('CommandLineArguments', []).extend(['-ui-test-reading-fixture', '-ui-test-search-multi-source-finish', '-ui-test-search-manual-pagination'])
+    args = target.setdefault('CommandLineArguments', [])
+    for arg in ['-ui-test-reading-fixture', '-ui-test-search-multi-source-finish', '-ui-test-search-manual-pagination']:
+        if arg not in args:
+            args.append(arg)
 # __TESTROOT__ is relative to this file.
 path.with_name('hosted.xctestrun').write_bytes(plistlib.dumps(plan))
 PY
   original_plan="$XCTESTRUN"
   XCTESTRUN="$(dirname "$original_plan")/hosted.xctestrun"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    sample_search_stalls &
+    sampler_pid=$!
+    trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
+  fi
   hosted_status=0
   run_tests_without_building "$result_dir/hosted.xcresult" build/import.log "${SCOPE[2]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 120 || hosted_status=$?
   grep -Fq "Test Case '-[mtskTests.HostedSearchTests testStreamFinishResubmitAndNavigateAcrossPages]' passed" build/import.log || hosted_status=65
   XCTESTRUN="$original_plan"
   open -a Simulator --args -CurrentDeviceUDID "$SIMULATOR" || echo 'Simulator.app unavailable, continuing headless'
   xcrun simctl bootstatus "$SIMULATOR" -b
-  xcrun simctl io "$SIMULATOR" screenshot "$result_dir/before-ui.png"
-  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    sample_search_stalls &
-    sampler_pid=$!
-    trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
-  fi
+  xcrun simctl io "$SIMULATOR" screenshot "$result_dir/before-ui.png" || echo 'Screenshot unavailable'
   for attempt in 1 2; do
     printf '\n=== Search UI attempt %s ===\n' "$attempt" | tee -a build/import.log
     ui_log="$result_dir/ui-$attempt.log"

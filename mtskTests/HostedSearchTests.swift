@@ -24,16 +24,27 @@ final class HostedSearchTests: XCTestCase {
             userDefaults: defaults, logger: container.logger)
         model.scope = .all
         model.resultFilterMode = .noFilter
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func activeScene() -> UIWindowScene? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .filter { $0.activationState == .foregroundActive }
+            return scenes.first { $0.windows.contains(where: { $0.isKeyWindow }) } ?? scenes.first
+        }
+        try await until("active app scene") { activeScene() != nil }
+        let scene = try XCTUnwrap(activeScene())
         let original = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         let probe = HostedSearchProbe()
         let detail = DetailState()
-        let host = UIHostingController(rootView: SearchHost(model: model, container: container, probe: probe, detail: detail)
+        let route = SearchRoute()
+        let host = UIHostingController(rootView: SearchHost(model: model, container: container, probe: probe, detail: detail, route: route)
             .environmentObject(container).environmentObject(container.sourceAuthCoordinator))
+        window.frame = scene.coordinateSpace.bounds
         window.rootViewController = host
         window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        print("Hosted window \(window.bounds) scene=\(scene.activationState.rawValue)")
         defer {
+            print("Hosted end visible=\(probe.visible) submissions=\(probe.submissions) rows=\(probe.rows.keys.sorted()) results=\(model.results.map(\.bookName)) reports=\(model.reports.count) diagnostic=\(model.lastSessionDiagnostic ?? "none") error=\(model.errorMessage ?? "none")")
             window.isHidden = true
             window.rootViewController = nil
             original?.makeKey()
@@ -42,7 +53,16 @@ final class HostedSearchTests: XCTestCase {
             detail.close = nil
             model.cancelSearch()
         }
-        try await until("streamed row") { model.isSearching && probe.rows["夜无疆"] != nil }
+        try await until("root mounted") {
+            route.mounted && host.view.window === window && !host.view.bounds.isEmpty && window.isKeyWindow && !window.isHidden
+        }
+        await Task.yield()
+        route.query = "夜无疆"
+        try await until("search page appeared") { probe.visible }
+        try await until("search started") { model.isSearching || probe.submissions > 0 }
+        try await until("first source delivered results") { !model.results.isEmpty }
+        try await until("streamed row or completion") { probe.streamedTitles.contains("夜无疆") || probe.submissions > 0 }
+        XCTAssertTrue(probe.streamedTitles.contains("夜无疆"), "No matching row appeared during streaming")
         try await until("all five sources finished") { probe.submissions == 1 && !model.isSearching }
         XCTAssertEqual(model.successfulSourceCount, 5)
         let names = Set(model.results.map(\.bookName))
@@ -62,7 +82,7 @@ final class HostedSearchTests: XCTestCase {
             }
             try await until("row visible \(title)") { probe.visible && probe.rows[title] != nil }
             let select = try XCTUnwrap(probe.rows[title])
-            print("Hosted selection \(title)")
+            NSLog("Hosted selection %@", title)
             select()
             try await until("detail visible \(title)") { !probe.visible && detail.model?.item.bookName == title }
             try await until("detail loaded \(title)") { detail.model?.report?.success == true && detail.model?.detail?.title == title }
@@ -94,16 +114,22 @@ final class HostedSearchTests: XCTestCase {
     var close: (() -> Void)?
 }
 
+@MainActor private final class SearchRoute: ObservableObject {
+    var mounted = false
+    @Published var query: String?
+}
+
 private struct SearchHost: View {
     let model: SearchViewModel
     let container: DependencyContainer
     let probe: HostedSearchProbe
     let detail: DetailState
-    @State private var route: String?
+    @ObservedObject var route: SearchRoute
     var body: some View {
         CompatibleNavigationRoot {
-            Color.clear.onAppear { route = "夜无疆" }
-                .compatibleNavigationDestination(item: $route) { query in
+            Text("Search test root").onAppear { route.mounted = true }
+                .hidesNavigationBarCompat(isNavigationRoot: true)
+                .compatibleNavigationDestination(item: $route.query) { query in
                     searchPage(query)
                 }
         }

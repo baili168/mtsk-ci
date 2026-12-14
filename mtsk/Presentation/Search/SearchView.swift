@@ -11,6 +11,7 @@ import SwiftUI
 @MainActor
 final class HostedSearchProbe {
     var rows: [String: () -> Void] = [:]
+    var streamedTitles: Set<String> = []
     var resubmit: (() -> Void)?
     var submissions = 0
     var visible = false
@@ -633,7 +634,10 @@ struct SearchView<Detail: View>: View {
                         .buttonStyle(AppRowHighlightButtonStyle())
                         .accessibilityIdentifier("search.result.\(item.bookName)")
                         #if DEBUG && targetEnvironment(simulator)
-                        .onAppear { hostedProbe?.rows[item.bookName] = select }
+                        .onAppear {
+                            hostedProbe?.rows[item.bookName] = select
+                            if viewModel.isSearching { hostedProbe?.streamedTitles.insert(item.bookName) }
+                        }
                         .onDisappear { hostedProbe?.rows[item.bookName] = nil }
                         #endif
 
