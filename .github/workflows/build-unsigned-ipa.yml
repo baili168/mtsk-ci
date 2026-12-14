@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: unsigned-ipa-${{ github.ref }}
+  group: ${{ inputs.mode == 'search' && 'search-modern' || 'unsigned-ipa' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -49,9 +49,12 @@ jobs:
         with:
           name: source-import-diagnostics-${{ github.run_number }}
           path: |
+            build/simulator-environment.log
             build/build-for-testing.log
             build/import.log
             build/import.xcresult/
+            build/search-results.*/**
+            build/search-samples/
           if-no-files-found: warn
           retention-days: 7
 
@@ -150,9 +153,12 @@ jobs:
         with:
           name: source-import-diagnostics-${{ github.run_number }}
           path: |
+            build/simulator-environment.log
             build/build-for-testing.log
             build/import.log
             build/import.xcresult/
+            build/search-results.*/**
+            build/search-samples/
           if-no-files-found: warn
           retention-days: 7
 

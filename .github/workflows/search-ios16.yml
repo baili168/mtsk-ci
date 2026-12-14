@@ -18,7 +18,7 @@ concurrency:
 jobs:
   search:
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       MTSK_SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-16-2
@@ -58,5 +58,7 @@ jobs:
             build/build-for-testing.log
             build/import.log
             build/import.xcresult/
+            build/search-results.*/**
+            build/search-samples/
           if-no-files-found: warn
           retention-days: 7

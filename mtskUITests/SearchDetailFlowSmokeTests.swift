@@ -19,7 +19,7 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
     private static let standardReaderTapZones = "2,2,3,2,1,3,3,3,3"
 
     @MainActor
-    func testClassicThemeSearchDetailCatalogReaderRoundTrip() {
+    func testThemeClassicSearchDetailCatalogReaderRoundTrip() {
         runFullFlow(themeCase(named: "classic"))
     }
 
@@ -333,8 +333,7 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         // accessibility frame. The fixture pins this center zone to the menu.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.50)).tap()
         let readerBack = app.buttons["reader.back.button"].firstMatch
-        waitReaderBack(readerBack, in: app)
-        readerBack.tap()
+        tapReaderBack(readerBack, in: app)
         tap(app.buttons["chapter.list.back.button"].firstMatch, "catalogue back after reader")
         tapDetailBack(app)
         waitForResult(app)
@@ -344,21 +343,26 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    private func waitReaderBack(_ element: XCUIElement, in app: XCUIApplication) {
+    private func tapReaderBack(_ element: XCUIElement, in app: XCUIApplication) {
+        // During the toolbar slide-in XCTest can report a visible button as
+        // non-hittable. Tap its actual on-screen center once and verify the pop.
         let window = app.windows.firstMatch
         let ready = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 guard element.exists else { return false }
                 let frame = element.frame
-                let windowFrame = window.frame
-                guard frame.width > 0, frame.height > 0,
-                      windowFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
-                return element.isHittable
+                return !frame.isEmpty && window.frame.contains(frame) && frame.minY > 0
             },
             object: nil
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed,
-                       "Reader back button must be visible inside the app window")
+        guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
+            XCTFail("Reader back button did not appear inside the app window")
+            return
+        }
+        let frame = element.frame
+        let bounds = window.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
     }
 
     private func wait(_ element: XCUIElement, _ context: String, timeout: TimeInterval = 12) {

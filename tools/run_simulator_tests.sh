@@ -91,25 +91,82 @@ PY
 }
 if [[ "$MODE" == "live" ]]; then set_live_flag 1; else set_live_flag 0; fi
 
+reboot_simulator() {
+  local reason="$1"
+  {
+    printf '\n=== Reboot simulator: %s ===\n' "$reason"
+    xcrun simctl shutdown "$SIMULATOR"
+    xcrun simctl bootstatus "$SIMULATOR" -b
+  } 2>&1 | tee -a build/simulator-environment.log
+}
+
 run_tests_without_building() {
+  local result_bundle="$1"
+  local test_log="$2"
+  shift 2
   xcodebuild test-without-building \
     -xctestrun "$XCTESTRUN" \
     -destination "platform=iOS Simulator,id=$SIMULATOR" \
-    "${SCOPE[@]}" \
-    -parallel-testing-enabled NO \
     "$@" \
-    -resultBundlePath build/import.xcresult \
+    -parallel-testing-enabled NO \
+    -resultBundlePath "$result_bundle" \
     ONLY_ACTIVE_ARCH=YES \
     DEVELOPMENT_TEAM= \
-    2>&1 | tee build/import.log
+    2>&1 | tee -a "$test_log"
+}
+
+# On CI, capture the simulator app during a prolonged stall after tapping a
+# result. This diagnostic never launches the runner or changes test outcomes.
+sample_search_stalls() {
+  local previous='' tap log=build/import.log pid count=0
+  while (( count < 6 )); do
+    sleep 5
+    tap=$(awk '/Tap "search.result\./ { line=NR } /detail.back.button|Test Case / { line=0 } END { print line+0 }' "$log")
+    if [[ "$tap" != 0 && "$tap" != "$previous" ]] && (( $(date +%s) - $(stat -f %m "$log") >= 8 )); then
+      pid=$(pgrep -f '/mtsk.app/mtsk( |$)' | head -n 1) || continue
+      previous=$tap
+      count=$((count + 1))
+      mkdir -p build/search-samples
+      sample "$pid" 2 10 -file "build/search-samples/tap-$tap.txt" || true
+    fi
+  done
 }
 
 if [[ "$MODE" == "search" ]]; then
-  # Report the first attempt; XCTest rejects -test-iterations 1 and retries
-  # would hide a real search regression.
-  run_tests_without_building
+  # A reused workspace may already have result bundles. xcodebuild requires
+  # fresh paths, so retain prior attempts under their own directories.
+  result_dir=$(mktemp -d build/search-results.XXXXXX)
+
+  # The iOS 16 runner can become stale during the long first compilation.
+  # Reboot before exercising the state tests, then isolate UI runner startup.
+  reboot_simulator "after build-for-testing, before search state tests"
+  run_tests_without_building "$result_dir/state.xcresult" build/import.log "${SCOPE[0]}"
+
+  reboot_simulator "between search state tests and UI tests"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    sample_search_stalls &
+    sampler_pid=$!
+    trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
+  fi
+  for attempt in 1 2; do
+    printf '\n=== Search UI attempt %s ===\n' "$attempt" | tee -a build/import.log
+    ui_log="$result_dir/ui-$attempt.log"
+    if run_tests_without_building "$result_dir/ui-$attempt.xcresult" "$ui_log" "${SCOPE[1]}" | tee -a build/import.log; then
+      break
+    else
+      status=$?
+    fi
+    # Retry only a pre-test connection failure. Preserve every result bundle.
+    if [[ $attempt == 2 || $status != 65 ]] ||
+       ! grep -Eq 'mtskUITests-Runner .*The test runner hung before establishing connection\.' "$ui_log" ||
+       grep -Ei 'Test Case |Test Suite .SearchDetailFlowSmokeTests|XCTAssert|crash|event loop idle|signal [0-9]+' "$ui_log"; then
+      exit "$status"
+    fi
+    reboot_simulator "before the single UI runner startup retry"
+  done
 else
-  run_tests_without_building -retry-tests-on-failure -test-iterations 2
+  run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}" \
+    -retry-tests-on-failure -test-iterations 2
 fi
 
 # Real-network verification of the user-provided Y5 source. This runs in the
