@@ -52,7 +52,11 @@ final class SourceBatchImportTests: XCTestCase {
         ImportSourcesUseCase(
             validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
             repository: repository, logger: AppLogger(), xbsDecoder: XBSDecoder(),
-            jsSourceExtractor: JSSourceConfigExtractor(runtime: JSRuntime(environment: .current, cryptoBridge: CryptoBridge()))
+            // This suite checks file selection and import identity. The extractor's
+            // wall clock also includes queueing and cold JavaScriptCore setup on CI.
+            jsSourceExtractor: JSSourceConfigExtractor(
+                runtime: JSRuntime(environment: .current, cryptoBridge: CryptoBridge()), timeout: 30
+            )
         )
     }
 
