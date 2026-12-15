@@ -106,6 +106,8 @@ struct MeTabView: View {
             } footer: {
                 Text("经常看漫画或听书的用户可以偶尔清理一下，释放设备存储空间。")
             }
+
+            DiagnosticExportSection(logger: container.logger)
         }
         .appReadableListWidth()
         .compatibleNavigationDestination(item: $selectedDestination) { destination in
@@ -199,7 +201,7 @@ struct MeTabView: View {
                 CloudBackupPage(viewModel: viewModel, localLibrary: localLibrary)
                 #endif
             case .about:
-                AboutPage(viewModel: viewModel)
+                AboutPage()
             case .readingStats:
                 ReadingStatsPage(viewModel: ReadingStatsViewModel(repository: container.readingStatsRepository))
             }
@@ -2300,43 +2302,7 @@ private let redJianDisclaimerText = """
 
 struct AboutPage: View {
     @Environment(\.openURL) private var openURL
-    @EnvironmentObject private var container: DependencyContainer
-    @ObservedObject var viewModel: MeViewModel
     @State private var isDisclaimerPresented = false
-    @State private var diagnosticPreview: AppLogger.DiagnosticExportPreview?
-    @State private var pendingDiagnosticShareURL: URL?
-    @State private var pendingDiagnosticError: String?
-    @State private var shareErrorMessage: String?
-    @StateObject private var sharePresenter = SystemSharePresenter()
-    @State private var diagnosticExcludedCategories: Set<LogCategory> = []
-    @State private var diagnosticExcludingSensitive = false
-    @State private var isBuildingPreview = false
-    @State private var isXProfileActionPresented = false
-    @State private var didCopyXProfileLink = false
-
-    private let contactGroupURL = URL(string: "https://qm.qq.com/q/hnQ9sXO6Uo")!
-    private let developerGroupURL = URL(string: "https://qm.qq.com/q/izSWsOvSv0")!
-    private let appStoreURL = URL(string: "https://apps.apple.com/us/app/%E7%BA%A2%E7%AC%BA%E5%A2%A8%E8%AF%AD/id6768168121")!
-    private let sourceRepositoryURL = URL(string: "https://github.com/cloudmantou/mtsk-open-source")!
-    private let bilibiliProfileURL = URL(string: "https://space.bilibili.com/275649236?spm_id_from=333.1007.0.0")!
-
-    private var feedbackPageURL: URL {
-        let base = URL(string: "https://cloudmantoua.top/post/hongjian-mtsk#feedback")!
-        guard var components = URLComponents(string: "https://cloudmantoua.top/post/hongjian-mtsk") else { return base }
-        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        let versionParam = buildNumber.isEmpty ? shortVersion : "\(shortVersion)（\(buildNumber)）"
-        let device = UIDevice.current
-        let envParam = "\(device.model) / \(device.systemName) \(device.systemVersion)"
-        components.queryItems = [
-            URLQueryItem(name: "appVersion", value: versionParam),
-            URLQueryItem(name: "environment", value: envParam),
-        ]
-        components.fragment = "feedback"
-        return components.url ?? base
-    }
-    @State private var showsAnnouncement = false
-    private let xProfileURL = URL(string: "https://x.com/cloud8813942671")!
 
     private var appShortVersionText: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
@@ -2366,145 +2332,36 @@ struct AboutPage: View {
                     Text(appVersionText)
                         .appFont(size: 18)
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("about.version")
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, AppSpacing.large)
             }
 
-            actionRow("意见反馈", subtitle: String(localized: "直达红笺墨语反馈页，查看回复与处理进度"))
-            actionRow("版本更新", subtitle: String(localized: "前往官方网站查看更新"))
-            Button {
-                showsAnnouncement = true
-            } label: {
-                HStack {
-                    Text("公告")
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
+            Section {
+                actionRow("隐私政策") { openURL(AppAnnouncements.privacyPolicyURL) }
+                    .accessibilityIdentifier("about.privacy")
+                actionRow("用户协议") { openURL(AppAnnouncements.termsOfServiceURL) }
+                    .accessibilityIdentifier("about.terms")
+                actionRow("免责申明") { isDisclaimerPresented = true }
+                    .accessibilityIdentifier("about.disclaimer")
             }
-            .accessibilityIdentifier("about.announcement")
-            actionRow("官方网站", subtitle: AppAnnouncements.officialWebsiteURL.absoluteString)
-            actionRow("GitHub 源码仓库", subtitle: "cloudmantou/mtsk-open-source")
-                .accessibilityIdentifier("about.sourceRepository")
-            actionRow("App Store（美区）")
-                .accessibilityIdentifier("about.usAppStore")
-            actionRow(
-                "在 X 上关注开发者",
-                subtitle: didCopyXProfileLink
-                    ? String(localized: "链接已复制 · @cloud8813942671")
-                    : String(localized: "获取更新动态与开发进展 · @cloud8813942671"),
-                subtitleLineLimit: 2
-            )
-            .accessibilityIdentifier("about.xProfile")
-            actionRow("在哔哩哔哩关注开发者")
-                .accessibilityIdentifier("about.bilibiliProfile")
-            actionRow("红笺墨语开发交流群", subtitle: String(localized: "点击加入 QQ 群聊"))
-                .accessibilityIdentifier("about.developerGroup")
-            actionRow("联系我们", subtitle: String(localized: "点击链接加入群聊【红笺墨语】"))
-            actionRow("发送日志", subtitle: String(localized: "预览确认后导出最近日志与书源回放记录"))
-            actionRow("分享 App")
-            actionRow("隐私政策")
-            actionRow("用户协议")
-            actionRow("免责声明")
         }
+        .accessibilityIdentifier("about.list")
         .appReadableListWidth()
         .listStyle(.insetGrouped)
         .inkScrollBackground()
         .navigationTitle("关于我们")
-        .sheet(isPresented: $showsAnnouncement) {
-            NavigationView {
-                AnnouncementPage()
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("完成") { showsAnnouncement = false }
-                        }
-                    }
-            }
-            .navigationViewStyle(.stack)
-        }
-        .background(SystemShareAnchor(presenter: sharePresenter).frame(width: 0, height: 0))
-        .confirmationDialog("在 X 上关注开发者", isPresented: $isXProfileActionPresented, titleVisibility: .visible) {
-            Button("打开 X 主页") {
-                openURL(xProfileURL) { accepted in
-                    if !accepted {
-                        shareErrorMessage = String(localized: "无法打开 X 主页，请复制链接后在浏览器中访问。")
-                    }
-                }
-            }
-            Button("复制链接") {
-                UIPasteboard.general.string = xProfileURL.absoluteString
-                didCopyXProfileLink = true
-            }
-            Button("取消", role: .cancel) { }
-        } message: {
-            Text(xProfileURL.absoluteString)
-        }
         .sheet(isPresented: $isDisclaimerPresented) {
             DisclaimerSheet()
         }
-        .sheet(
-            isPresented: Binding(
-                get: { diagnosticPreview != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        diagnosticPreview = nil
-                    }
-                }
-            ),
-            onDismiss: {
-                if let url = pendingDiagnosticShareURL {
-                    pendingDiagnosticShareURL = nil
-                    presentShare(items: [url], diagnostic: true)
-                } else if let error = pendingDiagnosticError {
-                    pendingDiagnosticError = nil
-                    shareErrorMessage = error
-                }
-            }
-        ) {
-            if let preview = diagnosticPreview {
-                DiagnosticPreviewSheet(
-                    preview: preview,
-                    excludedCategories: $diagnosticExcludedCategories,
-                    excludingSensitive: $diagnosticExcludingSensitive,
-                    onConfirm: confirmDiagnosticShare,
-                    onCancel: { diagnosticPreview = nil }
-                )
-            }
-        }
-        .alert("提示", isPresented: Binding(
-            get: { shareErrorMessage != nil },
-            set: { if !$0 { shareErrorMessage = nil } }
-        )) {
-            Button("知道了", role: .cancel) { shareErrorMessage = nil }
-        } message: {
-            Text(shareErrorMessage ?? "")
-        }
-        .pageLifecycleLog("AboutPage") {
-            "disclaimerPresented=\(isDisclaimerPresented), diagnosticPreviewPresented=\(diagnosticPreview != nil)"
-        }
+        .pageLifecycleLog("AboutPage")
     }
 
-    private func actionRow(_ title: String, subtitle: String? = nil, subtitleLineLimit: Int = 1) -> some View {
-        Button {
-            guard !isBuildingPreview, !sharePresenter.isBusy,
-                  diagnosticPreview == nil, pendingDiagnosticShareURL == nil else { return }
-            handleAction(title)
-        } label: {
+    private func actionRow(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    // `title` doubles as the action key in handleAction; only the label is localized.
-                    Text(LocalizedStringKey(title))
-                        .foregroundStyle(.primary)
-                    if let subtitle {
-                        Text(subtitle)
-                            .appFont(size: 13)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(subtitleLineLimit)
-                    }
-                }
+                Text(title).foregroundStyle(.primary)
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
@@ -2514,97 +2371,6 @@ struct AboutPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(AppRowHighlightButtonStyle())
-    }
-
-    private func handleAction(_ title: String) {
-        switch title {
-        case "在 X 上关注开发者":
-            isXProfileActionPresented = true
-        case "官方网站":
-            openURL(AppAnnouncements.officialWebsiteURL)
-        case "GitHub 源码仓库":
-            openURL(sourceRepositoryURL)
-        case "App Store（美区）":
-            openURL(appStoreURL)
-        case "在哔哩哔哩关注开发者":
-            openURL(bilibiliProfileURL)
-        case "红笺墨语开发交流群":
-            openURL(developerGroupURL)
-        case "联系我们":
-            openURL(contactGroupURL)
-        case "意见反馈":
-            openURL(feedbackPageURL)
-        case "隐私政策":
-            openURL(AppAnnouncements.privacyPolicyURL)
-        case "用户协议":
-            openURL(AppAnnouncements.termsOfServiceURL)
-        case "免责声明":
-            isDisclaimerPresented = true
-        case "发送日志":
-            buildDiagnosticPreview()
-        case "版本更新":
-            openURL(AppAnnouncements.officialWebsiteURL)
-        case "分享 App":
-            presentShare(items: [
-                "红笺墨语 \(appShortVersionText)",
-                AppAnnouncements.officialWebsiteURL
-            ])
-        default:
-            break
-        }
-    }
-
-    /// 先搭预览快照再弹确认页；快照构建在后台线程，不卡 UI。
-    private func buildDiagnosticPreview() {
-        guard !isBuildingPreview else { return }
-        isBuildingPreview = true
-        diagnosticExcludedCategories = []
-        diagnosticExcludingSensitive = false
-        let logger = container.logger
-        Task {
-            let preview = await Task.detached(priority: .userInitiated) {
-                logger.buildExportPreview()
-            }.value
-            await MainActor.run {
-                isBuildingPreview = false
-                if !preview.hasExportableContent {
-                    shareErrorMessage = String(localized: "暂无可导出的日志。")
-                } else {
-                    diagnosticPreview = preview
-                }
-            }
-        }
-    }
-
-    /// 预览页确认后才真正导出并调起系统分享。
-    private func confirmDiagnosticShare() {
-        guard diagnosticPreview != nil else { return }
-        container.logger.log("diagnostic share preview confirmed", category: .diagnostic)
-        do {
-            let url = try container.logger.exportDiagnosticLog(
-                excludingCategories: diagnosticExcludedCategories,
-                excludingSensitive: diagnosticExcludingSensitive
-            )
-            pendingDiagnosticShareURL = url
-            diagnosticPreview = nil
-        } catch {
-            pendingDiagnosticError = String(localized: "日志导出失败：\(error.localizedDescription)")
-            diagnosticPreview = nil
-        }
-    }
-
-    private func presentShare(items: [Any], diagnostic: Bool = false) {
-        sharePresenter.present(items: items) { result in
-            switch result {
-            case .dismissed:
-                if diagnostic {
-                    container.logger.log("diagnostic share dismissed", category: .diagnostic)
-                }
-            case .unavailable:
-                container.logger.log("system share unavailable: \(sharePresenter.failureReason ?? "unknown")", category: .diagnostic)
-                shareErrorMessage = String(localized: "暂时无法打开分享，请关闭其他弹窗后重试。")
-            }
-        }
     }
 }
 
@@ -2626,11 +2392,12 @@ private struct DisclaimerSheet: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
             .inkScrollBackground()
-            .navigationTitle("免责声明")
+            .navigationTitle("免责申明")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("知晓并同意") { dismiss() }
+                        .accessibilityIdentifier("about.disclaimer.done")
                         .buttonStyle(AppPressableButtonStyle())
                         .appFont(size: 16, weight: .medium)
                         .foregroundStyle(XiangseStyle.readerAccent)

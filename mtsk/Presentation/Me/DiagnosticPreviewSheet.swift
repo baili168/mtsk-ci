@@ -2,32 +2,100 @@
 //  DiagnosticPreviewSheet.swift
 //  mtsk
 //
-//  发送日志前的确认页：展示将要导出的条数/分类统计与前 100 行原文
-//  （敏感行标黄），用户可按分类剔除或一键剔除敏感行后再分享。
-//  不做全文编辑，删减 = 过滤维度。
+//  预览与导出共用一份本地快照，确认后才生成文件。
 //
 
 import SwiftUI
 
-struct DiagnosticPreviewSheet: View {
-    let preview: AppLogger.DiagnosticExportPreview
-    @Binding var excludedCategories: Set<LogCategory>
-    @Binding var excludingSensitive: Bool
-    var onConfirm: () -> Void
-    var onCancel: () -> Void
+struct DiagnosticExportSection: View {
+    let logger: AppLogger
+    @StateObject private var presenter = SystemSharePresenter()
+    @State private var preview: AppLogger.DiagnosticExportPreview?
+    @State private var preparing = false
+    @State private var pendingURL: URL?
+    @State private var errorMessage: String?
 
     var body: some View {
+        Section {
+            Button(action: prepare) {
+                HStack {
+                    Label("导出诊断日志", systemImage: "doc.text.magnifyingglass")
+                    Spacer()
+                    if preparing { ProgressView() }
+                }
+            }
+            .accessibilityIdentifier("settings.diagnostics.export")
+            .disabled(preparing || preview != nil || pendingURL != nil || presenter.isBusy)
+            .background(SystemShareAnchor(presenter: presenter).frame(width: 0, height: 0))
+            .sheet(item: $preview, onDismiss: shareIfConfirmed) { snapshot in
+                DiagnosticPreviewSheet(preview: snapshot, logger: logger) { url in
+                    pendingURL = url
+                    preview = nil
+                }
+            }
+            .alert("提示", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button("知道了", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        } header: {
+            Text("诊断与反馈")
+        } footer: {
+            Text("日志仅保存在本机，不会自动上传。")
+        }
+    }
+
+    private func prepare() {
+        guard !preparing, preview == nil, pendingURL == nil, !presenter.isBusy else { return }
+        preparing = true
+        Task { @MainActor in
+            let snapshot = await Task.detached(priority: .userInitiated) { [logger] in
+                logger.buildExportPreview()
+            }.value
+            preparing = false
+            if snapshot.hasExportableContent {
+                preview = snapshot
+            } else {
+                errorMessage = String(localized: "暂无可导出的日志。")
+            }
+        }
+    }
+
+    private func shareIfConfirmed() {
+        guard let url = pendingURL else { return }
+        pendingURL = nil
+        presenter.present(items: [url]) { result in
+            if case .unavailable = result {
+                errorMessage = String(localized: "暂时无法打开分享，请关闭其他弹窗后重试。")
+            }
+        }
+    }
+}
+
+private struct DiagnosticPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let preview: AppLogger.DiagnosticExportPreview
+    let logger: AppLogger
+    let onExport: (URL) -> Void
+    @State private var excludedCategories: Set<LogCategory> = []
+    @State private var excludingSensitive = true
+    @State private var exporting = false
+    @State private var exportFailed = false
+
+    var body: some View {
+        let selected = preview.selectedLines(excluding: excludedCategories, excludingSensitive: excludingSensitive)
         VStack(spacing: 0) {
             Capsule()
                 .fill(Color.secondary.opacity(0.4))
                 .frame(width: 36, height: 5)
                 .padding(.top, 10)
 
-            Text("发送前确认")
+            Text("导出前确认")
                 .appFont(size: 17, weight: .semibold)
                 .padding(.top, AppSpacing.small)
+                .accessibilityIdentifier("diagnostics.preview")
 
-            Text(summaryLine)
+            Text("已选 \(selected.count) / \(preview.totalCount) 条日志")
                 .appFont(size: 13)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -75,6 +143,7 @@ struct DiagnosticPreviewSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .accessibilityIdentifier("diagnostics.excludeSensitive")
                 } header: {
                     Text("敏感内容（\(preview.sensitiveCount) 行）")
                 }
@@ -101,8 +170,8 @@ struct DiagnosticPreviewSheet: View {
                     }
                 }
 
-                Section("原文前 \(min(preview.sample.count, 100)) 行") {
-                    ForEach(preview.sample) { line in
+                Section("最近 \(min(selected.count, 100)) 条") {
+                    ForEach(selected.suffix(100).reversed()) { line in
                         VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
                             HStack(spacing: 6) {
                                 Text("[\(line.level)]")
@@ -136,7 +205,7 @@ struct DiagnosticPreviewSheet: View {
                 }
 
                 Section {
-                    Text("将通过系统分享发送。日志包含书源地址与阅读记录，请勿发到公开群聊。")
+                    Text("日志可能包含书源和阅读记录，请仅分享给信任的人。")
                         .appFont(size: 12)
                         .foregroundStyle(.secondary)
                 }
@@ -144,32 +213,43 @@ struct DiagnosticPreviewSheet: View {
             .listStyle(.insetGrouped)
 
             HStack(spacing: AppSpacing.compact) {
-                Button("取消", action: onCancel)
+                Button("取消") { dismiss() }
                     .buttonStyle(AppSecondaryButtonStyle())
                     .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("diagnostics.cancel")
 
-                Button("确认发送", action: onConfirm)
-                    .buttonStyle(AppPrimaryButtonStyle())
-                    .frame(maxWidth: .infinity)
+                Button(action: export) {
+                    if exporting { ProgressView() } else { Label("导出并分享", systemImage: "square.and.arrow.up") }
+                }
+                .buttonStyle(AppPrimaryButtonStyle())
+                .frame(maxWidth: .infinity)
+                .disabled(selected.isEmpty && preview.crashReports.isEmpty && (excludingSensitive || !preview.hasReplayReport))
+                .accessibilityIdentifier("diagnostics.confirm")
             }
             .padding(.horizontal, AppSpacing.standard)
             .padding(.vertical, AppSpacing.compact)
             .background(InkPaper.pageCanvas)
         }
+        .disabled(exporting)
+        .interactiveDismissDisabled(exporting)
+        .alert("日志导出失败，请稍后重试。", isPresented: $exportFailed) {
+            Button("知道了", role: .cancel) { }
+        }
     }
 
-    private var summaryLine: String {
-        var parts = ["共 \(preview.totalCount) 条日志"]
-        if preview.sensitiveCount > 0 {
-            parts.append("\(preview.sensitiveCount) 条敏感")
+    private func export() {
+        guard !exporting else { return }
+        exporting = true
+        Task { @MainActor in
+            do {
+                let url = try await logger.exportDiagnosticLog(preview: preview, excludingCategories: excludedCategories,
+                                                               excludingSensitive: excludingSensitive)
+                onExport(url)
+            } catch {
+                exporting = false
+                exportFailed = true
+            }
         }
-        if preview.hasReplayReport {
-            parts.append("含回放记录")
-        }
-        if preview.systemCrashReportCount > 0 {
-            parts.append("含 \(preview.systemCrashReportCount) 份崩溃诊断")
-        }
-        return parts.joined(separator: " · ")
     }
 
     private func exclusionBinding(for category: LogCategory) -> Binding<Bool> {

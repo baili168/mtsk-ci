@@ -20,7 +20,7 @@ enum AppAnnouncements {
         publishedOn: "2026-10-09",
         paragraphs: [
             "红笺墨语最新官网地址为 https://cloudmantoua.top。",
-            "可通过下方入口访问官网，也可以在“关于我们”中随时查看并打开此地址。"
+            "可通过下方入口访问官网或复制地址。"
         ]
     )
 }

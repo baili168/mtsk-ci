@@ -7844,7 +7844,7 @@
         }
       }
     },
-    "免责声明" : {
+    "免责申明" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -7855,7 +7855,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "免责声明"
+            "value" : "免责申明"
           }
         },
         "zh-Hant" : {
@@ -10992,24 +10992,24 @@
         }
       }
     },
-    "原文前 %lld 行" : {
+    "最近 %lld 条" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "First %lld lines of the source"
+            "value" : "Latest %lld entries"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原文前 %lld 行"
+            "value" : "最近 %lld 条"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原文前 %lld 行"
+            "value" : "最近 %lld 條"
           }
         }
       }
@@ -11345,47 +11345,46 @@
         }
       }
     },
-    "发送前确认" : {
+    "导出前确认" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Confirm before sending"
+            "value" : "Review before exporting"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "发送前确认"
+            "value" : "导出前确认"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "傳送前確認"
+            "value" : "匯出前確認"
           }
         }
       }
     },
-    "发送日志" : {
-      "extractionState" : "manual",
+    "导出诊断日志" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Send Logs"
+            "value" : "Export diagnostic logs"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "发送日志"
+            "value" : "导出诊断日志"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "傳送日誌"
+            "value" : "匯出診斷日誌"
           }
         }
       }
@@ -15359,24 +15358,24 @@
         }
       }
     },
-    "将通过系统分享发送。日志包含书源地址与阅读记录，请勿发到公开群聊。" : {
+    "日志可能包含书源和阅读记录，请仅分享给信任的人。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sent with the system share sheet. Logs include source URLs and reading history, so don't post them in public chats."
+            "value" : "Logs may include sources and reading history. Only share them with people you trust."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将通过系统分享发送。日志包含书源地址与阅读记录，请勿发到公开群聊。"
+            "value" : "日志可能包含书源和阅读记录，请仅分享给信任的人。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將通過系統分享傳送。日誌包含書源地址與閱讀記錄，請勿發到公開群聊。"
+            "value" : "日誌可能包含書源和閱讀記錄，請僅分享給信任的人。"
           }
         }
       }
@@ -22457,24 +22456,38 @@
         }
       }
     },
-    "日志导出失败：%@" : {
+    "诊断与反馈" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Diagnostics and feedback" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "诊断与反馈" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "診斷與回饋" } }
+      }
+    },
+    "已选 %lld / %lld 条日志" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%1$lld of %2$lld entries selected" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "已选 %1$lld / %2$lld 条日志" } },
+        "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "已選 %1$lld / %2$lld 條日誌" } }
+      }
+    },
+    "日志导出失败，请稍后重试。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Log export failed: %@"
+            "value" : "Could not export the logs. Please try again later."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "日志导出失败：%@"
+            "value" : "日志导出失败，请稍后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "日誌匯出失敗：%@"
+            "value" : "日誌匯出失敗，請稍後重試。"
           }
         }
       }
@@ -29108,24 +29121,24 @@
         }
       }
     },
-    "确认发送" : {
+    "导出并分享" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Confirm and Send"
+            "value" : "Export and share"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "确认发送"
+            "value" : "导出并分享"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "確認傳送"
+            "value" : "匯出並分享"
           }
         }
       }
@@ -37828,24 +37841,24 @@
         }
       }
     },
-    "预览确认后导出最近日志与书源回放记录" : {
+    "日志仅保存在本机，不会自动上传。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Preview, then export recent logs and source replay records"
+            "value" : "Logs stay on this device and are never uploaded automatically."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "预览确认后导出最近日志与书源回放记录"
+            "value" : "日志仅保存在本机，不会自动上传。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "預覽確認後匯出最近日誌與書源回放記錄"
+            "value" : "日誌僅儲存在本機，不會自動上傳。"
           }
         }
       }

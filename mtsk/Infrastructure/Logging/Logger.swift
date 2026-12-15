@@ -63,10 +63,16 @@ final class AppLogger: ObservableObject {
     nonisolated static let maxShardBytes = 512 * 1024
     nonisolated static let maxShardFiles = 4
     nonisolated static let activeShardName = "app.log.jsonl"
+    private nonisolated static let launchID = String(UUID().uuidString.prefix(8))
+    private nonisolated static let revision: String = {
+        let value = Bundle.main.infoDictionary?["MTSKBuildRevision"] as? String ?? ""
+        return value.isEmpty ? "local" : value
+    }()
 
     @Published private(set) var entries: [LogEntry] = []
     private let persistenceQueue = DispatchQueue(label: "com.mantou.mtsk.diagnostic-log", qos: .utility)
     private let persistentDirectory: URL?
+    private let includeAppAttachments: Bool
     /// State is confined to persistenceQueue; queued writes retain it until their final append.
     private let persistentWriter: DiagnosticLogWriter?
     /// 1s dedup windows for `logRuntime`, guarded by `runtimeDedupLock`
@@ -92,6 +98,7 @@ final class AppLogger: ObservableObject {
     /// `persistentDirectory` is injectable for tests; `nil` resolves to the
     /// real Application Support `diagnostics/` directory.
     init(persistentDirectory: URL? = nil) {
+        includeAppAttachments = persistentDirectory == nil
         if let persistentDirectory {
             self.persistentDirectory = persistentDirectory
             try? FileManager.default.createDirectory(
@@ -110,7 +117,8 @@ final class AppLogger: ObservableObject {
         }
         if persistentDirectory == nil {
             // Production directory only: never prune a test-injected folder.
-            pruneOldExportFiles()
+            Self.pruneOldExportFiles()
+            logRuntime("app launch revision=\(Self.revision)", category: "diagnostic", level: .info)
         }
     }
 
@@ -120,7 +128,8 @@ final class AppLogger: ObservableObject {
         level: LogLevel = .info,
         storeInMemory: Bool = true
     ) {
-        persist(message: message, category: category, level: level)
+        let message = Self.redactSensitiveValues(in: message)
+        persistRuntime(message: message, category: category, level: level)
         if storeInMemory {
             entries.insert(
                 LogEntry(timestamp: Date(), category: category, level: level, message: message),
@@ -203,11 +212,14 @@ final class AppLogger: ObservableObject {
         }
     }
 
-    /// Preview model for the pre-share confirmation sheet: counts plus the
-    /// first 100 lines (redacted display text, sensitive lines flagged).
-    struct DiagnosticExportPreview {
-        struct SampleLine: Identifiable {
+    /// Freeze the log window and attachments together. A later entry must not
+    /// slip into a file that the user has already reviewed.
+    struct DiagnosticExportPreview: Identifiable, Sendable {
+        let id = UUID()
+
+        struct SampleLine: Identifiable, Sendable {
             let id = UUID()
+            let launch: String?
             let timestamp: String
             let category: String
             let level: String
@@ -215,26 +227,23 @@ final class AppLogger: ObservableObject {
             let isSensitive: Bool
         }
 
-        static let empty = DiagnosticExportPreview(
-            totalCount: 0,
-            levelCounts: [],
-            categoryCounts: [],
-            sensitiveCount: 0,
-            sample: [],
-            hasReplayReport: false,
-            systemCrashReportCount: 0
-        )
-
-        let totalCount: Int
+        var totalCount: Int { lines.count }
         let levelCounts: [(level: String, count: Int)]
         let categoryCounts: [(category: String, count: Int)]
         let sensitiveCount: Int
-        let sample: [SampleLine]
-        let hasReplayReport: Bool
-        /// MetricKit 交来的系统崩溃/卡死诊断份数（见 `CrashDiagnosticsCollector`）。
-        let systemCrashReportCount: Int
+        let lines: [SampleLine]
+        let replay: Data?
+        let crashReports: [Data]
+        var hasReplayReport: Bool { replay != nil }
+        var systemCrashReportCount: Int { crashReports.count }
 
-        var hasExportableContent: Bool { totalCount > 0 || systemCrashReportCount > 0 }
+        func selectedLines(excluding categories: Set<LogCategory>, excludingSensitive: Bool) -> [SampleLine] {
+            lines.filter {
+                !(excludingSensitive && $0.isSensitive) && !categories.contains(LogCategory(lenientRawValue: $0.category))
+            }
+        }
+
+        var hasExportableContent: Bool { totalCount > 0 || systemCrashReportCount > 0 || hasReplayReport }
     }
 
     enum DiagnosticExportError: LocalizedError {
@@ -253,28 +262,16 @@ final class AppLogger: ObservableObject {
 
     /// Snapshot of pending export content for the preview sheet.
     /// Nonisolated so the UI can build it off the main thread.
-    nonisolated func buildExportPreview(maxSample: Int = 100) -> DiagnosticExportPreview {
-        guard let directory = persistentDirectory else { return .empty }
-        let records = persistenceQueue.sync {
-            Self.tailRecords(in: directory, pinnedCategories: Self.exportPinnedCategories)
-        }
-        let hasReplayReport = Self.latestReplayURL() != nil
-        let systemCrashReportCount = CrashReportStore.defaultDirectory().map { CrashReportStore(directory: $0).count() } ?? 0
-        guard !records.isEmpty else {
-            return DiagnosticExportPreview(
-                totalCount: 0,
-                levelCounts: [],
-                categoryCounts: [],
-                sensitiveCount: 0,
-                sample: [],
-                hasReplayReport: hasReplayReport,
-                systemCrashReportCount: systemCrashReportCount
-            )
-        }
+    nonisolated func buildExportPreview() -> DiagnosticExportPreview {
+        let records = persistentDirectory.map { directory in
+            persistenceQueue.sync { Self.tailRecords(in: directory, pinnedCategories: Self.exportPinnedCategories) }
+        } ?? []
+        let replay = includeAppAttachments ? Self.latestReplayURL().flatMap { try? Data(contentsOf: $0) } : nil
+        let reports = includeAppAttachments ? CrashReportStore.defaultDirectory().map { CrashReportStore(directory: $0).loadAll() } ?? [] : []
         var levelCounts: [String: Int] = [:]
         var categoryCounts: [String: Int] = [:]
         var sensitiveCount = 0
-        var sample: [DiagnosticExportPreview.SampleLine] = []
+        var lines: [DiagnosticExportPreview.SampleLine] = []
         for record in records {
             let level = record["level"] as? String ?? LogLevel.info.rawValue
             let category = record["category"] as? String ?? LogCategory.app.rawValue
@@ -282,21 +279,13 @@ final class AppLogger: ObservableObject {
             categoryCounts[category, default: 0] += 1
             let message = record["message"] as? String ?? ""
             let redacted = Self.redactSensitiveValues(in: message)
-            let isSensitive = redacted != message
+            let isSensitive = redacted != message || redacted.contains("<redacted>") || message.contains("://")
             if isSensitive {
                 sensitiveCount += 1
             }
-            if sample.count < maxSample {
-                sample.append(
-                    DiagnosticExportPreview.SampleLine(
-                        timestamp: record["timestamp"] as? String ?? "",
-                        category: category,
-                        level: level,
-                        message: redacted,
-                        isSensitive: isSensitive
-                    )
-                )
-            }
+            lines.append(.init(launch: record["launch"] as? String,
+                               timestamp: record["timestamp"] as? String ?? "",
+                               category: category, level: level, message: redacted, isSensitive: isSensitive))
         }
         let orderedLevels = LogLevel.allCases.map(\.rawValue)
         let orderedCategories = LogCategory.allCases.map(\.rawValue)
@@ -304,51 +293,36 @@ final class AppLogger: ObservableObject {
             order.firstIndex(of: key) ?? Int.max
         }
         return DiagnosticExportPreview(
-            totalCount: records.count,
             levelCounts: levelCounts.sorted { rank($0.key, in: orderedLevels) < rank($1.key, in: orderedLevels) }
                 .map { (level: $0.key, count: $0.value) },
             categoryCounts: categoryCounts.sorted { rank($0.key, in: orderedCategories) < rank($1.key, in: orderedCategories) }
                 .map { (category: $0.key, count: $0.value) },
             sensitiveCount: sensitiveCount,
-            sample: sample,
-            hasReplayReport: hasReplayReport,
-            systemCrashReportCount: systemCrashReportCount
+            lines: lines,
+            replay: replay,
+            crashReports: reports.compactMap { try? JSONSerialization.data(withJSONObject: $0) }
         )
     }
 
     /// Export a shareable diagnostic document for in-app troubleshooting.
     ///
-    /// Values are stored unredacted on disk (see `redactSensitiveValues`);
-    /// redaction is applied here at export time and in the export preview.
-    /// - Parameters:
-    ///   - excludingCategories: log categories to leave out.
-    ///   - excludingSensitive: drop sensitive lines and omit the replay report.
-    func exportDiagnosticLog(
+    /// Only UIKit device metadata needs the main actor.
+    nonisolated func exportDiagnosticLog(
+        preview: DiagnosticExportPreview,
         excludingCategories: Set<LogCategory> = [],
-        excludingSensitive: Bool = false
-    ) throws -> URL {
+        excludingSensitive: Bool = true
+    ) async throws -> URL {
+        let device = await MainActor.run {
+            (model: UIDevice.current.model, name: UIDevice.current.systemName, version: UIDevice.current.systemVersion)
+        }
         let exportedAt = DiagnosticLogTimestampFormatter.shared.string(from: Date())
         let bundle = Bundle.main
 
-        var records = unredactedLogRecords()
-        if !excludingCategories.isEmpty {
-            records = records.filter { record in
-                let category = LogCategory(lenientRawValue: record["category"] as? String ?? "")
-                return !excludingCategories.contains(category)
-            }
-        }
-        if excludingSensitive {
-            records = records.filter { record in
-                guard let message = record["message"] as? String else { return true }
-                return Self.redactSensitiveValues(in: message) == message
-            }
-        }
-        let logs = records.map { record -> [String: Any] in
-            var sanitized = record
-            if let message = record["message"] as? String {
-                sanitized["message"] = Self.redactSensitiveValues(in: message)
-            }
-            return sanitized
+        let records = preview.selectedLines(excluding: excludingCategories, excludingSensitive: excludingSensitive)
+        let logs = records.map { line in
+            var record = ["timestamp": line.timestamp, "level": line.level, "category": line.category, "message": line.message]
+            record["launch"] = line.launch
+            return record
         }
 
         var payload: [String: Any] = [
@@ -359,13 +333,15 @@ final class AppLogger: ObservableObject {
                     ?? "mtsk",
                 "bundleIdentifier": bundle.bundleIdentifier ?? "mtsk",
                 "version": bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
-                "build": bundle.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+                "build": bundle.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
+                "revision": Self.revision,
+                "launch": Self.launchID
             ],
             "device": [
-                "model": UIDevice.current.model,
+                "model": device.model,
                 "hardwareModel": Self.hardwareModelIdentifier(),
-                "systemName": UIDevice.current.systemName,
-                "systemVersion": UIDevice.current.systemVersion,
+                "systemName": device.name,
+                "systemVersion": device.version,
                 "locale": Locale.current.identifier,
                 "preferredLanguages": Array(Locale.preferredLanguages.prefix(3)),
                 "timeZone": TimeZone.current.identifier,
@@ -377,17 +353,15 @@ final class AppLogger: ObservableObject {
         // The replay report used to embed its own log copy unredacted, so the
         // same token appeared twice (redacted + raw). Redact every string now.
         if !excludingSensitive,
-           let replayURL = Self.latestReplayURL(),
-           let replayData = try? Data(contentsOf: replayURL),
+           let replayData = preview.replay,
            let replayObject = try? JSONSerialization.jsonObject(with: replayData) {
             payload["latestReplay"] = Self.redactedJSON(replayObject)
         }
 
         // 系统崩溃诊断只有调用栈、异常类型和设备信息，不含用户内容；剔除敏感行时也照样附带。
-        if let crashDirectory = CrashReportStore.defaultDirectory() {
-            let reports = CrashReportStore(directory: crashDirectory).loadAll()
-            if !reports.isEmpty {
-                payload["systemDiagnostics"] = Self.redactedJSON(reports)
+        if !preview.crashReports.isEmpty {
+            payload["systemDiagnostics"] = try preview.crashReports.map {
+                Self.redactedJSON(try JSONSerialization.jsonObject(with: $0))
             }
         }
 
@@ -400,37 +374,32 @@ final class AppLogger: ObservableObject {
         } catch {
             throw DiagnosticExportError.encodingFailed
         }
-        let outputDirectory = try applicationSupportURL()
-            .appendingPathComponent("diagnostics", isDirectory: true)
+        let outputDirectory = try persistentDirectory ?? Self.applicationSupportURL().appendingPathComponent("diagnostics", isDirectory: true)
         try FileManager.default.createDirectory(
             at: outputDirectory,
             withIntermediateDirectories: true
         )
 
         let stamp = DateFormatter.diagnosticFileStamp.string(from: Date())
-        let outputURL = outputDirectory.appendingPathComponent("mtsk_diagnostics_\(stamp).json")
+        let outputURL = outputDirectory.appendingPathComponent("mtsk_diagnostics_\(stamp)_\(UUID().uuidString.prefix(8)).json")
         do {
             try data.write(to: outputURL, options: .atomic)
         } catch {
             throw DiagnosticExportError.writeFailed(underlying: error)
         }
-        pruneOldExportFiles()
-        let fileSizeKB = (try? FileManager.default.attributesOfItem(atPath: outputURL.path)[.size] as? NSNumber)?.intValue ?? 0
-        log("diagnostic log exported: \(outputURL.lastPathComponent) (\(logs.count) records, \(fileSizeKB / 1024)KB)", category: .diagnostic)
+        Self.pruneFiles(in: outputDirectory, prefix: "mtsk_diagnostics_", suffix: ".json", keeping: 7,
+                        alwaysKeep: [outputURL.lastPathComponent])
+        logRuntime("diagnostic export records=\(logs.count) bytes=\(data.count)", category: "diagnostic", level: .info)
         return outputURL
     }
 
-    private func applicationSupportURL() throws -> URL {
+    nonisolated private static func applicationSupportURL() throws -> URL {
         try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
         )
-    }
-
-    private func persist(message: String, category: LogCategory, level: LogLevel) {
-        persistRuntime(message: message, category: category, level: level)
     }
 
     /// Capture the event time on the caller; encoding and disk work stay on the serial queue.
@@ -442,28 +411,6 @@ final class AppLogger: ObservableObject {
                 message: message, category: category, level: level, timestamp: timestamp
             ) else { return }
             persistentWriter.append(line)
-        }
-    }
-
-    /// Raw (unredacted) tail for export and preview. Redaction happens at
-    /// export/preview time so predictions match the shipped file exactly.
-    private func unredactedLogRecords() -> [[String: Any]] {
-        if let persistentDirectory {
-            let records = persistenceQueue.sync {
-                Self.tailRecords(in: persistentDirectory, pinnedCategories: Self.exportPinnedCategories)
-            }
-            if !records.isEmpty {
-                return records
-            }
-        }
-
-        return entries.reversed().map { entry in
-            [
-                "timestamp": DiagnosticLogTimestampFormatter.shared.string(from: entry.timestamp),
-                "category": entry.category.rawValue,
-                "level": entry.level.rawValue,
-                "message": entry.message
-            ]
         }
     }
 
@@ -483,7 +430,6 @@ final class AppLogger: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// Recursively redacts every string in a decoded JSON value.
     /// `iPhone8,4` rather than the generic `iPhone` from `UIDevice.model`.
     nonisolated static func hardwareModelIdentifier() -> String {
         var info = utsname()
@@ -502,14 +448,17 @@ final class AppLogger: ObservableObject {
             return array.map { redactedJSON($0) }
         }
         if let dict = value as? [String: Any] {
-            return dict.mapValues { redactedJSON($0) }
+            return dict.reduce(into: [String: Any]()) { result, pair in
+                let isPrivateKey = redactSensitiveValues(in: "\(pair.key)=value") != "\(pair.key)=value"
+                result[pair.key] = isPrivateKey ? "<redacted>" : redactedJSON(pair.value)
+            }
         }
         return value
     }
 
     /// Keeps only the newest export/replay files so these directories stop
     /// growing without bound. Log shards are never touched here.
-    private func pruneOldExportFiles() {
+    nonisolated private static func pruneOldExportFiles() {
         guard let base = try? applicationSupportURL() else { return }
         let diagnostics = base.appendingPathComponent("diagnostics", isDirectory: true)
         Self.pruneFiles(in: diagnostics, prefix: "mtsk_diagnostics_", suffix: ".json", keeping: 8)
@@ -554,6 +503,7 @@ final class AppLogger: ObservableObject {
     ) -> Data? {
         guard let data = try? JSONSerialization.data(withJSONObject: [
             "timestamp": DiagnosticLogTimestampFormatter.shared.string(from: timestamp),
+            "launch": launchID,
             "category": category.rawValue,
             "level": level.rawValue,
             "message": message
@@ -678,7 +628,8 @@ final class AppLogger: ObservableObject {
     nonisolated private static let sensitivePatterns: [NSRegularExpression] = [
         #"(?i)(authorization|cookie|set-cookie|password|passwd|(?<![a-z0-9_-])[a-z0-9_-]*token|deviceid|secret|api[_-]?key|user_key)[\\"']*\s*[:=]\s*[^\r\n]+"#,
         #"(?i)source_login_handoff\?[^\s"<>]+"#,
-        #"(?i)(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+"#
+        #"(?i)(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+"#,
+        #"(?i)https?://[^\s\"'<>]+"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
 
     nonisolated private static func redactSensitiveValues(in message: String) -> String {
@@ -690,6 +641,7 @@ final class AppLogger: ObservableObject {
             // character run. Retrying every suffix makes long harmless text quadratic.
             if index == 0, !redacted.contains(":"), !redacted.contains("=") { continue }
             if index == 2, !redacted.contains("@") { continue }
+            if index == 3, !redacted.contains("://") { continue }
             redacted = regex.stringByReplacingMatches(
                 in: redacted, range: NSRange(redacted.startIndex..<redacted.endIndex, in: redacted),
                 withTemplate: "<redacted>"

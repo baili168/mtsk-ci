@@ -4,6 +4,8 @@
 <dict>
 	<key>MTSKBuildChannel</key>
 	<string>$(MTSK_BUILD_CHANNEL)</string>
+	<key>MTSKBuildRevision</key>
+	<string>$(MTSK_BUILD_REVISION)</string>
 	<key>MTSKTestFlightPro</key>
 	<string>$(MTSK_TESTFLIGHT_PRO)</string>
 	<key>MTSKOfficialSpeechConfigurationURL</key>

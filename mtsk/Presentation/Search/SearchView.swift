@@ -152,8 +152,7 @@ struct SearchView<Detail: View>: View {
                     // The destination is now on screen. Let SwiftUI finish
                     // this appearance transaction before publishing search
                     // state to the covered page.
-                    container.logger.logRuntime("search detail appeared results=\(viewModel.results.count)",
-                        category: "search", level: .info)
+                    logDetailTransition("appeared")
                     focusTask?.cancel()
                     Task { @MainActor in
                         await Task.yield()
@@ -266,9 +265,9 @@ struct SearchView<Detail: View>: View {
             }
         }
         .onChangeCompat(of: activeDetailItem?.stableID) { detailID in
-            if detailID == nil, scenePhase == .active {
-                viewModel.resumeSessionFromPause()
-            }
+            guard detailID == nil else { return }
+            logDetailTransition("dismissed")
+            if scenePhase == .active { viewModel.resumeSessionFromPause() }
         }
         .onDisappear {
             #if DEBUG && targetEnvironment(simulator)
@@ -673,9 +672,17 @@ struct SearchView<Detail: View>: View {
         guard activeDetailItem == nil else { return }
         // Keep this action limited to navigation state. Search cancellation and
         // keyboard focus changes run after the destination begins appearing.
-        container.logger.logRuntime("search detail requested results=\(viewModel.results.count) searching=\(viewModel.isSearching)",
-            category: "search", level: .info)
+        logDetailTransition("requested")
         activeDetailItem = item
+    }
+
+    private func logDetailTransition(_ phase: String) {
+        let session = viewModel.sessionState
+        let ms = Int(ProcessInfo.processInfo.systemUptime * 1_000)
+        container.logger.logRuntime(
+            "search detail \(phase) t=\(ms)ms session=\(session.runID) page=\(session.page) results=\(viewModel.results.count) searching=\(viewModel.isSearching)",
+            category: "search", level: .info
+        )
     }
 
     @ViewBuilder

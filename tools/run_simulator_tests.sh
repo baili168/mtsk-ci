@@ -15,6 +15,9 @@ case "$MODE" in
   unit)
     SCOPE=(-only-testing:mtskTests)
     ;;
+  diagnostics)
+    SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests)
+    ;;
   search)
     UNIT_SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests
                 -only-testing:mtskTests/ChapterBodyTitleTests
@@ -35,7 +38,7 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests -only-testing:mtskUITests)
     ;;
   *)
-    echo "usage: $0 [unit|tests|search|live]" >&2
+    echo "usage: $0 [unit|tests|search|diagnostics|live]" >&2
     exit 2
     ;;
 esac
@@ -215,6 +218,11 @@ PY
   if [[ $unit_status != 0 ]]; then exit "$unit_status"; fi
   if [[ $hosted_status != 0 ]]; then exit "$hosted_status"; fi
   for suite in "${UNIT_SCOPE[@]}" "${UI_SCOPE[@]}"; do
+    grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
+  done
+elif [[ "$MODE" == diagnostics ]]; then
+  run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}"
+  for suite in "${SCOPE[@]}"; do
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
   done
 else

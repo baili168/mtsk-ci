@@ -4,7 +4,7 @@
 //
 //  系统崩溃/卡死诊断（MetricKit）。崩溃发生后的下一次启动，系统把上次的
 //  MXCrashDiagnostic / MXHangDiagnostic 交给订阅者；这里落盘成 JSON，
-//  「发送日志」导出时一并附带。用户不用再去系统设置里翻崩溃记录。
+//  在设置中导出诊断日志时一并附带。用户不用再去系统设置里翻崩溃记录。
 //
 
 import Foundation
