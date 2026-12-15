@@ -5,7 +5,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
     func testSwitchKeepsSecondChapterWhenNewCatalogAddsPreface() {
         let app = openSecondChapterAndSwitch(missing: false)
         defer { app.terminate() }
-        waitForBody("C15 新书源第二章正文", in: app)
+        waitForSwitchedBody("C15 新书源第二章正文", in: app)
         XCTAssertFalse(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch.exists)
     }
 
@@ -33,6 +33,30 @@ final class ReaderSourceSwitchUITests: XCTestCase {
             canvas.exists && (canvas.label + (canvas.value as? String ?? "")).contains(text)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 40), .completed, text)
+    }
+
+    private func waitForSwitchedBody(_ text: String, in app: XCUIApplication) {
+        let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
+        let failure = app.staticTexts["reader.sourceSwitch.failure"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let body = canvas.label + (canvas.value as? String ?? "")
+            return body.contains(text) || failure.exists
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [ready], timeout: 40)
+        if failure.exists {
+            XCTFail("Source switch rejected the candidate: \(failure.label)")
+            return
+        }
+        guard result == .completed else {
+            let visibleText = app.staticTexts.allElementsBoundByIndex
+                .map { $0.label }
+                .filter { !$0.isEmpty }
+                .joined(separator: " | ")
+            XCTFail("Switched chapter body did not appear. Visible text: \(visibleText)")
+            return
+        }
+        let body = canvas.label + (canvas.value as? String ?? "")
+        XCTAssertTrue(body.contains(text), text)
     }
 
     private func tapReaderSourceSwitch(in app: XCUIApplication) {
