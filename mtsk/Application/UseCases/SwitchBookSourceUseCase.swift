@@ -473,6 +473,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             rawDetail = detailModel
             reports.append(detailReport)
             await logInfo("switch stage=detail ok: candidate=\(candidate.sourceID) title=\(detailModel.displayTitle) chapterListUrl=\(Self.brief(detailModel.chapterListUrl)) url=\(Self.brief(detailModel.url))")
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             await logError("switch stage=detail failed: candidateID=\(candidate.sourceID) detailUrl=\(Self.brief(candidate.detailUrl)) detailRequestUrl=\(Self.brief(candidate.detailRequestUrl)) error=\(error)")
             throw SourceSwitchError.candidateDetailFailed(error.localizedDescription)
@@ -526,17 +528,16 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             if let opening, !opening.0.isEmpty {
                 candidateChapters = opening.0
                 isPartialCatalog = opening.1.isPartialChapterList
-                // 部分目录只覆盖到当前章附近：标题/章号匹配和首章回退需要完整目录，
-                // 仅 URL 或序号命中时才可信，否则放弃前缀，走完整目录。
+                // A serial or a partial title in a prefix may belong to a different volume.
                 if isPartialCatalog {
-                    let method = mapChapter(
-                        currentChapter: currentChapter,
-                        currentChapterIndex: currentChapterIndex,
-                        currentOffset: currentOffset,
-                        candidateChapters: candidateChapters
-                    ).method
-                    if method != .urlMatch && method != .indexMatch {
-                        await logInfo("switch stage=chapter-list opening discarded: candidate=\(candidate.sourceID) method=\(method.rawValue) needs full catalog")
+                    let exact = currentChapter.map { chapter in
+                        candidateChapters.indices.contains(anchorIndex) &&
+                        ReaderCatalogCoordinator.isReadableChapterCandidate(candidateChapters[anchorIndex], bookID: targetBookID) &&
+                        !normalizedBookMatchText(chapter.title).isEmpty &&
+                        normalizedBookMatchText(candidateChapters[anchorIndex].title) == normalizedBookMatchText(chapter.title)
+                    } ?? false
+                    if !exact {
+                        await logInfo("switch stage=chapter-list needs full catalog")
                         candidateChapters = []
                         isPartialCatalog = false
                     }
@@ -562,6 +563,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             candidateChapters = chapters
             reports.append(tocReport)
             await logInfo("switch stage=chapter-list ok: candidate=\(candidate.sourceID) chapters=\(chapters.count) url=\(Self.brief(chapterListURL))")
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             await logError("switch stage=chapter-list failed: candidateID=\(candidate.sourceID) url=\(Self.brief(chapterListURL)) error=\(error)")
             throw SourceSwitchError.emptyChapterList(error.localizedDescription)
@@ -585,22 +588,23 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         // and TOC from silently falling back to the original requested URL after a switch.
         let canonicalTargetDetail = targetDetail.withChapterListURL(effectiveChapterListURL)
 
-        // 4. Deterministic chapter mapping (Precedence: URL > Index > Title > Fallback)
-        let mappingResult = mapChapter(
+        // 4. Never commit a first-chapter fallback over an active reading position.
+        guard let mappingResult = Self.mapChapter(
             currentChapter: currentChapter,
             currentChapterIndex: currentChapterIndex,
             currentOffset: currentOffset,
-            candidateChapters: candidateChapters
-        )
+            candidateChapters: candidateChapters, bookID: targetBookID
+        ) else { throw SourceSwitchError.emptyChapterList("目录中没有可阅读的章节") }
+        if precheckContent && mappingResult.isFallbackToFirstChapter {
+            throw SourceSwitchError.chapterNotFound
+        }
         let mappedChapter = mappingResult.chapter
 
         // 5. Reader content precheck if requested
         var prefetchedContent: ChapterContentModel?
         if precheckContent {
-            let mappedIndex = candidateChapters.firstIndex(where: { $0.id == mappedChapter.id }) ?? mappedChapter.index
-            let nextChapterURL = candidateChapters.indices.contains(mappedIndex + 1)
-                ? candidateChapters[mappedIndex + 1].url
-                : nil
+            let classifier = ReaderCatalogCoordinator.NavigationClassifier(bookID: targetBookID)
+            let nextChapterURL = candidateChapters.dropFirst(mappingResult.index + 1).first(where: classifier.isReadable)?.url
 
             var contentRequestContext = makeCandidateTOCBookContext(
                 from: canonicalTargetDetail,
@@ -629,9 +633,14 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
                         validateReadability: true
                     )
                 }
+                guard Self.hasReadableBody(content, report: contentReport) else {
+                    throw ReaderError.parserFailure("新书源没有返回可读正文，请检查登录状态或换其他源。")
+                }
                 reports.append(contentReport)
                 prefetchedContent = content
                 await logInfo("switch stage=precheck ok: candidate=\(candidate.sourceID) chapter=\(mappedChapter.title) length=\(content.cleanContent.count)")
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 await logError("switch stage=precheck failed: candidateID=\(candidate.sourceID) chapter=\(mappedChapter.title) url=\(Self.brief(mappedChapter.url)) error=\(error)")
                 throw SourceSwitchError.unreadableContent(error.localizedDescription)
@@ -659,146 +668,66 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
 
     // MARK: - Deterministic Chapter Mapping
 
-    func mapChapter(
+    static func hasReadableBody(_ content: ChapterContentModel, report: SourceRunReport) -> Bool {
+        report.success && report.responseStatusCode != 401 && report.responseStatusCode != 403
+            && trimmedNonEmptyString(content.cleanContent) != nil
+    }
+
+    static func mapChapter(
         currentChapter: ChapterItem?,
         currentChapterIndex: Int?,
         currentOffset: Double,
-        candidateChapters: [ChapterItem]
-    ) -> ChapterMappingResult {
-        let readableChapters = candidateChapters.filter { !$0.isVolume }
-        let pool = readableChapters.isEmpty ? candidateChapters : readableChapters
-
-        guard let currentChapter else {
-            // Case 0: No active chapter provided (e.g. from Detail before reading)
-            let fallback = pool.first ?? candidateChapters[0]
-            let idx = candidateChapters.firstIndex(where: { $0.id == fallback.id }) ?? fallback.index
-            return ChapterMappingResult(
-                chapter: fallback,
-                index: idx,
-                method: .fallbackFirstChapter,
-                isFallbackToFirstChapter: false,
-                suggestedOffset: 0.0
-            )
+        candidateChapters chapters: [ChapterItem], bookID: String
+    ) -> ChapterMappingResult? {
+        let classifier = ReaderCatalogCoordinator.NavigationClassifier(bookID: bookID)
+        let anchor = max(0, currentChapterIndex ?? currentChapter?.index ?? 0)
+        func match(_ index: Int, _ method: ChapterMappingMethod, keepPage: Bool = true) -> ChapterMappingResult {
+            ChapterMappingResult(chapter: chapters[index], index: index, method: method,
+                isFallbackToFirstChapter: currentChapter != nil && method == .fallbackFirstChapter,
+                suggestedOffset: keepPage ? currentOffset : 0)
         }
-
-        let targetIndex = currentChapterIndex ?? currentChapter.index
-
-        // Precedence 1: Exact URL match
-        if let urlMatch = pool.first(where: {
-            chapterURLMatches($0.url, currentChapter.url)
-            || chapterURLMatches($0.detailUrl, currentChapter.url)
-            || (currentChapter.detailUrl?.isEmpty == false && (chapterURLMatches($0.url, currentChapter.detailUrl) || chapterURLMatches($0.detailUrl, currentChapter.detailUrl)))
-        }) {
-            let idx = candidateChapters.firstIndex(where: { $0.id == urlMatch.id }) ?? urlMatch.index
-            return ChapterMappingResult(
-                chapter: urlMatch,
-                index: idx,
-                method: .urlMatch,
-                isFallbackToFirstChapter: false,
-                suggestedOffset: currentOffset
-            )
+        let title = normalizedBookMatchText(currentChapter?.title)
+        if !title.isEmpty, chapters.indices.contains(anchor), classifier.isReadable(chapters[anchor]),
+           normalizedBookMatchText(chapters[anchor].title) == title {
+            return match(anchor, .indexMatch)
         }
+        let readable = chapters.indices.filter { classifier.isReadable(chapters[$0]) }
+        guard let first = readable.first else { return nil }
+        let fallback = match(first, .fallbackFirstChapter, keepPage: false)
+        guard let currentChapter else { return fallback }
 
-        // Precedence 2: Exact Index match (if candidate at that index matches title or serial similarity)
-        if candidateChapters.indices.contains(targetIndex) {
-            let candidateAtIndex = candidateChapters[targetIndex]
-            if !candidateAtIndex.isVolume {
-                let currentNormalized = normalizedBookMatchText(currentChapter.title)
-                let candidateNormalized = normalizedBookMatchText(candidateAtIndex.title)
-
-                let isTitleExact = !currentNormalized.isEmpty && currentNormalized == candidateNormalized
-                let isSerialMatch: Bool = {
-                    if let s1 = chapterSerialNumber(from: currentChapter.title),
-                       let s2 = chapterSerialNumber(from: candidateAtIndex.title) {
-                        return s1 == s2
-                    }
-                    return false
-                }()
-                let isSubstringMatch = !currentNormalized.isEmpty && !candidateNormalized.isEmpty
-                    && (currentNormalized.contains(candidateNormalized) || candidateNormalized.contains(currentNormalized))
-                let isPureIndexMatch = currentNormalized.isEmpty && candidateNormalized.isEmpty && candidateAtIndex.index == currentChapter.index
-
-                if isTitleExact || isSerialMatch || isSubstringMatch || isPureIndexMatch {
-                    let offset = (isTitleExact || isSerialMatch) ? currentOffset : 0.0
-                    return ChapterMappingResult(
-                        chapter: candidateAtIndex,
-                        index: targetIndex,
-                        method: .indexMatch,
-                        isFallbackToFirstChapter: false,
-                        suggestedOffset: offset
-                    )
+        // detailUrl is the catalog shared by every row. Relative paths and
+        // numeric IDs are also source-local, and query parameters may identify chapters.
+        if let url = URL(string: currentChapter.url), url.host != nil, currentChapter.url != currentChapter.detailUrl {
+            let matches = readable.filter { chapters[$0].url == currentChapter.url && chapters[$0].url != chapters[$0].detailUrl }
+            if matches.count == 1 { return match(matches[0], .urlMatch) }
+        }
+        guard !title.isEmpty else { return fallback }
+        func nearest(_ indices: [Int]) -> Int? {
+            indices.min { abs($0 - anchor) < abs($1 - anchor) }
+        }
+        if let index = nearest(readable.filter { normalizedBookMatchText(chapters[$0].title) == title }) {
+            return match(index, .titleMatch)
+        }
+        let main = chapterMainTitle(from: currentChapter.title)
+        let number = chapterSerialNumber(from: currentChapter.title)
+        if !main.isEmpty {
+            let sameTitle = readable.filter { chapterMainTitle(from: chapters[$0].title) == main }
+            if let index = nearest(sameTitle.filter { chapterSerialNumber(from: chapters[$0].title) == number }) {
+                return match(index, .titleMatch)
+            }
+            if sameTitle.count == 1 { return match(sameTitle[0], .titleMatch) }
+        }
+        if let number {
+            let sameNumber = readable.filter { chapterSerialNumber(from: chapters[$0].title) == number }
+            if sameNumber.count == 1 {
+                let other = chapterMainTitle(from: chapters[sameNumber[0]].title)
+                if main.isEmpty || other.isEmpty || main.contains(other) || other.contains(main) {
+                    return match(sameNumber[0], .titleMatch, keepPage: false)
                 }
             }
         }
-
-        // Precedence 3: Normalized title match anywhere across candidate TOC
-        let currentNormalized = normalizedBookMatchText(currentChapter.title)
-        if !currentNormalized.isEmpty {
-            // 3a. Exact normalized title match
-            if let titleMatch = pool.first(where: { normalizedBookMatchText($0.title) == currentNormalized }) {
-                let idx = candidateChapters.firstIndex(where: { $0.id == titleMatch.id }) ?? titleMatch.index
-                return ChapterMappingResult(
-                    chapter: titleMatch,
-                    index: idx,
-                    method: .titleMatch,
-                    isFallbackToFirstChapter: false,
-                    suggestedOffset: currentOffset
-                )
-            }
-
-            // 3b. Exact main title match (after stripping chapter numbering prefix)
-            let currentMainTitle = chapterMainTitle(from: currentChapter.title)
-            if !currentMainTitle.isEmpty,
-               let mainTitleMatch = pool.first(where: { chapterMainTitle(from: $0.title) == currentMainTitle }) {
-                let idx = candidateChapters.firstIndex(where: { $0.id == mainTitleMatch.id }) ?? mainTitleMatch.index
-                return ChapterMappingResult(
-                    chapter: mainTitleMatch,
-                    index: idx,
-                    method: .titleMatch,
-                    isFallbackToFirstChapter: false,
-                    suggestedOffset: currentOffset
-                )
-            }
-
-            // 3c. Serial number match (e.g. 第12章 / 第十二章 / 12.)
-            if let currentSerial = chapterSerialNumber(from: currentChapter.title),
-               let serialMatch = pool.first(where: { chapterSerialNumber(from: $0.title) == currentSerial }) {
-                let idx = candidateChapters.firstIndex(where: { $0.id == serialMatch.id }) ?? serialMatch.index
-                return ChapterMappingResult(
-                    chapter: serialMatch,
-                    index: idx,
-                    method: .titleMatch,
-                    isFallbackToFirstChapter: false,
-                    suggestedOffset: currentOffset
-                )
-            }
-
-            // 3d. Substring title match
-            if let partialMatch = pool.first(where: {
-                let candNormalized = normalizedBookMatchText($0.title)
-                return !candNormalized.isEmpty && (candNormalized.contains(currentNormalized) || currentNormalized.contains(candNormalized))
-            }) {
-                let idx = candidateChapters.firstIndex(where: { $0.id == partialMatch.id }) ?? partialMatch.index
-                return ChapterMappingResult(
-                    chapter: partialMatch,
-                    index: idx,
-                    method: .titleMatch,
-                    isFallbackToFirstChapter: false,
-                    suggestedOffset: 0.0
-                )
-            }
-        }
-
-        // Precedence 4: Fallback to first readable chapter
-        let fallback = pool.first ?? candidateChapters[0]
-        let idx = candidateChapters.firstIndex(where: { $0.id == fallback.id }) ?? fallback.index
-        return ChapterMappingResult(
-            chapter: fallback,
-            index: idx,
-            method: .fallbackFirstChapter,
-            isFallbackToFirstChapter: true,
-            suggestedOffset: 0.0
-        )
+        return fallback
     }
 
     // MARK: - Helpers

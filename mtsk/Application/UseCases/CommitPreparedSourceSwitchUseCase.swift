@@ -28,6 +28,7 @@ struct CommitPreparedSourceSwitchUseCase: CommitPreparedSourceSwitchUseCaseProto
     }
 
     func execute(request: SourceSwitchCommitRequest) async throws -> SourceSwitchCommitResult {
+        try Task.checkCancellation()
         // 1. Transient Mode: atomic replacement via the migration repository.
         // Without explicit overwrite the transaction refuses a bookshelf
         // target; with overwriteTarget (user-confirmed force from a transient
@@ -138,6 +139,7 @@ struct CommitPreparedSourceSwitchUseCase: CommitPreparedSourceSwitchUseCaseProto
             overwriteTarget: effectiveOverwriteTarget,
             requireTargetNotBookshelf: requireTargetNotBookshelf
         )
+        try Task.checkCancellation()
         try await migrationRepository.commitMigration(payload)
 
         return SourceSwitchCommitResult(

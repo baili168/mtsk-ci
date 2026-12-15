@@ -274,6 +274,7 @@ private struct ReaderScreen: View {
     @AppStorage(SourceSwitchPreferences.relaxAuthorMatchKey) private var relaxSourceAuthorMatch = false
     @State private var sourceSwitchTask: Task<Void, Never>?
     @State private var sourceSwitchingSourceID: String?
+    @State private var sourceSwitchFailure: String?
     @State private var sourceSwitchCancellationMessage = "已取消换源"
     @State private var sourceToastScope: UUID?
     @State private var sourceToastScopeKey: String?
@@ -943,6 +944,8 @@ private struct ReaderScreen: View {
         }
         .readerOnChange(of: readerPreferences.turnPageType) { autoReadSession.readingModeChanged(to: $0) }
         .readerOnChange(of: viewModel.bookID) { newBookID in
+            pageWindowRecenterTask?.cancel()
+            progressCommitTask?.cancel()
             clearChapterCacheBatch()
             let oldBookID = readAloudTrackedBookID ?? ""
             readerPreferences.inheritDialogueHighlight(from: oldBookID, to: newBookID)
@@ -1088,7 +1091,10 @@ private struct ReaderScreen: View {
         ) { conflict in
             Button("打开现有书籍") {
                 Task {
-                    await viewModel.openExistingTargetBook(conflict)
+                    guard await viewModel.openExistingTargetBook(conflict) else {
+                        await showToast("未能打开已有书籍，请检查目录和正文后重试。")
+                        return
+                    }
                     closeChrome()
                     await showToast("已打开已有书籍")
                 }
@@ -1668,9 +1674,9 @@ private struct ReaderScreen: View {
         VStack(spacing: AppSpacing.compact) {
             // 底是随明暗变化的毛玻璃，转圈用系统默认色；原来写死白色，浅色主题下看不见。
             ProgressView()
-            Text("正在换源搜索…")
+            Text("正在核对章节和正文…")
                 .appChromeFont(size: 15, weight: .medium)
-            Text("会保留当前阅读进度，失败会自动回退。")
+            Text("确认可读后再切换书源。")
                 .appChromeFont(size: 12)
                 .foregroundStyle(.secondary)
         }
@@ -3724,6 +3730,7 @@ private struct ReaderScreen: View {
             isLoadingSources: viewModel.isLoadingSources,
             isSwitchingSource: viewModel.isSwitchingSource,
             switchingSourceID: sourceSwitchingSourceID,
+            switchFailure: sourceSwitchFailure,
             searchProgress: viewModel.sourceSearchProgress,
             errorMessage: viewModel.sourceSearchErrorMessage,
             relaxAuthorMatch: Binding(
@@ -3741,40 +3748,41 @@ private struct ReaderScreen: View {
                 sourceSwitchTask?.cancel()
             },
             onReload: {
+                sourceSwitchFailure = nil
                 Task {
                     await viewModel.loadAlternativeSources(forceRefresh: true)
                 }
             },
             onSelectSource: { source in
-                guard !viewModel.isSwitchingSource else { return }
+                guard !viewModel.isSwitchingSource, sourceSwitchingSourceID == nil else { return }
+                let visible = currentVisibleChapterContext
+                let pageOffset = Double(currentPage)
+                sourceSwitchFailure = nil
                 viewModel.cancelAlternativeSourceSearch()
-                sourceSwitchTask?.cancel()
                 sourceSwitchCancellationMessage = "已取消换源"
                 sourceSwitchingSourceID = source.id
-                let switchingID = source.id
                 sourceSwitchTask = Task { @MainActor in
-                    defer {
-                        sourceSwitchTask = nil
-                        if sourceSwitchingSourceID == switchingID {
-                            sourceSwitchingSourceID = nil
-                        }
-                    }
+                    let feedback: String?
                     do {
-                        let pageOffset = Double(currentPage)
-                        let message = try await viewModel.switchToSource(
-                            source,
-                            preservedOffset: pageOffset
+                        feedback = try await viewModel.switchToSource(
+                            source, preservedOffset: pageOffset,
+                            visibleChapterID: visible.chapterID, visibleIndex: visible.chapterIndex,
+                            stillVisible: { currentVisibleChapterContext.chapterID == visible.chapterID }
                         )
                         closeChrome()
-                        await showToast(message)
                     } catch is CancellationError {
-                        if scenePhase == .active { await showToast(sourceSwitchCancellationMessage) }
+                        feedback = scenePhase == .active ? sourceSwitchCancellationMessage : nil
                     } catch SourceSwitchCommitError.targetAlreadyExists {
-                        // Target conflict alert presented via viewModel.sourceSwitchConflict
+                        feedback = nil // The conflict dialog owns this decision.
                     } catch {
-                        logReaderEvent("sourceSwitch failed candidate=\(source.sourceID) book=\(source.bookName) error=\(error)")
-                        await showToast("换源失败：\(error.localizedDescription)")
+                        logReaderEvent("sourceSwitch failed chapterIndex=\(visible.chapterIndex) kind=\(type(of: error))")
+                        sourceSwitchFailure = error.localizedDescription
+                        feedback = nil
                     }
+                    sourceSwitchTask = nil
+                    sourceSwitchingSourceID = nil
+                    // A cancelled task's sleep returns immediately, which used to hide the toast.
+                    if let feedback { Task { await showToast(feedback) } }
                 }
             },
             onRateSource: { source, score in
@@ -4759,6 +4767,7 @@ private struct ReaderScreen: View {
     }
 
     private func handleVisiblePageSelection(_ selection: ReaderVisiblePageSelection) {
+        guard selection.bookID == viewModel.bookID, selection.sourceID == viewModel.currentChapter.sourceID else { return }
         maybeAcceleratePrefetch(for: selection.pageIndex)
         if currentPage != selection.pageIndex {
             currentPage = selection.pageIndex
@@ -5643,7 +5652,9 @@ private struct ReaderScreen: View {
             catalogSegmentSelection = 0
             catalogSearchText = ""
         } else if panel == .sourceSwitch {
+            sourceSwitchFailure = nil
             Task {
+                guard activePanel == .sourceSwitch else { return }
                 await viewModel.loadAlternativeSources()
             }
         }
@@ -5668,6 +5679,10 @@ private struct ReaderScreen: View {
     }
 
     private func closeActivePanel() {
+        if activePanel == .sourceSwitch {
+            viewModel.cancelAlternativeSourceSearch()
+            sourceSwitchTask?.cancel()
+        }
         ReaderPerformance.event("PanelClose")
         readerPreferences.setTypographyEditing(false)
         panelTransitionID += 1
@@ -6489,9 +6504,6 @@ private struct ReaderScreen: View {
 
     private func presentSourceSwitchPanel() {
         openPanel(.sourceSwitch)
-        Task {
-            await viewModel.loadAlternativeSources()
-        }
     }
 
     private func openReviewsPanel() {

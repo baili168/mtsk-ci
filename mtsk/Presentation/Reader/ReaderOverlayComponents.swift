@@ -927,6 +927,7 @@ struct ReaderSourceSwitchPanelContent: View {
     let isLoadingSources: Bool
     let isSwitchingSource: Bool
     let switchingSourceID: String?
+    let switchFailure: String?
     let searchProgress: CandidateSearchProgress?
     let errorMessage: String?
     @Binding var relaxAuthorMatch: Bool
@@ -962,16 +963,16 @@ struct ReaderSourceSwitchPanelContent: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                if isLoadingSources {
-                    Button("停止", action: onStopSearch)
-                        .buttonStyle(.bordered)
-                        .tint(ReadingChromeStyle.accent)
-                        .accessibilityIdentifier("reader.sourceSwitch.stop")
-                } else if switchingSourceID != nil {
+                if switchingSourceID != nil {
                     Button("取消换源", action: onCancelSwitch)
                         .buttonStyle(.bordered)
                         .tint(ReadingChromeStyle.accent)
                         .accessibilityIdentifier("reader.sourceSwitch.cancel")
+                } else if isLoadingSources {
+                    Button("停止", action: onStopSearch)
+                        .buttonStyle(.bordered)
+                        .tint(ReadingChromeStyle.accent)
+                        .accessibilityIdentifier("reader.sourceSwitch.stop")
                 } else {
                     Button("重新搜索", action: onReload)
                         .buttonStyle(.bordered)
@@ -988,6 +989,14 @@ struct ReaderSourceSwitchPanelContent: View {
             .tint(ReadingChromeStyle.accent)
             .disabled(isLoadingSources || isSwitchingSource)
             .accessibilityIdentifier("reader.sourceSwitch.relaxAuthor")
+
+            if let switchFailure {
+                Text(switchFailure)
+                    .appChromeFont(size: 13)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(0.8))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("reader.sourceSwitch.failure")
+            }
 
             if isLoadingSources || searchProgress?.snapshotDate != nil {
                 HStack(spacing: AppSpacing.small) {
@@ -1096,7 +1105,7 @@ struct ReaderSourceSwitchPanelContent: View {
                         }
                         .buttonStyle(.plain)
                         .contentShape(Rectangle())
-                        .disabled(isSwitchingSource || (switchingSourceID != nil && !isSwitchingThisSource))
+                        .disabled(isSwitchingSource || switchingSourceID != nil)
                         .contextMenu {
                             Button {
                                 onRateSource(source, source.bookScore > 0 ? 0 : 1)

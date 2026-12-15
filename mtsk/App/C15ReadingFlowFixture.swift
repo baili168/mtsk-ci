@@ -153,6 +153,26 @@ enum C15ReadingFlowFixture {
             var candidate = source
             candidate["sourceName"] = "C15 换源候选书源"
             candidate["sourceUrl"] = sourceURL + "#candidate"
+            if ProcessInfo.processInfo.arguments.contains("-ui-test-switch-reordered") {
+                candidate["weight"] = "1"
+                let intro = dataURL(mediaType: "text/html", body: "<article><div id='content'>序言</div></article>")
+                let second = dataURL(mediaType: "text/html", body: """
+                    <article><h1>第二章 继续</h1><div id="content"><p>C15 新书源第二章正文。换源后应当从当前章节继续阅读。</p>
+                    <p>本书源在第一章前增加了序言。使用原来的行号会打开错误的章节。</p></div></article>
+                    """)
+                let middle = ProcessInfo.processInfo.arguments.contains("-ui-test-switch-missing")
+                    ? "" : "<li><a href=\"\(second)\">\(secondChapterTitle)</a></li>"
+                let toc = dataURL(mediaType: "text/html", body: """
+                    <ul><li><a href="\(intro)">序言</a></li>
+                    <li><a href="\(firstChapterURL)">\(firstChapterTitle)</a></li>\(middle)
+                    <li><a href="\(thirdChapterURL)">\(thirdChapterTitle)</a></li></ul>
+                    """)
+                let detail = detailPageURL(title: bookTitle, tocURL: toc)
+                let search = dataURLRequestScript(mediaType: "text/html", body:
+                    "<ul><li><a href=\"\(detail)\">\(bookTitle)</a><span>\(author)</span></li></ul>")
+                candidate["searchBook"] = action(actionID: "searchBook", requestInfo: search, list: "//li",
+                    bookName: "//a/text()", detailUrl: "//a/@href", author: "//span/text()")
+            }
             sources[alias + "-candidate"] = candidate
         }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-book-review-fixture") {

@@ -190,6 +190,7 @@ struct PreparedSourceSwitch: Equatable, Sendable {
 
 /// Errors specific to the source-switch prepare / validate lifecycle.
 enum SourceSwitchError: LocalizedError, Equatable {
+    case chapterNotFound
     case candidateNotFound(String)
     case emptyChapterList(String)
     case unreadableContent(String)
@@ -199,6 +200,8 @@ enum SourceSwitchError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
+        case .chapterNotFound:
+            return "新书源未匹配到当前章节，已保留原书源和进度。"
         case .candidateNotFound(let message):
             return "未找到候选书源：\(message)"
         case .emptyChapterList(let message):

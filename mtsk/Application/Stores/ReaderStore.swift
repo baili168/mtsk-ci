@@ -1872,30 +1872,44 @@ final class ReaderStore: ObservableObject {
         return matches.count == 1 ? matches[0] : nil
     }
 
-    func switchToSource(_ source: AlternativeSource, preservedOffset: Double) async throws -> String {
+    func switchToSource(_ source: AlternativeSource, preservedOffset: Double,
+                        visibleChapterID: String, visibleIndex: Int,
+                        stillVisible: @MainActor () -> Bool) async throws -> String {
+        try Task.checkCancellation()
         guard !isSwitchingSource, !isAddingToBookshelf, sourceSwitchConflict == nil else {
             throw ReaderError.storageFailure("换源处理中，请稍后再试。")
         }
+        // The scroll window may have crossed a chapter boundary while the store
+        // is still anchored on the previous chapter. Resolve by identity first.
+        let anchor: ChapterItem
+        let anchorIndex: Int
+        if visibleChapterID == currentChapter.id {
+            anchor = currentChapter
+            anchorIndex = chapterIndex
+        } else if let index = catalogSnapshot.firstOffsetByID[visibleChapterID], chapters.indices.contains(index),
+                  chapters[index].sourceID == currentChapter.sourceID, isReadableChapterCandidate(chapters[index]) {
+            anchor = chapters[index]
+            anchorIndex = index
+        } else {
+            throw ReaderError.storageFailure("目录已变化，请重新选择书源。")
+        }
+        guard stillVisible(), anchorIndex == visibleIndex || chapters.count == 1 else { throw CancellationError() }
         isSwitchingSource = true
         let operationID = UUID()
         sourceSwitchOperationID = operationID
         let initialBookID = bookID
-        let initialChapterID = currentChapter.id
-        let initialChapterURL = currentChapter.url
+        let initialSourceID = currentChapter.sourceID
         defer {
             if sourceSwitchOperationID == operationID {
                 isSwitchingSource = false
                 sourceSwitchOperationID = nil
             }
         }
-
-
-
         let prepared = try await switchBookSourceUseCase.prepareSwitch(
             candidate: source,
             currentDetail: readerSwitchDetail,
-            currentChapter: currentChapter,
-            currentChapterIndex: chapterIndex,
+            currentChapter: anchor,
+            currentChapterIndex: anchorIndex,
             currentOffset: preservedOffset,
             precheckContent: true,
             expectedSourceType: sourceType
@@ -1908,22 +1922,12 @@ final class ReaderStore: ObservableObject {
         guard sourceSwitchOperationID == operationID else {
             throw CancellationError()
         }
-        guard bookID == initialBookID,
-              currentChapter.id == initialChapterID,
-              currentChapter.url == initialChapterURL else {
+        guard bookID == initialBookID, currentChapter.sourceID == initialSourceID, stillVisible() else {
             throw CancellationError()
         }
         guard let content = prepared.prefetchedContent else {
             throw SourceSwitchError.unreadableContent("换源预检未获取到正文")
         }
-
-        let commitRequest = SourceSwitchCommitRequest(
-            previousBookID: bookID,
-            previousProgress: nil,
-            previousExtra: nil,
-            prepared: prepared,
-            mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient
-        )
 
         let commitResult: SourceSwitchCommitResult
         // Serialize against progress saves: block new entries, drain the ones
@@ -1933,9 +1937,14 @@ final class ReaderStore: ObservableObject {
         defer { resumeProgressSaves() }
         do {
             try await progressSaveGate.waitUntilDrained()
+            guard bookID == initialBookID, currentChapter.sourceID == initialSourceID,
+                  sourceSwitchOperationID == operationID, stillVisible() else { throw CancellationError() }
+            let commitRequest = SourceSwitchCommitRequest(previousBookID: bookID, prepared: prepared,
+                mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient)
             commitResult = try await commitPreparedSourceSwitchUseCase.execute(request: commitRequest)
         } catch SourceSwitchCommitError.targetAlreadyExists(let targetBookID) {
             let existingProgress = try? await progressService.fetch(bookID: targetBookID)
+            try Task.checkCancellation()
             let conflict = SourceSwitchConflict(
                 targetBookID: targetBookID,
                 targetSourceName: source.sourceName,
@@ -1958,7 +1967,7 @@ final class ReaderStore: ObservableObject {
             catalog: preparedCatalog
         )
 
-        return "已切换到 \(source.sourceName)"
+        return "已切换到 \(source.sourceName) · \(prepared.mappedChapter.title)"
     }
 
     private func applyPreparedSourceSwitch(
@@ -2068,7 +2077,9 @@ final class ReaderStore: ObservableObject {
         catalogNotice = prepared.isFallbackToFirstChapter ? "未在目标书源找到原章节，已为你跳转至第一章。" : nil
         lastFailedRecord = nil
         lastChapterLoadFailure = nil
-        availableSources.removeAll { $0.sourceID == prepared.targetSourceID }
+        availableSources = []
+        sourceSearchProgress = nil
+        sourceSearchErrorMessage = nil
 
         schedulePrefetchIfNeeded()
     }
@@ -2079,23 +2090,22 @@ final class ReaderStore: ObservableObject {
         // source selection, so hold the lock for the whole open.
         guard !isSwitchingSource else { return false }
         isSwitchingSource = true
-        defer { isSwitchingSource = false }
+        defer {
+            isSwitchingSource = false
+            sourceSwitchOperationID = nil
+        }
         let operationID = UUID()
         sourceSwitchOperationID = operationID
         sourceSwitchConflict = nil
 
-        let generation = beginChapterLoad()
-        isLoading = false
-        debouncedProgressSaveTask?.cancel()
-        debouncedProgressSaveTask = nil
+        let generation = chapterLoadGeneration
 
         // Resolve the persisted target progress first, into locals: nothing
         // shared is touched until every read is done and the token still
         // matches, so a superseded open can never pollute newer state.
-        // Product rule when the read fails or the row is missing: still open
-        // the target at its first chapter (a conflict implies a bookshelf
-        // target), never keep showing the old book.
-        let persisted = try? await progressService.fetch(bookID: conflict.targetBookID)
+        let persisted: ReadingProgressEntry?
+        do { persisted = try await progressService.fetch(bookID: conflict.targetBookID) }
+        catch { return false }
         guard sourceSwitchOperationID == operationID else { return false }
         // Authoritative shelf status, same rule as repository/Detail/TOC: a
         // bookshelf progress row OR any book_extra row means bookshelf.
@@ -2107,8 +2117,56 @@ final class ReaderStore: ObservableObject {
         }
         guard sourceSwitchOperationID == operationID else { return false }
         guard isCurrentChapterLoad(generation) else { return false }
-        guard let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters),
+        var targetChapters = conflict.prepared.targetChapters
+        if conflict.prepared.isPartialCatalog {
+            let prepared = conflict.prepared
+            let context = prepared.catalogBookContext ?? [:]
+            guard let full = try? await fetchChapterListUseCase.execute(
+                sourceID: prepared.targetSourceID, chapterListURL: context["tocUrl"] ?? prepared.targetChapterListURL,
+                bookContext: context), !full.0.isEmpty, !full.1.isPartialChapterList else { return false }
+            targetChapters = full.0
+        }
+        guard persisted != nil || targetExtra != nil,
+              let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: targetChapters),
               sourceSwitchOperationID == operationID, isCurrentChapterLoad(generation) else { return false }
+
+        let classifier = ReaderCatalogCoordinator.NavigationClassifier(bookID: conflict.targetBookID)
+        let target: ChapterItem
+        if let persisted, !persisted.chapterURL.isEmpty || !persisted.chapterTitle.isEmpty {
+            let saved = ChapterItem(sourceID: conflict.prepared.targetSourceID, title: persisted.chapterTitle,
+                url: persisted.chapterURL, index: persisted.locator?.chapterIndex ?? 0)
+            if let exact = targetChapters.first(where: { $0.url == saved.url && classifier.isReadable($0) }) {
+                target = exact
+            } else if let mapped = SwitchBookSourceUseCase.mapChapter(currentChapter: saved,
+                currentChapterIndex: saved.index, currentOffset: persisted.offset, candidateChapters: targetChapters,
+                bookID: conflict.targetBookID), !mapped.isFallbackToFirstChapter {
+                target = mapped.chapter
+            } else { return false }
+        } else if let first = targetChapters.first(where: classifier.isReadable) {
+            target = first
+        } else { return false }
+
+        let prepared = conflict.prepared
+        let effectiveBookDetailURL = prepared.targetDetail.url ?? prepared.targetDetailURL
+        let switchedBookContext = prepared.catalogBookContext ?? readerBookContext(
+            for: target, bookID: conflict.targetBookID, bookTitle: prepared.targetDetail.displayTitle,
+            bookAuthor: prepared.targetDetail.author ?? bookAuthor, coverURL: prepared.targetDetail.cover ?? bookCoverURL,
+            bookDetailURL: effectiveBookDetailURL, chapterListURL: prepared.targetChapterListURL
+        )
+        guard let index = catalog.firstOffsetByID[target.id] else { return false }
+        let next = targetChapters.dropFirst(index + 1).first(where: classifier.isReadable)?.url
+        let contentUseCase = fetchChapterContentUseCase
+        guard let output = try? await withSwitchStageTimeout(stage: "已有书籍正文", seconds: SourceSwitchStageTimeout.content, operation: {
+            try await contentUseCase.execute(sourceID: target.sourceID, chapterURL: target.url, nextChapterURL: next,
+                chapterTitle: target.title, bookContext: switchedBookContext, chapterVariables: target.ruleVariables)
+        }), SwitchBookSourceUseCase.hasReadableBody(output.0, report: output.1),
+           sourceSwitchOperationID == operationID, isCurrentChapterLoad(generation) else { return false }
+
+        // Only replace the visible book after the saved location and its body are ready.
+        _ = beginChapterLoad()
+        isLoading = false
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
 
         bookID = conflict.targetBookID
         bookExtraRevision = UUID()
@@ -2119,19 +2177,9 @@ final class ReaderStore: ObservableObject {
         bookTitle = conflict.prepared.targetDetail.displayTitle
         bookAuthor = conflict.prepared.targetDetail.author ?? bookAuthor
         bookCoverURL = conflict.prepared.targetDetail.cover ?? bookCoverURL
-        let effectiveBookDetailURL = conflict.prepared.targetDetail.url ?? conflict.prepared.targetDetailURL
         bookDetailURL = effectiveBookDetailURL
         chapterListURL = conflict.prepared.targetChapterListURL
 
-        let switchedBookContext = readerBookContext(
-            for: conflict.prepared.mappedChapter,
-            bookID: conflict.targetBookID,
-            bookTitle: conflict.prepared.targetDetail.displayTitle,
-            bookAuthor: conflict.prepared.targetDetail.author ?? bookAuthor,
-            coverURL: conflict.prepared.targetDetail.cover ?? bookCoverURL,
-            bookDetailURL: effectiveBookDetailURL,
-            chapterListURL: conflict.prepared.targetChapterListURL
-        )
         chapterListLoader = { [fetchChapterListUseCase] forceRefresh, refreshContext in
             try await fetchChapterListUseCase.execute(
                 sourceID: conflict.prepared.targetSourceID,
@@ -2141,36 +2189,37 @@ final class ReaderStore: ObservableObject {
                 bookContext: switchedBookContext
             ).0
         }
+        catalogBookContext = switchedBookContext
+        initialTocHTML = conflict.prepared.targetDetail.tocHtml ?? conflict.prepared.targetDetail.infoHtml
+        openingSnapshot = nil
+        checkpointChapterID = nil
+        initialCatalogNeedsRefresh = false
+        availableSources = []
+        sourceSearchProgress = nil
+        sourceSearchErrorMessage = nil
         catalogSnapshot = catalog
-        currentChapter = chapters.first(where: { !isCatalogNavigationChapter($0) }) ?? chapters.first ?? currentChapter
+        currentChapter = target
         if let persisted {
-            if let relocated = ReaderCatalogCoordinator.relocatedChapter(
-                for: persisted,
-                in: chapters,
-                fallbackIndex: persisted.locator?.chapterIndex ?? currentChapter.index
-            ) {
-                currentChapter = relocated
-                restoreInitialPosition(from: persisted)
-            } else if chapterMatchesProgress(currentChapter, progress: persisted) {
-                restoreInitialPosition(from: persisted)
-            } else {
-                initialOffset = 0
-                initialTextOffset = 0
-            }
+            restoreInitialPosition(from: persisted)
             lastSavedOffset = persisted.offset
         } else {
             initialOffset = 0
             initialTextOffset = 0
+            lastSavedOffset = 0
+            lastProgressUpdate = nil
         }
         isPersistedBookshelfEntry = persisted?.isInBookshelf == true || targetExtra != nil
         // One-shot restore consumed here; load() must not re-apply it.
         didBootstrapProgress = true
-        // Drop stale published content now so a failed target load never shows
-        // the previous book's text under the new title.
-        applyContent(nil)
         clearChapterContentMemoryCache()
         chapterFailureTracker.reset()
-        await load()
+        resetChapterReviews(for: target)
+        applyContent(output.0)
+        errorMessage = nil
+        issue = nil
+        catalogNotice = nil
+        lastChapterLoadFailure = nil
+        schedulePrefetchIfNeeded()
         return true
     }
 
