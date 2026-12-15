@@ -342,7 +342,8 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         let columnSize = viewportLayout?.columnSize ?? CGSize(
             width: isDoubleColumn ? (layout.body.width - ReaderViewportLayout.columnSpacing) / 2 : layout.body.width,
             height: layout.body.height)
-        let headingHeight = min(pageModel?.titleBlock?.height ?? 0, max(columnSize.height - 40, 0))
+        let headingHeight = pageInfoVisibility.showChapterTitle
+            ? min(pageModel?.titleBlock?.height ?? 0, max(columnSize.height - 40, 0)) : 0
         // Keep the page geometry and any interactive title attachment even when
         // the chapter heading already displays the same text on this page.
         let showsHeader = pageInfoVisibility.showChapterTitle && !(titleLabel.text ?? "").isEmpty
@@ -368,6 +369,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             chapterHeadingLabel.frame = CGRect(x: layout.body.minX, y: layout.body.minY, width: columnSize.width, height: headingHeight)
             chapterHeadingLabel.textColor = themeTextColor
         } else {
+            chapterHeadingLabel.attributedText = nil
             chapterHeadingLabel.isHidden = true
         }
         textViewL.frame = CGRect(

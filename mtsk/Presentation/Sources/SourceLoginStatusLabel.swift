@@ -13,16 +13,32 @@ struct SourceLoginStatusLabel: View {
     var iconOnly = false
 
     @EnvironmentObject private var container: DependencyContainer
+    var body: some View {
+        SourceLoginBadge(source: source, loggedOutTitle: loggedOutTitle, compact: compact, iconOnly: iconOnly,
+                         rejections: container.sourceLoginRejections, memory: container.sourceLoginRejections.displayMemory)
+    }
+}
+
+private struct SourceLoginBadge: View {
+    let source: StoredSource
+    let loggedOutTitle: String
+    let compact: Bool
+    let iconOnly: Bool
+    @ObservedObject var rejections: SourceLoginRejectionStore
+    @ObservedObject var memory: SourceLoginStatusMemory
+    @EnvironmentObject private var container: DependencyContainer
     @EnvironmentObject private var authCoordinator: SourceAuthenticationCoordinator
-    @State private var status: SourceLoginDisplayStatus?
-    @State private var requestRejected = false
+
+    private var key: SourceLoginStatusMemory.Key {
+        .init(alias: source.alias, sourceURL: source.bookSourceUrl)
+    }
 
     private var checkIdentity: String {
-        "\(source.alias)::\(authCoordinator.pending?.id.uuidString ?? "idle")::\(requestRejected)"
+        "\(source.alias)::\(source.updatedAt.timeIntervalSince1970)::\(authCoordinator.pending?.id.uuidString ?? "idle")::\(memory.generation(for: source.alias))"
     }
 
     var body: some View {
-        let shown = status ?? .loggedOut
+        let shown = memory.status(for: key) ?? .checking
         Group {
             if iconOnly {
                 Image(systemName: shown == .verified || shown == .savedUnverifiable
@@ -37,31 +53,27 @@ struct SourceLoginStatusLabel: View {
         }
         .task(id: checkIdentity) {
             let identity = checkIdentity
-            let alias = source.alias
-            // 先显示上次的结论，后台再核对，避免每次进发现页都闪一下「待验证」。
-            status = SourceLoginStatusMemory.shared.status(for: alias)
-            guard authCoordinator.pending == nil else { return }
+            let sourceKey = key
+            guard authCoordinator.pending == nil, !Task.isCancelled else { return }
+            let generation = memory.generation(for: sourceKey.alias)
             let service = container.legadoAccessActionService
             let legado = LegadoExecutionSourceFactory.makeForAuthentication(from: source)
             let hasStoredCredential = !service.storedLoginValues(for: legado).isEmpty
                 || service.hasStoredLoginCredential(for: legado)
             guard hasStoredCredential else {
-                status = .loggedOut
-                SourceLoginStatusMemory.shared.set(.loggedOut, for: alias)
+                memory.set(.loggedOut, for: sourceKey, generation: generation)
                 return
             }
-            if status == nil || status == .loggedOut { status = .checking }
             let result = await service.verifyLoginStatus(source: legado)
-            guard !Task.isCancelled, checkIdentity == identity else { return }
+            guard !Task.isCancelled, checkIdentity == identity, memory.generation(for: sourceKey.alias) == generation else { return }
             let resolved = SourceLoginDisplayStatus(
                 result,
-                requestRejected: container.sourceLoginRejections.isRejected(alias: alias)
+                requestRejected: rejections.isRejected(alias: sourceKey.alias), previous: memory.status(for: sourceKey)
             )
-            status = resolved
-            SourceLoginStatusMemory.shared.set(resolved, for: alias)
-        }
-        .onReceive(container.sourceLoginRejections.$rejectedAliases) { aliases in
-            requestRejected = aliases.contains(source.alias)
+            if case .unavailable = result {
+                container.logger.logRuntime("source login check unavailable display=\(resolved)", category: "auth", level: .warning)
+            }
+            memory.set(resolved, for: sourceKey, generation: generation)
         }
     }
 }
@@ -69,6 +81,7 @@ struct SourceLoginStatusLabel: View {
 enum SourceLoginDisplayStatus: Equatable {
     case loggedOut
     case checking
+    case pendingVerification
     case verified
     /// 书源没有专用登录校验器（不是已适配的聚合源；loginCheckJs 是响应变换，
     /// 不拿来探测），但已保存登录信息，且真实请求没被拒绝：按已登录展示。
@@ -76,13 +89,16 @@ enum SourceLoginDisplayStatus: Equatable {
     /// 登录失效：专用校验器未通过，或（没有专用校验器时）书源的真实请求被拒绝。
     case unverified
 
-    /// 专用校验器的结论优先：它当场查了账号接口，比之前某次请求被拒更可信；
-    /// requestRejected 只在没有专用校验器（.notApplicable）时起作用。
-    init(_ result: LegadoLoginVerificationResult, requestRejected: Bool = false) {
+    /// 新页面可以沿用同一书源的显示状态。没有成功记录时，网络异常只表示暂时无法核实。
+    init(_ result: LegadoLoginVerificationResult, requestRejected: Bool = false, previous: Self? = nil) {
         switch result {
         case .verified: self = .verified
         case .notApplicable: self = requestRejected ? .unverified : .savedUnverifiable
         case .unverified: self = .unverified
+        case .unavailable:
+            if requestRejected || previous == .unverified { self = .unverified }
+            else if previous == .verified { self = .verified }
+            else { self = .pendingVerification }
         }
     }
 
@@ -90,6 +106,7 @@ enum SourceLoginDisplayStatus: Equatable {
         switch self {
         case .loggedOut: return loggedOut
         case .checking: return "验证登录…"
+        case .pendingVerification: return "登录待验证"
         case .verified, .savedUnverifiable: return "已登录"
         case .unverified: return "登录失效"
         }
@@ -99,6 +116,7 @@ enum SourceLoginDisplayStatus: Equatable {
         switch self {
         case .loggedOut: return loggedOut
         case .checking: return "验证中"
+        case .pendingVerification: return "待验证"
         case .verified, .savedUnverifiable: return "已登录"
         case .unverified: return "登录失效"
         }
@@ -107,13 +125,24 @@ enum SourceLoginDisplayStatus: Equatable {
 
 /// 进程内记住每个书源最近一次的登录展示结论。
 @MainActor
-final class SourceLoginStatusMemory {
-    static let shared = SourceLoginStatusMemory()
-    private var values: [String: SourceLoginDisplayStatus] = [:]
+final class SourceLoginStatusMemory: ObservableObject {
+    struct Key: Hashable {
+        let alias: String
+        let sourceURL: String
+    }
+    @Published private var values: [Key: SourceLoginDisplayStatus] = [:]
+    private var generations: [String: Int] = [:]
 
-    func status(for alias: String) -> SourceLoginDisplayStatus? { values[alias] }
+    func status(for key: Key) -> SourceLoginDisplayStatus? { values[key] }
+    func generation(for alias: String) -> Int { generations[alias] ?? 0 }
 
-    func set(_ status: SourceLoginDisplayStatus, for alias: String) {
-        values[alias] = status == .checking ? nil : status
+    func set(_ status: SourceLoginDisplayStatus, for key: Key, generation: Int) {
+        guard generation == self.generation(for: key.alias), values[key] != status else { return }
+        values[key] = status
+    }
+
+    func clear(alias: String) {
+        generations[alias, default: 0] &+= 1
+        values = values.filter { $0.key.alias != alias }
     }
 }

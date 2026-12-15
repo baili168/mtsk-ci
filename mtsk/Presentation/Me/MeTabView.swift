@@ -250,7 +250,7 @@ private struct ReaderSettingsPage: View {
     @AppStorage("tr_showBatLabel") private var showBatteryLabel = false
     @AppStorage("reader.header.fontSize") private var headerFontSize = 12.0
     @AppStorage("reader.header.fontWeight") private var headerFontWeight = 0.0
-    @AppStorage("tr_showCpTitle") private var showChapterTitle = true
+    @AppStorage("tr_showCpTitle") private var showChapterTitle = false
     @AppStorage("tr_showProgress") private var showChapterProgress = true
     @AppStorage("tr_showFProgress") private var showBookProgress = false
     @AppStorage("tr_useLongPress") private var longPressSelectText = true

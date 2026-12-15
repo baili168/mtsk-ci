@@ -4,7 +4,7 @@
 //
 //  书源“登录失效”标记：按真实请求结果判断，而不是凭保存过表单。
 //  - 记录：用户触发的搜索 / 发现 / 详情 / 目录 / 正文请求被服务器拒绝——
-//    HTTP 401（含内容接口信封里的 401），或发现列表解析为 apiRejected。
+//    HTTP 401 或响应中明确的 401。限流、服务错误和普通业务错误不算登录失效。
 //    书源检测、回放与调试服务器不计入。
 //  - 清除：登录页登录成功（脚本没抛错、页面关闭）或清除登录状态。
 //  - 按书源 alias 隔离，只在进程内保留：重启后回到「已登录」，等下一次真实请求再判定。
@@ -16,6 +16,7 @@ import Foundation
 
 @MainActor
 final class SourceLoginRejectionStore: ObservableObject {
+    let displayMemory = SourceLoginStatusMemory()
     @Published private(set) var rejectedAliases: Set<String> = []
 
     func isRejected(alias: String) -> Bool {
@@ -24,10 +25,12 @@ final class SourceLoginRejectionStore: ObservableObject {
 
     func markRejected(alias: String) {
         guard !alias.isEmpty, !rejectedAliases.contains(alias) else { return }
+        displayMemory.clear(alias: alias)
         rejectedAliases.insert(alias)
     }
 
     func clear(alias: String) {
+        displayMemory.clear(alias: alias)
         guard rejectedAliases.contains(alias) else { return }
         rejectedAliases.remove(alias)
     }
@@ -49,7 +52,7 @@ enum SourceLoginRejection {
     }
 
     static func isRejection(_ report: SourceRunReport) -> Bool {
-        report.bookWorldParseDiagnostics?.parseFailureKind == .apiRejected
+        report.responseStatusCode == 401 || report.bookWorldParseDiagnostics?.authenticationRejected == true
     }
 }
 

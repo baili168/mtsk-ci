@@ -79,11 +79,69 @@ final class ChapterBodyTitleTests: XCTestCase {
         controller.pageInfoVisibility.showChapterTitle = false
         controller.view.layoutIfNeeded()
         XCTAssertTrue(controller.titleLabel.isHidden)
+        let withoutTitle = controller.textViewL.frame
         show(0, header: title, block: block)
         XCTAssertTrue(controller.titleLabel.isHidden)
-        XCTAssertFalse(heading.isHidden)
+        XCTAssertTrue(heading.isHidden)
+        XCTAssertEqual(controller.textViewL.frame, withoutTitle)
         controller.pageInfoVisibility.showChapterTitle = true
         show(0, header: title, block: nil)
         XCTAssertFalse(controller.titleLabel.isHidden)
+    }
+
+    @MainActor
+    func testTitlePreferenceDefaultsOffAndRespectsSavedChoice() async throws {
+        let suite = "reader-title-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ReaderPreferencesStore(defaults: defaults)
+        XCTAssertFalse(preferences.showChapterTitle)
+        preferences.showChapterTitle = true
+        XCTAssertTrue(ReaderPreferencesStore(defaults: defaults).showChapterTitle)
+        preferences.showChapterTitle = false
+        XCTAssertFalse(ReaderPreferencesStore(defaults: defaults).showChapterTitle)
+    }
+
+    @MainActor
+    func testPageAndAdjacentCacheSkipPackedHeadingsWithoutChangingOffsets() async throws {
+        let host = MTSKReaderEngineHostViewController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.pageInfoVisibility.showChapterTitle = false
+        let item = ChapterItem(sourceID: "local", title: "第二章 🌙", url: "2", index: 1)
+        let next = ReaderAdjacentChapterPageCandidate(id: "2", bookID: "book", chapter: item,
+            chapterIndex: 1, contentRevision: "second", sourceID: "local", finalURL: nil,
+            cleanContent: "", nativeDisplayText: "第二章 🌙\n第二段。")
+        host.updateContent(text: "第一章\n第一段。", contentRevision: "first", chapterTitle: "第一章",
+                           chapterIndex: 0, chapterID: "1", sourceID: "local", totalChapterCount: 2,
+                           adjacentCandidates: [next])
+        let container = try XCTUnwrap(host.children.compactMap { $0 as? MTSKReadPageContainer }.first)
+        let current = try XCTUnwrap(container.currentChapterPageModels.first)
+        XCTAssertNil(current.titleBlock)
+        XCTAssertEqual(current.attributedString.string, "第一段。")
+        XCTAssertEqual(current.sourceUTF16Range.location, "第一章\n".utf16.count)
+        for enabled in [false, true, false] {
+            host.pageInfoVisibility.showChapterTitle = enabled
+            host.view.layoutIfNeeded()
+            let adjacent = try XCTUnwrap(host.adjacentPages(chapterIndex: 1).first)
+            XCTAssertEqual(adjacent.titleBlock?.text, enabled ? item.title : nil)
+            XCTAssertEqual(adjacent.attributedString.string, "第二段。")
+            XCTAssertEqual(adjacent.sourceUTF16Range.location, "第二章 🌙\n".utf16.count)
+        }
+    }
+
+    @MainActor
+    func testScrollBodyUsesOriginalRangeAndHonorsHiddenHeading() async throws {
+        let host = MTSKReaderEngineHostViewController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.turnPageType = 3
+        host.pageInfoVisibility.showChapterTitle = false
+        let opening = "\u{FEFF}第一章 起点\r\n\r\n"
+        host.updateContent(text: opening + "第一句。\n第一章 起点\n后文。", chapterTitle: "第一章 起点", chapterIndex: 0)
+        let scroll = try XCTUnwrap(host.children.compactMap { $0 as? MTSKReadScrollContainer }.first)
+        let slice = try XCTUnwrap(scroll.chapters.first?.slices.first)
+        XCTAssertEqual(slice.sourceUTF16Range.location, opening.utf16.count)
+        XCTAssertEqual(slice.attributedString.string, "第一句。\n第一章 起点\n后文。")
+        let row = scroll.tableView(scroll.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(try XCTUnwrap(row as? MTSKReadScrollCell).chapterHeaderLabel.isHidden)
     }
 }

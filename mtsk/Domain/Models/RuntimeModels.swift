@@ -91,6 +91,17 @@ enum BookWorldParseFailureKind: String, Codable, Hashable {
 }
 
 struct BookWorldParseDiagnostics: Codable, Hashable {
+    /// Optional for older saved reports. A generic business failure may be a rate limit.
+    var authenticationRejected: Bool? = nil
+
+    static func requiresLogin(_ text: String?) -> Bool {
+        guard let text, let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return false }
+        return ["code", "status"].contains { key in
+            if let code = object[key] as? NSNumber { return code.doubleValue == 401 }
+            return (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == "401"
+        }
+    }
+
     let parseFailureKind: BookWorldParseFailureKind?
     let nodes: Int
     let parsedNameCount: Int

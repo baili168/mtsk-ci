@@ -1933,7 +1933,8 @@ private struct ReaderScreen: View {
                 allowsDoubleColumn: false, fontSize: CGFloat(fontSize), isScroll: true
             )
             ZStack(alignment: .topLeading) {
-                if showChapterTitle {
+                // The first scroll slice already contains the chapter heading.
+                if showChapterTitle && currentPage > 0 {
                     Text(ReaderInlineMedia.displayTitle(contentTitle: "", chapterTitle: visibleChapterTitle))
                         .font(Font(pageInfoVisibility.headerStyle.font))
                         .foregroundStyle(readerSubTextColor.opacity(0.62))

@@ -368,7 +368,10 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     public var pageInfoVisibility = ReaderPageInfoVisibility() {
         didSet {
             guard oldValue != pageInfoVisibility else { return }
-            if oldValue != pageInfoVisibility { view.setNeedsLayout() }
+            if oldValue.showChapterTitle != pageInfoVisibility.showChapterTitle {
+                paginationWasDeferred = !currentText.isEmpty
+            }
+            view.setNeedsLayout()
             pageContainer?.pageInfoVisibility = pageInfoVisibility
             scrollContainer?.pageInfoVisibility = pageInfoVisibility
         }
@@ -431,6 +434,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     private var retainedLeftChapterIndex: Int?
     private struct PageLayoutKey: Equatable {
         let size: CGSize
+        let showChapterTitle: Bool
+        let titleStyle: MTSKChapterTitleStyle
         let doubleColumn: Bool
         let fontName: String
         let fontSize: CGFloat
@@ -450,6 +455,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     private func pageLayoutKey(for size: CGSize) -> PageLayoutKey {
         let layout = viewportLayout(for: size)
         return PageLayoutKey(size: layout.columnSize,
+                             showChapterTitle: pageInfoVisibility.showChapterTitle, titleStyle: titleStyle,
                              doubleColumn: layout.isDoubleColumn, fontName: fontName, fontSize: fontSize,
                              fontWeight: fontWeight, wordSpacing: wordSpacing,
                              lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: headIndentCharacters,
@@ -927,7 +933,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         let signpost = ReaderPerformance.begin("Pagination")
         defer { ReaderPerformance.end("Pagination", id: signpost) }
 
-        let anchorTextOffset = anchorTextOffset ?? pendingInitialTextOffset
+        let bodyStart = ContentCleaner.chapterBodyStart(in: currentText, titles: [currentChapterTitle])
+        let anchorTextOffset = (anchorTextOffset ?? pendingInitialTextOffset).map { max(bodyStart, $0) }
 
         // 1. 构建 CoreText 段落样式与富文本
         // Inline media metrics are resolved after the actual column size.
@@ -959,10 +966,11 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         // 4. 香色闺阁 CoreText 切片算法
         let titleBlock = turnPageType == 3 ? nil : chapterTitleBlock(
             chapterTitle: currentChapterTitle, contentTitle: currentContentTitle, width: tvSize.width)?
-            .fitting(body: attrString, columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
+            .fitting(body: Self.bodyForHeadingFit(attrString, start: bodyStart), columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
         let (slices, heights) = sliceAttributedStringWithHeights(
             attrString,
             in: tvSize,
+            bodyStart: bodyStart,
             firstPageReserved: titleBlock?.height ?? 0,
             firstPageColumnCount: doubleCol ? 2 : 1
         )
@@ -1081,13 +1089,14 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             titleBlockForPaging = precomputedTitleBlock
         } else {
             let attrString = makeAttributedString(from: text, html: mediaHTML, size: tvSize)
+            let bodyStart = ContentCleaner.chapterBodyStart(in: text, titles: [ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle)])
             titleBlockForPaging = turnPageType == 3 ? nil : chapterTitleBlock(
                 chapterTitle: chapterTitle, contentTitle: contentTitle, width: tvSize.width)?
-                .fitting(body: attrString, columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
-            slices = sliceAttributedString(
-                attrString, in: tvSize,
+                .fitting(body: Self.bodyForHeadingFit(attrString, start: bodyStart), columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
+            slices = sliceAttributedStringWithHeights(
+                attrString, in: tvSize, bodyStart: bodyStart,
                 firstPageReserved: titleBlockForPaging?.height ?? 0,
-                firstPageColumnCount: doubleCol ? 2 : 1)
+                firstPageColumnCount: doubleCol ? 2 : 1).slices
         }
         guard !slices.isEmpty else { return [] }
 
@@ -1154,12 +1163,14 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         tvSize: CGSize
     ) -> MTSKReadScrollContainer.ChapterSlice? {
         let attrString = makeAttributedString(from: text, html: mediaHTML, size: tvSize)
-        let (slices, heights) = sliceAttributedStringWithHeights(attrString, in: tvSize, firstPageReserved: 0)
+        let displayTitle = ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle)
+        let bodyStart = ContentCleaner.chapterBodyStart(in: text, titles: [displayTitle])
+        let (slices, heights) = sliceAttributedStringWithHeights(attrString, in: tvSize, bodyStart: bodyStart)
         guard !slices.isEmpty else { return nil }
         return MTSKReadScrollContainer.ChapterSlice(
             chapterIndex: chapterIndex,
             chapterID: chapterID,
-            chapterTitle: ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle),
+            chapterTitle: displayTitle,
             slices: slices,
             heights: heights,
             sourceID: sourceID,
@@ -1408,7 +1419,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
 
     /// 章首大标题块；标题为空或章节标题不可读时返回 nil。
     private func chapterTitleBlock(chapterTitle: String, contentTitle: String, width: CGFloat) -> MTSKChapterTitleBlock? {
-        MTSKChapterTitleBlock.make(
+        guard pageInfoVisibility.showChapterTitle else { return nil }
+        return MTSKChapterTitleBlock.make(
             title: ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle),
             bodyFontSize: fontSize,
             fontName: fontName,
@@ -1418,21 +1430,16 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         )
     }
 
-    /// 首页的所有栏都使用相同的标题占位，与实际绘制尺寸一致。
-    private func sliceAttributedString(
-        _ attrString: NSAttributedString,
-        in size: CGSize,
-        firstPageReserved: CGFloat = 0,
-        firstPageColumnCount: Int = 1
-    ) -> [MTSKTextSlice] {
-        sliceAttributedStringWithHeights(attrString, in: size, firstPageReserved: firstPageReserved,
-                                        firstPageColumnCount: firstPageColumnCount).slices
+    private static func bodyForHeadingFit(_ text: NSAttributedString, start: Int) -> NSAttributedString {
+        guard start > 0 else { return text }
+        return text.attributedSubstring(from: NSRange(location: start, length: text.length - start))
     }
 
     /// 分页保留整页画布；滚动片段按实际行位置衔接，不能把页底空白带进正文。
     private func sliceAttributedStringWithHeights(
         _ attrString: NSAttributedString,
         in size: CGSize,
+        bodyStart: Int,
         firstPageReserved: CGFloat = 0,
         firstPageColumnCount: Int = 1
     ) -> (slices: [MTSKTextSlice], heights: [CGFloat]) {
@@ -1448,7 +1455,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         var slices: [MTSKTextSlice] = []
         var heights: [CGFloat] = []
         var scrollMetrics: [ScrollSliceMetrics?] = []
-        var textPos = 0
+        var textPos = bodyStart
         let totalLength = attrString.length
         let justifyPages = typesetStyle == .refined && turnPageType != 3
         func pageText(in range: NSRange) -> NSAttributedString {

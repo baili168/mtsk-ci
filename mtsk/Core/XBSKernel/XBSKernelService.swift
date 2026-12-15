@@ -482,6 +482,7 @@ struct XBSKernelService: XBSKernelExecuting {
             apiMessage: apiMessage
         )
         let diagnostics = BookWorldParseDiagnostics(
+            authenticationRejected: baseReport.responseStatusCode == 401 || (mapped.items.isEmpty && BookWorldParseDiagnostics.requiresLogin(outcome.diagnostics.lastResponseText)),
             parseFailureKind: failureKind,
             nodes: nodesCount,
             parsedNameCount: mapped.parsedNameCount,

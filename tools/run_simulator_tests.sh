@@ -17,6 +17,7 @@ case "$MODE" in
     ;;
   diagnostics)
     SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests
+           -only-testing:mtskTests/ChapterBodyTitleTests -only-testing:mtskTests/ThemeLoginStatusTests
            -only-testing:mtskTests/VideoPlaybackTests -only-testing:mtskTests/MediaDetailCatalogTests
            -only-testing:mtskUITests/VideoCatalogUITests)
     ;;

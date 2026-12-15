@@ -726,6 +726,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             fallbackDetailURLCount: fallbackDetailURLCount
         )
         let diagnostics = BookWorldParseDiagnostics(
+            authenticationRejected: response.statusCode == 401 || (items.isEmpty && BookWorldParseDiagnostics.requiresLogin(response.text)),
             parseFailureKind: parseFailureKind,
             nodes: nodes.count,
             parsedNameCount: parsedNameCount,

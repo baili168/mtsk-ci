@@ -601,7 +601,7 @@ final class ReaderPreferencesStore: ObservableObject {
         )
         headerFontSize = header.fontSize
         headerFontWeight = header.fontWeight
-        showChapterTitle = defaults.object(forKey: Key.showChapterTitle) as? Bool ?? true
+        showChapterTitle = defaults.bool(forKey: Key.showChapterTitle)
         showChapterProgress = defaults.object(forKey: Key.showChapterProgress) as? Bool ?? true
         showBookProgress = defaults.bool(forKey: Key.showBookProgress)
         readerTutorialCompleted = defaults.bool(forKey: Key.readerTutorialCompleted)
@@ -846,7 +846,7 @@ final class ReaderPreferencesStore: ObservableObject {
             titleTop: stored(Key.widgetTitleTop, preset.widgetTitleTop)
         )
         let visibility = ReaderPageInfoVisibility(
-            showChapterTitle: defaults.object(forKey: Key.showChapterTitle) as? Bool ?? true,
+            showChapterTitle: defaults.bool(forKey: Key.showChapterTitle),
             showChapterProgress: defaults.object(forKey: Key.showChapterProgress) as? Bool ?? true,
             showBookProgress: defaults.bool(forKey: Key.showBookProgress),
             showTime: defaults.bool(forKey: Key.showTime),

@@ -169,8 +169,22 @@ enum LegadoLoginVerificationResult: Equatable, Sendable {
     case verified(message: String?)
     /// 校验未通过（包含具体原因）
     case unverified(reason: String)
+    /// A failed probe is inconclusive. Never infer logout from a timeout or a server error.
+    case unavailable
     /// 该书源没有专用登录校验器（不是已适配的聚合源），无法向服务器核对
     case notApplicable
+
+    static func probeFailure(_ error: Error) -> Self {
+        SourceLoginRejection.isRejection(error) ? .unverified(reason: "登录失效") : .unavailable
+    }
+
+    static func responseFailure(status: Int?, body: String?) -> Self? {
+        if status == 401 || BookWorldParseDiagnostics.requiresLogin(body) {
+            return .unverified(reason: "登录失效")
+        }
+        guard let status, (200..<300).contains(status) else { return .unavailable }
+        return nil
+    }
 }
 
 struct LegadoAccessActionService {
@@ -627,15 +641,15 @@ struct LegadoAccessActionService {
                     allowsInsecureHTTP: environment.buildFlavor == .capability,
                     cookieManager: cookieManager
                   ) else {
-                return .unverified(reason: "当前大灰狼服务器未获会话授权，请使用 HTTPS 服务器重新登录")
+                return .unavailable
             }
             let response = try await responseLoader.load(request)
-            guard response.statusCode.map({ (200..<300).contains($0) }) ?? false,
-                  let text = response.text, let data = text.data(using: .utf8),
+            if let failure = LegadoLoginVerificationResult.responseFailure(status: response.statusCode, body: response.text) { return failure }
+            guard let text = response.text, let data = text.data(using: .utf8),
                   let user = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let id = user["id"], !(id is NSNull),
                   !String(describing: id).trimmed.isEmpty else {
-                return .unverified(reason: "大灰狼登录状态无效，请检查账号密码并重新登录")
+                return .unavailable
             }
             let banned = String(describing: user["is_banned"] ?? "").lowercased()
             if ["true", "1"].contains(banned) {
@@ -643,10 +657,7 @@ struct LegadoAccessActionService {
             }
             return .verified(message: "大灰狼账号认证通过")
         } catch {
-            // 异常文本来自脚本抛出的错误或网络层，不含凭证；带上简要原因，别再只给一句笼统的话。
-            let brief = String(error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-            let detail = brief.isEmpty ? "" : "（\(brief)）"
-            return .unverified(reason: "大灰狼账号验证失败\(detail)，请确认已登录并检查服务器连接")
+            return .probeFailure(error)
         }
     }
 
@@ -697,12 +708,12 @@ struct LegadoAccessActionService {
                   ShushanLoginProfile.allowsCredentialAccess(to: url, sourceKey: source.bookSourceUrl),
                   url.path == (isV6 ? "/api/search" : "/login"),
                   url.scheme == "https" || environment.buildFlavor == .capability else {
-                return .unverified(reason: "当前书山服务器不支持安全认证，请切换 HTTPS 服务器")
+                return .unavailable
             }
             if isV6, !request.headers.contains(where: { name, value in
                 name.lowercased() == "x-novel-deviceid" && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }) {
-                return .unverified(reason: "暂时无法读取本机的书山设备标识，请解锁设备后重试")
+                return .unavailable
             }
             let response = try await responseLoader.load(request)
             let envelope = response.text.flatMap {
@@ -715,22 +726,16 @@ struct LegadoAccessActionService {
                ["上限", "超出", "超过", "已满", "超限", "数量限制"].contains(where: message.contains) {
                 return .unverified(reason: "书山提示账号已达设备上限，请到书山用户中心核对已绑定的设备")
             }
-            if [401, 403].contains(response.statusCode ?? 0) {
-                return .unverified(reason: "书山登录凭证失效，请重新登录")
-            }
-            // 服务器故障时会返回 HTML / PHP 报错页而不是 JSON：按“服务器返回异常”提示，
-            // 别落到笼统的“验证失败”，让用户知道该去换服务器而不是重输账号。
-            guard successfulHTTP, let envelope else {
-                return .unverified(reason: "当前书山服务器返回了异常内容（可能服务器故障），请在登录页点“服务器切换”换一个服务器后重试")
-            }
+            if let failure = LegadoLoginVerificationResult.responseFailure(status: response.statusCode, body: response.text) { return failure }
+            guard let envelope else { return .unavailable }
             if isV6 {
                 return code == "0"
                     ? .verified(message: "书山账号认证通过")
-                    : .unverified(reason: "书山账号验证未通过，请重新登录或更换服务器")
+                    : .unavailable
             }
             let user = (envelope["data"] as? [String: Any])?["user"] as? [String: Any]
             guard code == "200", let user, !user.isEmpty else {
-                return .unverified(reason: "书山登录状态无效，请检查账号密码并重新登录")
+                return .unavailable
             }
             if user["status"] as? String == "封禁" {
                 return .unverified(reason: "书山账号已被限制，请在用户中心查看账号状态")
@@ -738,7 +743,7 @@ struct LegadoAccessActionService {
             return .verified(message: "书山账号认证通过")
         } catch {
             // Never surface the request body, which contains the encoded key.
-            return .unverified(reason: "书山账号验证失败，请确认已登录并检查服务器连接")
+            return .probeFailure(error)
         }
     }
 
@@ -776,22 +781,22 @@ struct LegadoAccessActionService {
             return .unverified(reason: "尚未检测到登录凭证，请在登录页登录账号")
         }
         guard let url = URL(string: request.url), url.path == "/user_api" else {
-            return .unverified(reason: "账号接口地址异常，请切换线路或更新书源")
+            return .unavailable
         }
         guard SourceCookiePolicy.allowsAccess(
             to: url, sourceKey: source.bookSourceUrl,
             allowsInsecureHTTP: environment.buildFlavor == .capability,
             cookieManager: cookieManager
         ) else {
-            return .unverified(reason: "当前线路未获会话授权，请换用 HTTPS 线路后重新登录")
+            return .unavailable
         }
         do {
             let response = try await responseLoader.load(request)
-            guard response.statusCode.map({ (200..<300).contains($0) }) ?? false,
-                  let text = response.text, let data = text.data(using: .utf8),
+            if let failure = LegadoLoginVerificationResult.responseFailure(status: response.statusCode, body: response.text) { return failure }
+            guard let text = response.text, let data = text.data(using: .utf8),
                   let user = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let id = user["id"], !(id is NSNull), !String(describing: id).trimmed.isEmpty else {
-                return .unverified(reason: "登录状态无效或服务器返回异常，请切换线路或重新登录")
+                return .unavailable
             }
             let banned = String(describing: user["is_banned"] ?? "").lowercased()
             if ["true", "1"].contains(banned) {
@@ -799,7 +804,7 @@ struct LegadoAccessActionService {
             }
             return .verified(message: "账号认证通过")
         } catch {
-            return .unverified(reason: "账号验证失败，请确认已登录并检查线路连接")
+            return .probeFailure(error)
         }
     }
 
@@ -842,18 +847,18 @@ struct LegadoAccessActionService {
             return .unverified(reason: "尚未检测到含遇见登录凭证，请在登录页「开启网页登录」后点「同步登录状态」")
         }
         guard let url = URL(string: request.url) else {
-            return .unverified(reason: "含遇见账号接口地址无效，请更新书源")
+            return .unavailable
         }
         // 含遇见的账号接口是明文 HTTP：公开构建不向 HTTP 发送凭据（见 SourceCredentialPolicy）。
         guard url.scheme == "https" || environment.buildFlavor == .capability else {
-            return .unverified(reason: "含遇见的账号服务器只提供 HTTP，当前构建不向 HTTP 服务器发送登录凭据，无法校验登录状态")
+            return .unavailable
         }
         do {
             let response = try await responseLoader.load(request)
-            guard response.statusCode.map({ (200..<300).contains($0) }) ?? false,
-                  let text = response.text, let data = text.data(using: .utf8),
+            if let failure = LegadoLoginVerificationResult.responseFailure(status: response.statusCode, body: response.text) { return failure }
+            guard let text = response.text, let data = text.data(using: .utf8),
                   let me = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                return .unverified(reason: "含遇见账号接口返回异常，请检查服务器或重新登录")
+                return .unavailable
             }
             let username = String(describing: me["username"] ?? "").trimmed
             guard !username.isEmpty, username != "<null>" else {
@@ -861,7 +866,7 @@ struct LegadoAccessActionService {
             }
             return .verified(message: "含遇见账号 \(username) 认证通过")
         } catch {
-            return .unverified(reason: "含遇见账号验证失败，请确认已登录并检查服务器连接")
+            return .probeFailure(error)
         }
     }
 

@@ -525,6 +525,16 @@ struct ContentCleaner {
     /// Remote pages may include their own heading in the selected body. Compare whole
     /// lines only, retaining original indentation, line endings and inline media.
     static func removingRepeatedChapterTitle(from text: String, titles: [String]) -> String {
+        applyingDeletions(chapterHeadingRanges(in: text, titles: titles, openingOnly: false), to: text)
+    }
+
+    /// Local publications and older caches use the original UTF-16 coordinates
+    /// for bookmarks, annotations and speech. Start layout after the heading.
+    static func chapterBodyStart(in text: String, titles: [String]) -> Int {
+        chapterHeadingRanges(in: text, titles: titles, openingOnly: true).first?.length ?? 0
+    }
+
+    private static func chapterHeadingRanges(in text: String, titles: [String], openingOnly: Bool) -> [NSRange] {
         func key(_ title: String) -> String {
             title.filter { !$0.isWhitespace && $0 != "\u{FEFF}" && $0 != "\u{200B}" }
         }
@@ -534,14 +544,14 @@ struct ContentCleaner {
             return (value as NSString).substring(to: match.range.location)
         }
         let headings = Set(titles.map { withoutPageSuffix(key($0)) }.filter { !$0.isEmpty })
-        guard !headings.isEmpty else { return text }
+        guard !headings.isEmpty else { return [] }
 
         let source = text as NSString
         var deletions: [NSRange] = []
         var offset = 0
         var atStart = true
         var foundOpeningTitle = false
-        let mayHavePageNumbers = text.contains("/") || text.contains("／")
+        let mayHavePageNumbers = !openingOnly && (text.contains("/") || text.contains("／"))
         while offset < source.length {
             let start = offset
             var end = 0
@@ -565,7 +575,7 @@ struct ContentCleaner {
             }
         }
         // An empty or title-only response must not be turned into an empty chapter.
-        return atStart ? text : applyingDeletions(deletions, to: text)
+        return atStart ? [] : deletions
     }
 
     // MARK: - Orphan Closing Punctuation Folding
