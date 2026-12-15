@@ -158,7 +158,9 @@ enum C15ReadingFlowFixture {
                 let intro = dataURL(mediaType: "text/html", body: "<article><div id='content'>序言</div></article>")
                 let second = dataURL(mediaType: "text/html", body: """
                     <article><h1>第二章 继续</h1><div id="content"><p>C15 新书源第二章正文。换源后应当从当前章节继续阅读。</p>
-                    <p>本书源在第一章前增加了序言。使用原来的行号会打开错误的章节。</p></div></article>
+                    <p>本书源在第一章前增加了序言。使用原来的行号会打开错误的章节。</p>
+                    <p>这一段提供足够长度的确定性正文，用来确认新书源返回的是可读章节而不是目录或详情页。即使新目录在当前章之前插入序言，换源后仍须从第二章继续阅读，并保留原有的阅读位置。</p>
+                    <p>页面内容完全离线且固定，不依赖网络、时间戳或第三方站点；测试使用正文片段与章节标题核对映射结果，避免把同一章误跳到第一章或序言。</p></div></article>
                     """)
                 let middle = ProcessInfo.processInfo.arguments.contains("-ui-test-switch-missing")
                     ? "" : "<li><a href=\"\(second)\">\(secondChapterTitle)</a></li>"
