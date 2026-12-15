@@ -2302,18 +2302,23 @@ struct RootView: View {
     ) -> ChapterListView {
         let name = sourceDisplayName(for: sourceID)
         let resolvedBookID = bookID ?? "\(sourceID)::\(detailURL)"
-        let isBookshelf = bookshelfViewModel.books.contains(where: { $0.bookID == resolvedBookID })
+        let shelfItem = bookshelfViewModel.books.first { $0.bookID == resolvedBookID }
+        let sourceType = BookRuntimeKindStore.shared.sourceType(sourceID: sourceID, urls: [detailURL])
+            ?? shelfItem?.sourceType ?? sourceLibraryViewModel.sources.first { $0.alias == sourceID }?.sourceType
         let detail = BookDetailModel(
             sourceID: sourceID,
             sourceName: name,
-            title: String(localized: "目录"),
+            title: shelfItem?.title ?? String(localized: "目录"),
+            author: shelfItem?.author,
+            cover: shelfItem?.coverURL,
             chapterListUrl: detailURL,
-            url: detailURL
+            url: shelfItem?.detailURL ?? detailURL
         )
         let vm = ChapterListViewModel(
             detail: detail,
             bookID: resolvedBookID,
-            isPersistedBookshelfEntry: isBookshelf,
+            sourceType: sourceType ?? "",
+            isPersistedBookshelfEntry: shelfItem != nil,
             fetchChapterListUseCase: container.fetchChapterListUseCase,
             searchBooksUseCase: container.searchBooksUseCase,
             fetchBookDetailUseCase: container.fetchBookDetailUseCase,

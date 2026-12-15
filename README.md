@@ -14,6 +14,8 @@
 
 也可以使用 GitHub Actions 自动构建未签名 IPA：推送到 `main` 后自动打包，也支持手动运行。操作步骤和构建失败排查见 [GitHub Actions 构建说明](docs/GITHUB_ACTIONS_BUILD.md)。
 
+iOS 回归必须覆盖 **iOS 16.2**，新版模拟器只作补充。CI 自动准备 iPhone 14；本地请先在 Xcode 安装 iOS 16.2 运行时并创建 iPhone 14，再执行 `bash tools/run_simulator_tests.sh tests`。缺少指定运行时或设备时测试会停止，不会改用其他版本。
+
 贡献代码请提交 Pull Request，由维护者在本地审计后合并。维护者流程见[仓库维护说明](docs/REPOSITORY_MAINTENANCE.md)。
 
 ## 开源许可

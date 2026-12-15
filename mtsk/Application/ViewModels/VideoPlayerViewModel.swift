@@ -103,7 +103,7 @@ final class VideoPlayerViewModel: ObservableObject {
         self.bookDetailURL = bookDetailURL
         self.sourceName = sourceName
         self.currentChapter = chapter
-        self.chapters = chapters.isEmpty ? [chapter] : chapters
+        self.chapters = Self.playableEpisodes(chapters.isEmpty ? [chapter] : chapters, sourceID: chapter.sourceID)
         self.chapterListLoader = chapterListLoader
         self.webFallback = webFallback
         self.saveReadingProgressUseCase = saveReadingProgressUseCase
@@ -131,7 +131,31 @@ final class VideoPlayerViewModel: ObservableObject {
 
     // MARK: - 派生状态
 
-    var episodes: [ChapterItem] { chapters.filter { !$0.isVolume } }
+    /// Explicit picks already have a complete catalog. Only resume launches need
+    /// to replace a partial catalog, which could otherwise undo the user's pick.
+    static func fromCatalog(
+        bookID: String, detail: BookDetailModel, chapter: ChapterItem, chapters: [ChapterItem],
+        webFallback: VideoReaderRoute?, isInBookshelf: Bool, resolver: ResolveVideoStreamUseCase,
+        saveProgress: SaveReadingProgressUseCase, fallbackDetailURL: String? = nil,
+        loader: (() async throws -> [ChapterItem])? = nil
+    ) -> VideoPlayerViewModel {
+        return VideoPlayerViewModel(
+            bookID: bookID, bookTitle: detail.displayTitle, bookAuthor: detail.author, bookCoverURL: detail.cover,
+            bookDetailURL: detail.url ?? fallbackDetailURL ?? chapter.bookUrl, sourceName: detail.sourceName,
+            chapter: chapter, chapters: chapters.contains(where: { $0.id == chapter.id }) ? chapters : [chapter],
+            chapterListLoader: loader, webFallback: webFallback, saveReadingProgressUseCase: saveProgress,
+            isPersistedBookshelfEntry: isInBookshelf,
+            resolveStream: { chapter, next, context, refresh in
+                try await resolver.execute(chapter: chapter, nextChapterURL: next, bookContext: context, forceRefresh: refresh)
+            }
+        )
+    }
+
+    static func playableEpisodes(_ chapters: [ChapterItem], sourceID: String) -> [ChapterItem] {
+        chapters.filter { !$0.isVolume && $0.sourceID == sourceID && trimmedNonEmptyString($0.url) != nil }
+    }
+
+    var episodes: [ChapterItem] { chapters }
 
     /// 选集格子里的短名：去掉所有集共有的前缀（线路名之类，如「超清2：」），只留区分各集的部分。
     func episodeLabel(_ episode: ChapterItem) -> String {
@@ -207,7 +231,8 @@ final class VideoPlayerViewModel: ObservableObject {
         guard let chapterListLoader else { return nil }
         let loaded: [ChapterItem]
         do {
-            loaded = try await chapterListLoader()
+            let catalog = try await chapterListLoader()
+            loaded = Self.playableEpisodes(catalog, sourceID: currentChapter.sourceID)
         } catch {
             return error
         }
@@ -222,7 +247,7 @@ final class VideoPlayerViewModel: ObservableObject {
             if phase == .resolving, matched.id != previous.id || matched.url != previous.url {
                 load(currentChapter, forceRefresh: false)
             }
-        } else if repositioning, let first = loaded.first(where: { !$0.isVolume }) {
+        } else if repositioning, let first = loaded.first {
             chapters = loaded
             currentChapter = first
         }
@@ -275,6 +300,7 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     func select(_ chapter: ChapterItem) {
+        guard !chapter.isVolume, chapter.sourceID == currentChapter.sourceID, trimmedNonEmptyString(chapter.url) != nil else { return }
         guard chapter.id != currentChapter.id || errorMessage != nil else { return }
         savePosition(force: true)
         currentChapter = chapter

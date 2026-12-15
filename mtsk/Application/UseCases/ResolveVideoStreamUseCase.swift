@@ -34,6 +34,13 @@ struct ResolveVideoStreamUseCase {
         bookContext: [String: String],
         forceRefresh: Bool
     ) async throws -> VideoStream {
+        #if DEBUG && targetEnvironment(simulator)
+        if chapter.sourceID == C15ReadingFlowFixture.alias,
+           ProcessInfo.processInfo.arguments.contains("-ui-test-video-catalog"),
+           let local = Bundle.main.url(forResource: "BlackHoleDiskDay", withExtension: "mp4") {
+            return VideoStream(url: local, headers: [:], cookies: [])
+        }
+        #endif
         let (content, _) = try await fetchChapterContentUseCase.execute(
             sourceID: chapter.sourceID,
             chapterURL: chapter.url,

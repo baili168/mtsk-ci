@@ -242,39 +242,30 @@ final class BookDetailViewModel: ObservableObject {
     /// 一个永远“选集加载失败”的原生空壳里。
     func makeVideoPlayerViewModel(webFallback: VideoReaderRoute?, startingAt requested: ChapterItem? = nil) async -> VideoPlayerViewModel? {
         guard supportsVideoReader, let detail else { return nil }
-        let seed = await buildReaderSeed(for: detail, loadChapterListImmediately: true)
-        let playableChapters = seed.chapters.filter {
-            !$0.isVolume && !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let resolver = ResolveVideoStreamUseCase(fetchChapterContentUseCase: fetchChapterContentUseCase,
+                                                 sourceRepository: sourceRepository)
+        if let requested {
+            guard requested.sourceID == detail.sourceID, !requested.isVolume, trimmedNonEmptyString(requested.url) != nil else { return nil }
+            return VideoPlayerViewModel.fromCatalog(
+                bookID: bookID, detail: detail, chapter: requested, chapters: chapterListViewModel?.chapters ?? [],
+                webFallback: webFallback, isInBookshelf: isInBookshelf, resolver: resolver, saveProgress: saveReadingProgressUseCase
+            )
         }
+        let seed = await buildReaderSeed(for: detail, loadChapterListImmediately: true)
+        let playableChapters = VideoPlayerViewModel.playableEpisodes(seed.chapters, sourceID: detail.sourceID)
         guard !Task.isCancelled else { return nil }
         guard seed.tocError == nil, !seed.tocEmpty, !playableChapters.isEmpty else {
             accessFailure = SourceAccessFailure.from(seed.tocError)
             errorMessage = seed.blockedMessage(action: "播放")
             return nil
         }
-        let startChapter = requested.flatMap { pick in playableChapters.first { $0.id == pick.id || $0.url == pick.url } }
-            ?? playableChapters.first { $0.id == seed.chapter.id || $0.url == seed.chapter.url }
+        let startChapter = playableChapters.first { $0.id == seed.chapter.id || $0.url == seed.chapter.url }
             ?? playableChapters[0]
-        let resolver = ResolveVideoStreamUseCase(
-            fetchChapterContentUseCase: fetchChapterContentUseCase,
-            sourceRepository: sourceRepository
-        )
-        return VideoPlayerViewModel(
-            bookID: bookID,
-            bookTitle: detail.displayTitle,
-            bookAuthor: detail.author,
-            bookCoverURL: detail.cover,
-            bookDetailURL: detail.url ?? item.detailUrl,
-            sourceName: detail.sourceName,
-            chapter: startChapter,
-            chapters: playableChapters,
-            chapterListLoader: { try await seed.chapterListLoader(false, nil) },
-            webFallback: webFallback,
-            saveReadingProgressUseCase: saveReadingProgressUseCase,
-            isPersistedBookshelfEntry: isInBookshelf,
-            resolveStream: { chapter, next, context, refresh in
-                try await resolver.execute(chapter: chapter, nextChapterURL: next, bookContext: context, forceRefresh: refresh)
-            }
+        return VideoPlayerViewModel.fromCatalog(
+            bookID: bookID, detail: detail, chapter: startChapter, chapters: playableChapters,
+            webFallback: webFallback, isInBookshelf: isInBookshelf, resolver: resolver,
+            saveProgress: saveReadingProgressUseCase, fallbackDetailURL: item.detailUrl,
+            loader: { try await seed.chapterListLoader(false, nil) }
         )
     }
 

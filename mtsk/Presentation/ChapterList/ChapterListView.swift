@@ -9,6 +9,7 @@ import SwiftUI
 
 struct ChapterListView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: DependencyContainer
     @State private var cachedChapterIDs: Set<String> = []
     @ObservedObject var viewModel: ChapterListViewModel
     @ObservedObject private var audioBookSession = AudioBookSessionStore.shared
@@ -17,10 +18,15 @@ struct ChapterListView: View {
     @State private var catalogSearchText = ""
     @State private var catalogSegmentSelection = 0
     @State private var selectedChapter: ChapterItem?
+    @State private var resolvedSourceType: String?
     @State private var isSourceSwitchPresented = false
 
     init(viewModel: ChapterListViewModel) {
         self.viewModel = viewModel
+    }
+
+    private var isVideo: Bool {
+        ReaderDestinationKind(sourceType: resolvedSourceType ?? viewModel.sourceType).isVideo
     }
 
     var body: some View {
@@ -39,7 +45,10 @@ struct ChapterListView: View {
             searchText: $catalogSearchText,
             onClose: dismiss.callAsFunction,
             onSelectChapter: { chapter in
-                if viewModel.supportsAudioPlayer {
+                if isVideo {
+                    guard !chapter.isVolume, trimmedNonEmptyString(chapter.url) != nil else { return }
+                    selectedChapter = chapter
+                } else if viewModel.supportsAudioPlayer {
                     // 有声书统一由根视图全屏呈现，不推进目录所在的导航栈。
                     audioBookSession.presentFullPlayer(
                         with: viewModel.makeAudioPlayerViewModel(for: chapter),
@@ -53,7 +62,7 @@ struct ChapterListView: View {
             onRefresh: {
                 Task { await viewModel.load(forceRefresh: true) }
             },
-            onSwitchSource: {
+            onSwitchSource: isVideo ? nil : {
                 isSourceSwitchPresented = true
             },
             catalogSnapshot: viewModel.catalogSnapshot,
@@ -61,6 +70,10 @@ struct ChapterListView: View {
             conversionMode: viewModel.bookExtra?.effectiveFanjianMode(global: globalFanjianMode) ?? globalFanjianMode
         )
         .task {
+            if viewModel.sourceType.isEmpty {
+                let source = try? await container.sourceRepository.resolveBookSource(alias: viewModel.detail.sourceID)
+                resolvedSourceType = source?.normalized.sourceType
+            }
             await viewModel.loadIfNeeded()
         }
         .modifier(CatalogCacheMarks(
@@ -106,7 +119,14 @@ struct ChapterListView: View {
             }
         }
         .readingFlowDestination(item: $selectedChapter) { chapter in
-            ReaderView(viewModel: viewModel.makeReaderViewModel(for: chapter))
+            if isVideo {
+                CatalogVideoDestination(list: viewModel, chapter: chapter)
+            } else {
+                ReaderView(viewModel: viewModel.makeReaderViewModel(for: chapter))
+            }
+        }
+        .onChangeCompat(of: selectedChapter?.id) { id in
+            if id == nil, isVideo { Task { await viewModel.refreshProgress() } }
         }
         .hidesNavigationBarCompat()
         .hidesTabBarOnPush()
@@ -163,5 +183,37 @@ struct ChapterListView: View {
             return AudioBookPlayerViewModel.matchingChapter(for: synthetic, in: catalogSnapshot.chapters)
         }
         return nil
+    }
+}
+
+private struct CatalogVideoDestination: View {
+    @EnvironmentObject private var container: DependencyContainer
+    let list: ChapterListViewModel
+    let chapter: ChapterItem
+    @State private var player: VideoPlayerViewModel?
+
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayerView(viewModel: player)
+            } else {
+                ProgressView("正在打开视频…")
+            }
+        }
+        .task(id: chapter.id) {
+            guard player == nil else { return }
+            let source = try? await container.sourceRepository.resolveBookSource(alias: chapter.sourceID)
+            guard !Task.isCancelled else { return }
+            let detail = list.detail
+            let fallback = VideoReaderRoute(title: detail.displayTitle, sourceURL: detail.url,
+                baseURL: source?.normalized.sourceUrl, coverURL: detail.cover, sourceKey: source?.cookiePartitionKey)
+            player = VideoPlayerViewModel.fromCatalog(
+                bookID: list.bookID, detail: detail, chapter: chapter, chapters: list.chapters,
+                webFallback: fallback, isInBookshelf: list.isPersistedBookshelfEntry,
+                resolver: ResolveVideoStreamUseCase(fetchChapterContentUseCase: container.fetchChapterContentUseCase,
+                                                    sourceRepository: container.sourceRepository),
+                saveProgress: container.saveReadingProgressUseCase
+            )
+        }
     }
 }

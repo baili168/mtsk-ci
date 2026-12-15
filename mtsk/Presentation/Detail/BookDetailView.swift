@@ -113,21 +113,29 @@ struct BookDetailView: View {
             }
             .sheet(isPresented: $isMediaCatalogPresented, onDismiss: {
                 // 等目录收起再推阅读页：iOS 15/16 在 sheet 收起途中 push 会被吞掉。
-                guard let chapter = pendingCatalogChapter else { return }
+                guard let chapter = pendingCatalogChapter else {
+                    if viewModel.supportsVideoReader { Task { await viewModel.refreshReadingProgress() } }
+                    return
+                }
                 pendingCatalogChapter = nil
                 startReading(at: chapter)
             }) {
-                MediaCatalogSheet(
-                    title: viewModel.detail?.displayTitle ?? viewModel.item.bookName,
-                    fanjianMode: effectiveFanjianMode,
-                    currentChapterURL: viewModel.currentProgress?.chapterURL,
-                    currentChapterTitle: viewModel.currentProgress?.chapterTitle,
-                    load: { await viewModel.loadMediaCatalog() },
-                    onSelect: { chapter in
-                        pendingCatalogChapter = chapter
-                        isMediaCatalogPresented = false
-                    }
-                )
+                if viewModel.supportsVideoReader, let list = viewModel.chapterListViewModel {
+                    // Present from the visible catalog; do not race its dismissal on iOS 16.
+                    CompatibleNavigationRoot { ChapterListView(viewModel: list) }
+                } else {
+                    MediaCatalogSheet(
+                        title: viewModel.detail?.displayTitle ?? viewModel.item.bookName,
+                        fanjianMode: effectiveFanjianMode,
+                        currentChapterURL: viewModel.currentProgress?.chapterURL,
+                        currentChapterTitle: viewModel.currentProgress?.chapterTitle,
+                        load: { await viewModel.loadMediaCatalog() },
+                        onSelect: { chapter in
+                            pendingCatalogChapter = chapter
+                            isMediaCatalogPresented = false
+                        }
+                    )
+                }
             }
             .sheet(isPresented: $isReviewSheetPresented) {
                 if let reviewContext {
@@ -1216,6 +1224,7 @@ struct BookDetailView: View {
             if let list = viewModel.chapterListViewModel {
                 MediaDetailCatalogSummary(list: list, progress: viewModel.currentProgress,
                     isVideo: viewModel.supportsVideoReader, conversionMode: effectiveFanjianMode,
+                    onPlay: { startReading(at: $0) },
                     onShowAll: { isMediaCatalogPresented = true })
             } else {
                 Text("正在准备目录…")

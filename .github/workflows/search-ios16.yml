@@ -32,8 +32,6 @@ jobs:
     timeout-minutes: ${{ inputs.include_modern && 200 || 120 }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
-      MTSK_SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-16-2
-      MTSK_SIM_DEVICE: Search Regression iPhone 14
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,17 +47,8 @@ jobs:
           git show 47c345b:mtsk/Presentation/Search/SearchView.swift > mtsk/Presentation/Search/SearchView.swift
           git show 47c345b:mtsk/Presentation/DesignSystem/AppSearchBar.swift > mtsk/Presentation/DesignSystem/AppSearchBar.swift
           git show 47c345b:mtsk/Application/ViewModels/SearchViewModel.swift > mtsk/Application/ViewModels/SearchViewModel.swift
-      - name: Install and boot iOS 16.2 runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          sudo xcodebuild -runFirstLaunch 2>&1 | tee build/ios16-install.log
-          xcrun simctl list runtimes 2>&1 | tee -a build/ios16-install.log
-          xcodebuild -downloadPlatform iOS -buildVersion 16.2 2>&1 | tee -a build/ios16-install.log
-          xcrun simctl list runtimes 2>&1 | tee -a build/ios16-install.log
-          device=$(xcrun simctl create "$MTSK_SIM_DEVICE" com.apple.CoreSimulator.SimDeviceType.iPhone-14 "$MTSK_SIM_RUNTIME")
-          echo "IOS16_UDID=$device" >> "$GITHUB_ENV"
+      - name: Prepare iOS 16.2 simulator
+        run: bash tools/prepare_ios16_simulator.sh
       - name: Build and exercise multi-source completion and cover navigation
         shell: bash
         run: bash tools/run_simulator_tests.sh search

@@ -16,7 +16,9 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests)
     ;;
   diagnostics)
-    SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests)
+    SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests
+           -only-testing:mtskTests/VideoPlaybackTests -only-testing:mtskTests/MediaDetailCatalogTests
+           -only-testing:mtskUITests/VideoCatalogUITests)
     ;;
   search)
     UNIT_SCOPE=(-only-testing:mtskTests/SearchCompletionStateTests
@@ -53,13 +55,24 @@ else
   rm -rf build/build-for-testing.log build/import.log build/import.xcresult
 fi
 
-RUNTIME="${MTSK_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-2}"
-DEVICE_NAME="${MTSK_SIM_DEVICE:-iPhone 17}"
+RUNTIME="${MTSK_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-16-2}"
+DEVICE_NAME="${MTSK_SIM_DEVICE:-iPhone 14}"
+EXPECTED_ID="${IOS16_UDID:-}"
+if [[ "$MODE" == search && "${MTSK_REUSE_SEARCH_BUILD:-0}" == 1 ]]; then
+  EXPECTED_ID=''
+elif [[ "$RUNTIME" != com.apple.CoreSimulator.SimRuntime.iOS-16-2 ]]; then
+  echo 'iOS 16.2 is required. A newer simulator may only supplement the original run.' >&2
+  exit 2
+fi
 xcrun simctl list runtimes > build/simulator-environment.log
 xcodebuild -version >> build/simulator-environment.log
 SIMULATOR="$(xcrun simctl list devices available -j \
-  | jq -er --arg runtime "$RUNTIME" --arg name "$DEVICE_NAME" \
-    '.devices[$runtime][] | select(.name == $name) | .udid' | head -n 1)"
+  | jq -r --arg runtime "$RUNTIME" --arg name "$DEVICE_NAME" --arg id "$EXPECTED_ID" \
+    'first(.devices[$runtime][]? | select(.name == $name and ($id == "" or .udid == $id)) | .udid) // empty')"
+if [[ -z "$SIMULATOR" ]]; then
+  echo "Required simulator missing: $RUNTIME / $DEVICE_NAME" >&2
+  exit 1
+fi
 printf 'Runtime=%s Device=%s UDID=%s\n' "$RUNTIME" "$DEVICE_NAME" "$SIMULATOR" | tee -a build/simulator-environment.log
 xcrun simctl bootstatus "$SIMULATOR" -b
 
@@ -221,6 +234,7 @@ PY
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
   done
 elif [[ "$MODE" == diagnostics ]]; then
+  reboot_simulator "after build-for-testing, before diagnostics"
   run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}"
   for suite in "${SCOPE[@]}"; do
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }

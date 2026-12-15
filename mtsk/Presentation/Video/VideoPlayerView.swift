@@ -92,6 +92,18 @@ struct VideoPlayerView: View {
             viewModel.stop()
         }
         .onChange(of: viewModel.phase) { phase in
+            let state: String
+            switch phase {
+            case .idle: state = "idle"
+            case .resolving: state = "resolving"
+            case .buffering: state = "buffering"
+            case .playing: state = "playing"
+            case .paused: state = "paused"
+            case .ended: state = "ended"
+            case .failed: state = "failed"
+            }
+            container.logger.logRuntime("video episodeIndex=\(viewModel.currentChapter.index) phase=\(state)",
+                                        category: "reader", level: viewModel.errorMessage == nil ? .info : .warning)
             if phase == .playing { scheduleAutoHide() } else if phase != .buffering { revealControls(autoHide: false) }
         }
         .sheet(item: $webRoute) { route in
@@ -99,7 +111,7 @@ struct VideoPlayerView: View {
                 .environmentObject(container)
         }
         .pageLifecycleLog("VideoPlayerView") {
-            "chapter=\(viewModel.currentChapter.url) phase=\(viewModel.phase)"
+            "episodeIndex=\(viewModel.currentChapter.index) episodes=\(viewModel.chapters.count)"
         }
     }
 
@@ -268,6 +280,7 @@ struct VideoPlayerView: View {
                 Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).frame(width: 32, height: 32)
             }
             .accessibilityLabel(fullscreen ? "退出全屏" : "返回")
+            .accessibilityIdentifier("video.back")
             VStack(alignment: .leading, spacing: 1) {
                 Text(viewModel.currentChapter.title).font(.system(size: fullscreen ? 16 : 14, weight: .semibold)).lineLimit(1)
                 if landscape {
@@ -734,6 +747,10 @@ private struct VideoEpisodePanel: View {
                         Text(viewModel.bookTitle).font(.title3.weight(.semibold)).lineLimit(2)
                         HStack(spacing: 8) {
                             Text("正在播放：\(viewModel.currentChapter.title)").lineLimit(1)
+                                .accessibilityIdentifier("video.currentEpisode")
+                                #if DEBUG && targetEnvironment(simulator)
+                                .accessibilityValue("\(viewModel.currentChapter.index):\(viewModel.currentTime >= 0.5 && viewModel.phase == .playing ? "playing" : "waiting")")
+                                #endif
                             if let source = viewModel.sourceName, !source.isEmpty {
                                 Text("·")
                                 Text(source).lineLimit(1)

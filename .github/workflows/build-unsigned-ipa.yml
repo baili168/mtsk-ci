@@ -23,12 +23,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.mode == 'search' && 'search-modern' || inputs.mode == 'diagnostics' && 'diagnostics' || 'unsigned-ipa' }}-${{ github.ref }}
+  group: ${{ inputs.mode == 'search' && 'search-ios16' || inputs.mode == 'diagnostics' && 'diagnostics' || 'unsigned-ipa' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   source-import:
-    name: Test self-signed features on iPhone simulator
+    name: Test self-signed features on iOS 16.2
     if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'tests' || inputs.mode == 'search' || inputs.mode == 'unit' || inputs.mode == 'live' || inputs.mode == 'diagnostics')
     runs-on: macos-15-intel
     timeout-minutes: 120
@@ -40,6 +40,8 @@ jobs:
       MTSK_RUN_LIVE_VIDEO: '0'
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare iOS 16.2 simulator
+        run: bash tools/prepare_ios16_simulator.sh
       - name: Build once for testing and run self-signed regression tests
         shell: bash
         run: bash tools/run_simulator_tests.sh "${{ inputs.mode }}"
@@ -50,6 +52,7 @@ jobs:
         with:
           name: source-import-diagnostics-${{ github.run_number }}
           path: |
+            build/ios16-install.log
             build/simulator-environment.log
             build/build-for-testing.log
             build/import.log
@@ -152,7 +155,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Run self-signed unit and UI regression tests
+      - name: Prepare iOS 16.2 simulator
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all'
+        run: bash tools/prepare_ios16_simulator.sh
+
+      - name: Run self-signed unit and UI regression tests on iOS 16.2
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all'
         run: bash tools/run_simulator_tests.sh tests
 
@@ -163,6 +170,7 @@ jobs:
         with:
           name: source-import-diagnostics-${{ github.run_number }}
           path: |
+            build/ios16-install.log
             build/simulator-environment.log
             build/build-for-testing.log
             build/import.log

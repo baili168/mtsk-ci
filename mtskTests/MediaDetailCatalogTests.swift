@@ -56,6 +56,29 @@ final class MediaDetailCatalogTests: XCTestCase {
         }
     }
 
+    func testExplicitVideoPickKeepsItsRuleVariablesAndSkipsUnplayableRows() async throws {
+        try await withModel { model, runner, _ in
+            await model.load()
+            let episodes = await runner.episodes
+            _ = await model.chapterListViewModel?.ensureLoaded()
+            let pick = episodes[1].withRuleVariables(["line": "second"])
+            let before = await runner.catalogCalls
+            let candidate = await model.makeVideoPlayerViewModel(webFallback: nil, startingAt: pick)
+            let selected = try XCTUnwrap(candidate)
+            XCTAssertEqual(selected.currentChapter, pick)
+            let after = await runner.catalogCalls
+            XCTAssertEqual(before, after)
+            let invalid = [ChapterItem(sourceID: pick.sourceID, title: "卷", url: "vol", index: 3, isVolume: true),
+                           ChapterItem(sourceID: pick.sourceID, title: "空", url: " ", index: 4),
+                           ChapterItem(sourceID: "other", title: "异源", url: pick.url, index: 5)]
+            XCTAssertEqual(VideoPlayerViewModel.playableEpisodes(invalid + episodes, sourceID: pick.sourceID), episodes)
+            for chapter in invalid {
+                selected.select(chapter)
+                XCTAssertEqual(selected.currentChapter, pick)
+            }
+        }
+    }
+
     private func withModel(_ body: (BookDetailViewModel, MediaCatalogRunner, SQLiteProgressRepository) async throws -> Void) async throws {
         let filename = "media-catalog-\(UUID()).sqlite"
         let container = DependencyContainer(databaseFilename: filename)

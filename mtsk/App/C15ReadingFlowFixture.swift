@@ -111,7 +111,7 @@ enum C15ReadingFlowFixture {
         let source: [String: Any] = [
             "sourceName": sourceName,
             "sourceUrl": sourceURL,
-            "sourceType": "text",
+            "sourceType": ProcessInfo.processInfo.arguments.contains("-ui-test-video-catalog") ? "video" : "text",
             "enable": 1,
             "weight": "100",
             "searchBook": action(
