@@ -50,9 +50,12 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         let field = app.textFields["search.keyword.field"].firstMatch
         tap(field)
         field.typeText("C15\n")
-        tap(app.buttons["search.result.C15 确定性测试书"].firstMatch)
+        // The center of a merged search row can hit the source picker.
+        let result = app.buttons["search.result.C15 确定性测试书"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 25))
+        result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
+        XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 25))
         let catalog = app.buttons["detail.catalog.button"].firstMatch
-        XCTAssertTrue(catalog.waitForExistence(timeout: 25))
         let safe = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 70)
         for _ in 0..<8 {
             if catalog.isHittable && safe.contains(CGPoint(x: catalog.frame.midX, y: catalog.frame.midY)) { break }
