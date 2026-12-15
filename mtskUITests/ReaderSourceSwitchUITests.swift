@@ -35,6 +35,26 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 40), .completed, text)
     }
 
+    private func tapReaderSourceSwitch(in app: XCUIApplication) {
+        let button = app.buttons["reader.sourceSwitch.button"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 25))
+        XCTAssertTrue(button.isEnabled)
+
+        let window = app.windows.firstMatch
+        let bounds = window.frame
+        let accessibilityFrame = button.frame
+        print("reader.sourceSwitch.button AX frame=\(accessibilityFrame), window=\(bounds)")
+
+        // Like reader.back.button in SearchDetailFlowSmokeTests, iOS 16.2 can
+        // retain a hidden toolbar's stale AX activation frame after a full-screen
+        // reader is revealed. The test fixture pins iPhone 14 portrait and the
+        // fourth ink toolbar item is visibly centered at this bottom-bar point.
+        XCTAssertEqual(bounds.size, CGSize(width: 390, height: 844))
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 337, dy: 782))
+            .tap()
+    }
+
     private func openSecondChapterAndSwitch(missing: Bool) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -65,9 +85,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         tap(app.descendants(matching: .any)["chapter.row.1"].firstMatch)
         waitForBody("C15 第二章正文", in: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        // The detail catalog remains in the navigation tree under the reader, so do not query by
-        // the shared visible title "换源"; it can match the covered detail-page button first.
-        tap(app.buttons["reader.sourceSwitch.button"].firstMatch)
+        tapReaderSourceSwitch(in: app)
         tap(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch)
         return app
     }
