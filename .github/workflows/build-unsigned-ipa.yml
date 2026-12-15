@@ -19,7 +19,7 @@ on:
           - live
           - build
       runner:
-        description: macOS host for the iOS 16.2 simulator tests
+        description: macOS host for the iOS 16.2 tests and optional IPA build
         type: choice
         default: macos-15-intel
         options:
@@ -72,7 +72,7 @@ jobs:
   build:
     name: Build iPhone IPA without signing
     if: github.event_name != 'workflow_dispatch' || inputs.mode == 'all' || inputs.mode == 'build'
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
