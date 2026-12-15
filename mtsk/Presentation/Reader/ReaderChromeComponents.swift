@@ -29,7 +29,7 @@ struct ReaderBottomToolbarButton: View {
     let accent: Color
     let animation: Animation
     let action: () -> Void
-    /// 可选测试标识（文字阅读器传 nil；漫画透传 comic.tab.*）。
+    /// Optional stable accessibility target for UI automation and cross-screen callers.
     var accessibilityID: String? = nil
 
     @ViewBuilder
@@ -114,7 +114,7 @@ struct ReaderBottomToolbar: View {
         let selectedAssetName: String
         let isSelected: Bool
         let action: () -> Void
-        /// 可选测试标识（文字阅读器不传）。
+        /// Optional stable accessibility target for UI automation and cross-screen callers.
         var accessibilityID: String? = nil
     }
 
@@ -590,4 +590,3 @@ struct WKJBatteryView: View {
         .accessibilityValue("\(Int((max(0, min(1, level)) * 100).rounded()))%")
     }
 }
-

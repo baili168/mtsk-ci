@@ -261,6 +261,7 @@ struct InkReaderBarIcon: View {
     let systemImage: String?
     var text: String? = nil
     let accessibilityLabel: String
+    var accessibilityID: String? = nil
     let isSelected: Bool
     let action: () -> Void
 
@@ -286,7 +287,7 @@ struct InkReaderBarIcon: View {
         .buttonStyle(InkReaderPressStyle())
         .accessibilityLabel(accessibilityLabel)
         // 与经典底栏一致：标识就是按钮名（UI 测试按「设置」「目录」查找）。
-        .accessibilityIdentifier(accessibilityLabel)
+        .accessibilityIdentifier(accessibilityID ?? accessibilityLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

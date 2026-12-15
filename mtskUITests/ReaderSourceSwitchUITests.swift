@@ -65,7 +65,9 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         tap(app.descendants(matching: .any)["chapter.row.1"].firstMatch)
         waitForBody("C15 第二章正文", in: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        tap(app.buttons["换源"].firstMatch)
+        // The detail catalog remains in the navigation tree under the reader, so do not query by
+        // the shared visible title "换源"; it can match the covered detail-page button first.
+        tap(app.buttons["reader.sourceSwitch.button"].firstMatch)
         tap(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch)
         return app
     }

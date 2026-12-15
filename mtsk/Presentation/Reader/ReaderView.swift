@@ -1720,9 +1720,12 @@ private struct ReaderScreen: View {
             .init(id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl", isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts) {
                 togglePanel(.settings)
             },
-            .init(id: "sourceSwitch", title: "换源", assetName: "target_shuaxin", selectedAssetName: "target_shuaxin_hl", isSelected: activePanel == .sourceSwitch) {
-                togglePanel(.sourceSwitch)
-            },
+            .init(
+                id: "sourceSwitch", title: "换源", assetName: "target_shuaxin", selectedAssetName: "target_shuaxin_hl",
+                isSelected: activePanel == .sourceSwitch,
+                action: { togglePanel(.sourceSwitch) },
+                accessibilityID: "reader.sourceSwitch.button"
+            ),
         ]
     }
 
@@ -1774,6 +1777,7 @@ private struct ReaderScreen: View {
                     togglePanel(.settings)
                 }
                 InkReaderBarIcon(systemImage: "arrow.triangle.2.circlepath", accessibilityLabel: "换源",
+                                 accessibilityID: "reader.sourceSwitch.button",
                                  isSelected: activePanel == .sourceSwitch) {
                     togglePanel(.sourceSwitch)
                 }
@@ -1832,21 +1836,7 @@ private struct ReaderScreen: View {
             }
 
             ReaderBottomToolbar(
-                items: [
-                    .init(id: "catalog", title: "目录", assetName: "target_mulu", selectedAssetName: "target_mulu_hl", isSelected: activePanel == .catalog) {
-                        togglePanel(.catalog)
-                    },
-                    // target_yudu 是「预读」图标，即香色底栏的「缓存」。
-                    .init(id: "cache", title: "缓存", assetName: "target_yudu", selectedAssetName: "target_yudu_hl", isSelected: activePanel == .cache) {
-                        togglePanel(.cache)
-                    },
-                    .init(id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl", isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts) {
-                        togglePanel(.settings)
-                    },
-                    .init(id: "sourceSwitch", title: "换源", assetName: "target_shuaxin", selectedAssetName: "target_shuaxin_hl", isSelected: activePanel == .sourceSwitch) {
-                        togglePanel(.sourceSwitch)
-                    },
-                ],
+                items: readerToolbarItems,
                 accent: readerChromeAccent,
                 animation: readerChromeAnimation
             )
