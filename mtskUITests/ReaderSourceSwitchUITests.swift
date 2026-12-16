@@ -39,7 +39,11 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         }
         XCTAssertTrue(toggle.isHittable, "Chapter title toggle should be visible in typography settings")
         tap(toggle)
-        tap(app.buttons["reader.panel.close"].firstMatch)
+        XCTAssertEqual(toggle.value as? String, "0", "The title preference should persist as disabled")
+        // A SwiftUI/UIKit settings refresh on iOS 16.2 can retire the AX close
+        // button while replacing the page models. Tapping the exposed backdrop
+        // is the supported dismissal path and does not depend on that stale node.
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
 
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !heading.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 15), .completed,
