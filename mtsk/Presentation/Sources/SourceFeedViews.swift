@@ -125,6 +125,19 @@ struct SourceFeedList: View {
 struct SourceFeedSheet: View {
     @ObservedObject var library: SourceLibraryViewModel
     let request: SourceFeedRequest
+    @State private var member: SourceFeedRequest?
+
+    var body: some View {
+        let selection = member ?? request
+        return FeedSelectionPage(library: library, request: selection, member: $member)
+            .id(selection.id)
+    }
+}
+
+private struct FeedSelectionPage: View {
+    @ObservedObject var library: SourceLibraryViewModel
+    let request: SourceFeedRequest
+    @Binding var member: SourceFeedRequest?
     @Environment(\.dismiss) private var dismiss
     @State private var editingAddress = false
     @State private var address = ""
@@ -137,8 +150,6 @@ struct SourceFeedSheet: View {
     @State private var operation: Task<Void, Never>?
     @State private var committing = false
     @State private var started = false
-    @State private var member: SourceFeedRequest?
-
     @FocusState private var addressFocused: Bool
 
     // Checks rotate the write token. Refresh metadata only within the original scope.
@@ -187,8 +198,13 @@ struct SourceFeedSheet: View {
                     Button("完成") { addressFocused = false }.accessibilityIdentifier("source.feed.keyboardDone")
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { operation?.cancel(); dismiss() }.disabled(committing)
-                        .accessibilityIdentifier("source.feed.close")
+                    if member != nil {
+                        Button("返回订阅") { operation?.cancel(); member = nil }.disabled(committing)
+                            .accessibilityIdentifier("source.feed.back")
+                    } else {
+                        Button("关闭") { operation?.cancel(); dismiss() }.disabled(committing)
+                            .accessibilityIdentifier("source.feed.close")
+                    }
                 }
             }
         }
@@ -203,11 +219,6 @@ struct SourceFeedSheet: View {
         .sheet(isPresented: $showScanner) {
             SourceQRScanner(onResult: { text in showScanner = false; useLink(text) }, onCancel: { showScanner = false })
         }
-        .sheet(item: $member, onDismiss: {
-            if let feed, !library.subscriptionFeeds.contains(where: { $0.id == feed.id && $0.members == feed.members && $0.address == feed.address }) {
-                dismiss()
-            } else { update = nil; message = nil }
-        }) { selection in AnyView(SourceFeedSheet(library: library, request: selection)) }
         .alert(single ? "解除当前书源的更新关联？" : "取消整个订阅？", isPresented: $confirmDetach) {
             Button("取消", role: .cancel) {}
             Button(single ? "解除关联" : "取消订阅", role: .destructive) {
@@ -227,7 +238,7 @@ struct SourceFeedSheet: View {
                 .accessibilityIdentifier("source.feed.check")
             Button { editingAddress = true; update = nil; message = nil; failure = nil } label: {
                 Label(single ? "修改更新地址" : "修改整组更新地址", systemImage: "link")
-            }.accessibilityIdentifier("source.feed.edit")
+            }.accessibilityIdentifier(single ? "source.feed.edit" : "source.feed.group.edit")
             Button { UIPasteboard.general.string = feed.address; message = "已复制完整更新地址，请勿公开分享私人链接。" } label: {
                 Label("复制更新地址", systemImage: "doc.on.doc")
             }

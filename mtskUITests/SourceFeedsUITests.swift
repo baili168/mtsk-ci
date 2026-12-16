@@ -13,7 +13,10 @@ final class SourceFeedsUITests: XCTestCase {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 element.exists && element.isEnabled && element.isHittable
             }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 18), .completed, name)
+            guard XCTWaiter.wait(for: [ready], timeout: 18) == .completed else {
+                XCTFail("\(name): \(app.debugDescription)")
+                return
+            }
             element.tap()
         }
         func button(_ id: String) { tap(app.buttons[id].firstMatch, id) }
@@ -38,14 +41,18 @@ final class SourceFeedsUITests: XCTestCase {
         button("订阅甲")
         button("source.feed.edit")
         type("source.feed.address", "https://feed.invalid/two")
-        if app.keyboards.firstMatch.exists { button("source.feed.keyboardDone") }
+        let keyboardDone = app.buttons["source.feed.keyboardDone"].firstMatch
+        if keyboardDone.exists && keyboardDone.isHittable {
+            button("source.feed.keyboardDone")
+        } else if app.keyboards.firstMatch.exists {
+            app.textFields["source.feed.address"].firstMatch.typeText("\n")
+        }
         button("source.feed.validate")
         button("source.feed.save")
         button("我的书源")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         XCTAssertTrue(first.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "订阅甲")).firstMatch.exists)
-        let from = first.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.5))
-        from.press(forDuration: 0.08, thenDragTo: first.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)))
+        first.swipeLeft()
         button("更新")
         let apply = app.buttons["source.feed.apply"].firstMatch
         XCTAssertTrue(apply.waitForExistence(timeout: 20))
