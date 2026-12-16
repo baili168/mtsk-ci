@@ -1321,6 +1321,8 @@ struct ReaderTypographyAdjustmentRows: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            pageInfoToggle("显示章节标题", $preferences.showChapterTitle, id: "showChapterTitle")
+                .accessibilityHint("关闭后隐藏章首大标题和页眉章名，直接显示正文。")
             sectionTitle("排版算法")
             typesetStylePicker
             if let bookID {
@@ -1365,7 +1367,6 @@ struct ReaderTypographyAdjustmentRows: View {
             row("标题字重", \.titleFontWeight, 0...6)
             sectionTitle("页内信息")
             Group {
-                pageInfoToggle("显示章节标题", $preferences.showChapterTitle, id: "showChapterTitle")
                 pageInfoToggle("显示章节页进度", $preferences.showChapterProgress, id: "showChapterProgress")
                 pageInfoToggle("显示全书百分比进度", $preferences.showBookProgress, id: "showBookProgress")
                 pageInfoToggle("显示时间", $preferences.showTime, id: "showTime")

@@ -1,7 +1,7 @@
 // Single source of truth for app version across Debug, Release, TestFlight, and SelfSigned.
 // Update MARKETING_VERSION and CURRENT_PROJECT_VERSION here; all mtsk build configurations inherit it.
 MARKETING_VERSION = 1.0.8
-CURRENT_PROJECT_VERSION = 33
+CURRENT_PROJECT_VERSION = 34
 
 // Optional maintainer configuration. A public checkout can build without it.
 #include? "OfficialSpeech.local.xcconfig"

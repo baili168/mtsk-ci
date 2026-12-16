@@ -461,6 +461,12 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             titleLabel.isHidden = true
             titleMediaButton.isHidden = true
         }
+        // The transition pool may keep an old first page visible until the next layout.
+        if !pageInfoVisibility.showChapterTitle || model?.titleBlock == nil {
+            chapterHeadingLabel.isHidden = true
+            chapterHeadingLabel.attributedText = nil
+            chapterHeadingLabel.frame = .zero
+        }
 
         // 页脚右侧进度：章节页进度 / 全书百分比，两个开关都关则为空。
         // 两项都取自这一页自己的 model —— 阅读容器会为转场预加载目标页，

@@ -67,17 +67,24 @@ enum XBSRuleDivider {
 enum XBSJSFunction {
     static let name = "functionName"
 
-    private static let definitionPrefix = try! NSRegularExpression(pattern: #"^\s*function\s+functionName\s*\("#)
-    private static let leadingFunction = try! NSRegularExpression(pattern: #"^\s*function\s+[\w$]+\s*\("#)
+    // Skip only leading JS trivia. Searching the whole script for a declaration
+    // would also match examples in comments, strings and nested functions.
+    private static let trivia = try! NSRegularExpression(pattern: #"[\s\uFEFF]+|//[^\r\n\u2028\u2029]*|/\*[\s\S]*?\*/"#)
+    private static let definitionPrefix = try! NSRegularExpression(pattern: #"function\s+functionName\s*\("#)
+    private static let leadingFunction = try! NSRegularExpression(pattern: #"function\s+[\w$]+\s*\("#)
     private static let followingDefinition = try! NSRegularExpression(pattern: #"\}[\s;]*function\s+functionName\s*\("#)
 
     /// 规则里的 `@js:` 是函数体，需要包一层；`JSParser` 在真实书源里绝大多数已经写成完整函数
     /// （1084 源实测 367/381），原样求值即可，再包一层就成了永远不会被调用的内层函数。
     static func source(for body: String) -> String {
-        let range = NSRange(body.startIndex..., in: body)
-        if definitionPrefix.firstMatch(in: body, range: range) != nil { return body }
+        var range = NSRange(body.startIndex..., in: body)
+        while range.length > 0, let skip = trivia.firstMatch(in: body, options: .anchored, range: range) {
+            range.location += skip.range.length
+            range.length -= skip.range.length
+        }
+        if definitionPrefix.firstMatch(in: body, options: .anchored, range: range) != nil { return body }
         // 完整的 JSParser 也可先声明工具函数，随后在同一全局定义 functionName。
-        if leadingFunction.firstMatch(in: body, range: range) != nil,
+        if leadingFunction.firstMatch(in: body, options: .anchored, range: range) != nil,
            followingDefinition.firstMatch(in: body, range: range) != nil { return body }
         return "function \(name)(config, params, result){\n\(body)\n}"
     }

@@ -358,6 +358,8 @@ enum ReadingDataHealth {
     ) -> String? {
         let trimmedContent = cleanContent.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedContent.isEmpty { return "cleanContent 为空" }
+        // Discard verification reports cached by older builds, even long ones.
+        if SourceAccessFailure.chapterVerification(in: trimmedContent) != nil { return "站点要求验证" }
 
         let compactContent = trimmedContent.replacingOccurrences(
             of: "\\s+",

@@ -119,6 +119,14 @@ struct XBSActionPipeline {
         do {
             let matchKeyword = XBSSearchKeywordFilter.isEnabled ? params.keyWord : nil
             let value = try XBSActionFormatter.finish(outcome.value, config: config, source: source, keyWord: matchKeyword)
+            if config.actionID == .chapterContent, source.sourceType == "text",
+               let body = (value as? [String: Any])?["content"] as? String,
+               let failure = SourceAccessFailure.chapterVerification(in: body) {
+                if let attempt = outcome.lastAttempt {
+                    transport.invalidateCache(for: attempt.request, cookieOwnerKey: cookieOwnerKey)
+                }
+                throw ReaderError.sourceAccessDenied(failure)
+            }
             let output = XBSActionOutput(
                 value: value,
                 finalURL: outcome.finalURL,

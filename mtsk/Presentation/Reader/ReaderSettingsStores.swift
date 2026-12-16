@@ -266,6 +266,7 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    private var chapterTitleObservation: AnyCancellable?
     @Published private(set) var dialogueHighlightRevision = 0
     private var dialogueHighlightObserver: NSObjectProtocol?
 
@@ -526,7 +527,13 @@ final class ReaderPreferencesStore: ObservableObject {
     var headerStyle: ReaderPageHeaderStyle {
         ReaderPageHeaderStyle(fontSize: headerFontSize, fontWeight: headerFontWeight)
     }
-    @Published var showChapterTitle: Bool { didSet { defaults.set(showChapterTitle, forKey: Key.showChapterTitle) } }
+    @Published var showChapterTitle: Bool {
+        didSet {
+            if defaults.bool(forKey: Key.showChapterTitle) != showChapterTitle {
+                defaults.set(showChapterTitle, forKey: Key.showChapterTitle)
+            }
+        }
+    }
     @Published var showChapterProgress: Bool { didSet { defaults.set(showChapterProgress, forKey: Key.showChapterProgress) } }
     @Published var showBookProgress: Bool { didSet { defaults.set(showBookProgress, forKey: Key.showBookProgress) } }
     @Published var readerTutorialCompleted: Bool { didSet { defaults.set(readerTutorialCompleted, forKey: Key.readerTutorialCompleted) } }
@@ -607,6 +614,16 @@ final class ReaderPreferencesStore: ObservableObject {
         readerTutorialCompleted = defaults.bool(forKey: Key.readerTutorialCompleted)
         readerTutorialNeverShow = defaults.bool(forKey: Self.readerTutorialNeverShowKey)
         hapticsEnabled = defaults.object(forKey: Key.hapticsEnabled) as? Bool ?? true
+
+        // 全局设置用 @AppStorage，已打开的在线、本地阅读器各自持有一个 store。
+        // 在主队列读取最终值，防止较早的通知覆盖刚刚在阅读器里做的选择。
+        chapterTitleObservation = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let enabled = self.defaults.bool(forKey: Key.showChapterTitle)
+                if self.showChapterTitle != enabled { self.showChapterTitle = enabled }
+            }
 
         fontObserver = NotificationCenter.default.addObserver(
             forName: .readerFontDidChange,

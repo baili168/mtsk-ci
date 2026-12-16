@@ -412,6 +412,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     public private(set) var currentText: String = ""
     public private(set) var currentContentRevision: String = ""
     public private(set) var currentChapterTitle: String = ""
+    private var currentCatalogTitle = ""
     public private(set) var currentChapterIndex: Int = 0
     public private(set) var currentChapterID: String = ""
     public private(set) var currentChapterURL: String = ""
@@ -781,6 +782,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         self.resolvedChapterAnnotationsCache.removeAll()
         self.currentMediaHTML = mediaHTML
         self.currentContentTitle = contentTitle
+        self.currentCatalogTitle = chapterTitle
         self.currentChapterTitle = ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle)
         self.currentChapterIndex = chapterIndex
         self.currentChapterID = chapterID
@@ -933,7 +935,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         let signpost = ReaderPerformance.begin("Pagination")
         defer { ReaderPerformance.end("Pagination", id: signpost) }
 
-        let bodyStart = ContentCleaner.chapterBodyStart(in: currentText, titles: [currentChapterTitle])
+        let bodyStart = Self.bodyStart(in: currentText, catalogTitle: currentCatalogTitle, contentTitle: currentContentTitle)
         let anchorTextOffset = (anchorTextOffset ?? pendingInitialTextOffset).map { max(bodyStart, $0) }
 
         // 1. 构建 CoreText 段落样式与富文本
@@ -1089,7 +1091,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             titleBlockForPaging = precomputedTitleBlock
         } else {
             let attrString = makeAttributedString(from: text, html: mediaHTML, size: tvSize)
-            let bodyStart = ContentCleaner.chapterBodyStart(in: text, titles: [ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle)])
+            let bodyStart = Self.bodyStart(in: text, catalogTitle: chapterTitle, contentTitle: contentTitle)
             titleBlockForPaging = turnPageType == 3 ? nil : chapterTitleBlock(
                 chapterTitle: chapterTitle, contentTitle: contentTitle, width: tvSize.width)?
                 .fitting(body: Self.bodyForHeadingFit(attrString, start: bodyStart), columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
@@ -1164,7 +1166,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     ) -> MTSKReadScrollContainer.ChapterSlice? {
         let attrString = makeAttributedString(from: text, html: mediaHTML, size: tvSize)
         let displayTitle = ReaderInlineMedia.displayTitle(contentTitle: contentTitle, chapterTitle: chapterTitle)
-        let bodyStart = ContentCleaner.chapterBodyStart(in: text, titles: [displayTitle])
+        let bodyStart = Self.bodyStart(in: text, catalogTitle: chapterTitle, contentTitle: contentTitle)
         let (slices, heights) = sliceAttributedStringWithHeights(attrString, in: tvSize, bodyStart: bodyStart)
         guard !slices.isEmpty else { return nil }
         return MTSKReadScrollContainer.ChapterSlice(
@@ -1415,6 +1417,12 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             guard paragraphEnd > paragraphLocation else { break }
             paragraphLocation = paragraphEnd
         }
+    }
+
+    /// 旧缓存或本地文本的首行可能沿用目录标题，即使正文返回了另一种章名。
+    private static func bodyStart(in text: String, catalogTitle: String, contentTitle: String) -> Int {
+        ContentCleaner.chapterBodyStart(in: text, titles: [ReaderInlineMedia.plainTitle(catalogTitle),
+                                                           ReaderInlineMedia.plainTitle(contentTitle)])
     }
 
     /// 章首大标题块；标题为空或章节标题不可读时返回 nil。
@@ -1668,6 +1676,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             self.currentChapterIndex = chapterIndex
             if let candidate = adjacentCandidates.first(where: { $0.chapterIndex == chapterIndex }) {
                 self.currentContentTitle = candidate.contentTitle
+                self.currentCatalogTitle = candidate.chapter.title
                 self.currentMediaHTML = candidate.cleanContent
                 self.currentChapterTitle = ReaderInlineMedia.displayTitle(contentTitle: candidate.contentTitle, chapterTitle: candidate.chapter.title)
                 // 与预排同一份呈现文本：原文里的 <img> 标签不能在这里回到正文。
@@ -1785,6 +1794,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             self.currentChapterIndex = chapterIndex
             if let candidate = adjacentCandidates.first(where: { $0.chapterIndex == chapterIndex }) {
                 self.currentContentTitle = candidate.contentTitle
+                self.currentCatalogTitle = candidate.chapter.title
                 self.currentMediaHTML = candidate.cleanContent
                 self.currentChapterTitle = ReaderInlineMedia.displayTitle(contentTitle: candidate.contentTitle, chapterTitle: candidate.chapter.title)
                 self.currentText = (candidate.nativeDisplayText ?? candidate.displayContent)
@@ -1793,6 +1803,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 self.currentChapterURL = candidate.finalURL ?? candidate.chapter.url
                 self.currentSourceID = candidate.sourceID
             } else if let slice = container.chapters.first(where: { $0.chapterIndex == chapterIndex }) {
+                self.currentCatalogTitle = slice.chapterTitle
                 self.currentChapterTitle = slice.chapterTitle
                 self.currentChapterID = slice.chapterID
                 self.currentChapterURL = slice.chapterURL

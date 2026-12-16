@@ -129,9 +129,13 @@ final class ReaderChapterLoadCoordinator {
         }
 
         let responseLoadMode = request.loadMode.responseLoadMode
+        // Detached tasks do not inherit the verification/retry cache policy.
+        let bypassRead = request.forceRefresh || XBSRequestCacheContext.bypassRead
         let loadTask = Task.detached(priority: request.loadMode.taskPriority) {
-            try await ResponseLoadContext.$mode.withValue(responseLoadMode) {
-                try await loader(request)
+            try await XBSRequestCacheContext.$bypassRead.withValue(bypassRead) {
+                try await ResponseLoadContext.$mode.withValue(responseLoadMode) {
+                    try await loader(request)
+                }
             }
         }
         cache[request.cacheKey] = ReaderChapterContentCacheItem(

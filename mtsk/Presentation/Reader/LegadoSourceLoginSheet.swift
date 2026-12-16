@@ -674,7 +674,86 @@ struct LegadoSourceLoginSheet: View {
 #endif
 }
 
+/// A challenge can be specific to the requested chapter. Never use a URL
+/// extracted from the response text or an unrelated site's login page.
+struct ReaderSiteVerification: Identifiable {
+    let id = UUID()
+    let source: StoredSource
+    let url: URL
+    let bookID: String
+    let chapterID: String
+    let issueID: UUID?
+    let generation: UInt64
+
+    static func destination(origin: String, chapter: String?) -> URL? {
+        guard var site = URLComponents(string: origin), site.scheme?.lowercased() == "https",
+              site.user == nil, site.password == nil, site.host?.isEmpty == false else { return nil }
+        site.path = "/"
+        site.query = nil
+        site.fragment = nil
+        guard let home = site.url else { return nil }
+        guard let chapter, let target = URL(string: chapter), target.user == nil, target.password == nil,
+              SourceOriginPolicy.allowsCredentialAccess(to: target, sourceKey: home.absoluteString) else { return home }
+        return target
+    }
+}
+
 #if canImport(WebKit)
+struct ReaderSiteVerificationSheet: View {
+    let visit: ReaderSiteVerification
+    let onComplete: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: DependencyContainer
+    @State private var webView: WKWebView?
+    @State private var syncing = false
+    @State private var active = false
+
+    var body: some View {
+        CompatibleNavigationRoot {
+            VStack(spacing: 8) {
+                HStack {
+                    Button("网站首页") {
+                        if let home = ReaderSiteVerification.destination(origin: visit.source.normalized.sourceUrl, chapter: nil) {
+                            webView?.load(URLRequest(url: home))
+                        }
+                    }
+                    Spacer()
+                    Button("后退") { webView?.goBack() }
+                    Button("刷新") { webView?.reload() }
+                }.padding(.horizontal)
+                LegadoWebLoginView(sourceKey: visit.source.cookiePartitionKey,
+                    request: URLRequest(url: visit.url),
+                    onWebViewCreated: { view in DispatchQueue.main.async { webView = view } },
+                    onCookiesUpdated: { _, _ in })
+            }
+            .navigationTitle(visit.url.host ?? "原站验证")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { active = false; dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("验证完成，重试", action: finish).disabled(syncing || webView == nil)
+                        .accessibilityIdentifier("reader.verification.retry")
+                }
+            }
+        }
+        .onAppear { active = true }
+        .onDisappear { active = false }
+    }
+
+    private func finish() {
+        guard let webView, !syncing else { return }
+        syncing = true
+        webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            guard active else { return }
+            container.legadoAccessActionService.storeWebLoginCookies(cookies, pageURL: visit.url,
+                sourceKey: visit.source.cookiePartitionKey)
+            container.invalidateXBSResponseCache(for: [visit.source])
+            onComplete()
+            dismiss()
+        }
+    }
+}
+
 private struct LegadoWebLoginView: UIViewRepresentable {
     /// Whose cookies the page starts with (the source being logged in to).
     let sourceKey: String

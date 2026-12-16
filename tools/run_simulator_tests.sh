@@ -19,6 +19,7 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests
            -only-testing:mtskTests/ChapterBodyTitleTests -only-testing:mtskTests/ThemeLoginStatusTests
            -only-testing:mtskTests/ReaderSourceSwitchTests -only-testing:mtskUITests/ReaderSourceSwitchUITests
+           -only-testing:mtskTests/ReaderSourceCompatibilityTests -only-testing:mtskUITests/CatalogShareImportUITests
            -only-testing:mtskTests/VideoPlaybackTests -only-testing:mtskTests/MediaDetailCatalogTests
            -only-testing:mtskUITests/VideoCatalogUITests)
     ;;

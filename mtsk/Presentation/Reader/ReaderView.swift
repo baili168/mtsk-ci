@@ -275,6 +275,7 @@ private struct ReaderScreen: View {
     @State private var sourceSwitchTask: Task<Void, Never>?
     @State private var sourceSwitchingSourceID: String?
     @State private var sourceSwitchFailure: String?
+    @State private var verificationVisit: ReaderSiteVerification?
     @State private var sourceSwitchCancellationMessage = "已取消换源"
     @State private var sourceToastScope: UUID?
     @State private var sourceToastScopeKey: String?
@@ -763,6 +764,22 @@ private struct ReaderScreen: View {
         AnyView(readerCanvas)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .readerSafeAreaObservation(insets: $viewportSafeAreaInsets, hasMeasured: $hasMeasuredViewport, stabilizesChanges: AppSkinBehavior.active.readerStabilizesSafeArea)
+        .sheet(item: $verificationVisit) { visit in
+            ReaderSiteVerificationSheet(visit: visit) {
+                Task { @MainActor in
+                    guard !didRequestReaderExit, viewModel.bookID == visit.bookID,
+                          visibleChapterID == visit.chapterID, viewModel.currentGeneration == visit.generation,
+                          viewModel.issue?.id == visit.issueID else { return }
+                    if visit.issueID != nil {
+                        _ = await viewModel.retryLastFailedOperation()
+                    } else if viewModel.currentChapter.id == visit.chapterID {
+                        _ = await viewModel.reload()
+                    } else {
+                        await showToast("验证已完成，请重新打开需要验证的章节。")
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showsBookSearch) {
             ReaderBookSearchSheet(requests: { try await viewModel.completeBookRequests() }, fetch: { request in
                 try await fetchReaderChapter(request).readerDisplayableText
@@ -1717,9 +1734,12 @@ private struct ReaderScreen: View {
             .init(id: "cache", title: "缓存", assetName: "target_yudu", selectedAssetName: "target_yudu_hl", isSelected: activePanel == .cache) {
                 togglePanel(.cache)
             },
-            .init(id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl", isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts) {
-                togglePanel(.settings)
-            },
+            .init(
+                id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl",
+                isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts,
+                action: { togglePanel(.settings) },
+                accessibilityID: "reader.settings.button"
+            ),
             .init(
                 id: "sourceSwitch", title: "换源", assetName: "target_shuaxin", selectedAssetName: "target_shuaxin_hl",
                 isSelected: activePanel == .sourceSwitch,
@@ -1773,6 +1793,7 @@ private struct ReaderScreen: View {
                     togglePanel(.cache)
                 }
                 InkReaderBarIcon(systemImage: nil, text: "A", accessibilityLabel: "设置",
+                                 accessibilityID: "reader.settings.button",
                                  isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts) {
                     togglePanel(.settings)
                 }
@@ -3002,6 +3023,8 @@ private struct ReaderScreen: View {
                     closeActivePanel()
                     Task { _ = await viewModel.reload() }
                 }
+                toolbarActionButton(title: "原站验证", systemImage: "globe", action: presentSiteVerification)
+                    .accessibilityIdentifier("reader.verifySite")
                 toolbarActionButton(title: "目录", systemImage: "list.bullet") {
                     openPanel(.catalog)
                 }
@@ -5028,6 +5051,8 @@ private struct ReaderScreen: View {
             return "text.book.closed"
         case .openLogin:
             return "person.crop.circle.badge.key"
+        case .verifySite:
+            return "globe"
         case .openPayment:
             return "cart"
         case .dismiss:
@@ -5041,7 +5066,7 @@ private struct ReaderScreen: View {
 
     private func issueProminence(for action: ReaderRecoveryAction) -> ReaderActionProminence {
         switch action {
-        case .retryFailedLoad, .skipFailedChapter, .openCatalog, .switchSource, .openLogin, .openPayment:
+        case .retryFailedLoad, .skipFailedChapter, .openCatalog, .switchSource, .openLogin, .verifySite, .openPayment:
             return .primary
         case .closeReader:
             return .plain
@@ -5086,6 +5111,8 @@ private struct ReaderScreen: View {
             }
         case .openLogin:
             presentLoginFlow()
+        case .verifySite:
+            presentSiteVerification()
         case .openPayment:
             presentPaymentConfirmation()
         case .dismiss:
@@ -5108,6 +5135,27 @@ private struct ReaderScreen: View {
             .map(String.init) ?? ""
         guard !raw.isEmpty else { return nil }
         return URL(string: raw)
+    }
+
+    private func presentSiteVerification() {
+        let visible = currentVisibleChapterContext
+        let issue = viewModel.issue
+        let bookID = viewModel.bookID
+        let generation = viewModel.currentGeneration
+        closeChrome()
+        Task { @MainActor in
+            guard let source = try? await currentStoredSource(),
+                  let url = ReaderSiteVerification.destination(origin: source.normalized.sourceUrl,
+                                                              chapter: issue?.failedChapterURL ?? visible.chapterURL) else {
+                await showToast("当前书源没有可打开的 HTTPS 原站。")
+                return
+            }
+            guard !didRequestReaderExit, visibleChapterID == visible.chapterID,
+                  viewModel.bookID == bookID, viewModel.currentGeneration == generation,
+                  viewModel.issue?.id == issue?.id else { return }
+            verificationVisit = ReaderSiteVerification(source: source, url: url, bookID: bookID,
+                chapterID: visible.chapterID, issueID: issue?.id, generation: generation)
+        }
     }
 
     private func presentLoginFlow() {

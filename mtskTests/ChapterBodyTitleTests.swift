@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 import XCTest
 @testable import mtsk
@@ -73,6 +74,12 @@ final class ChapterBodyTitleTests: XCTestCase {
         show(0, header: "另一页眉", block: block)
         XCTAssertFalse(controller.titleLabel.isHidden)
         XCTAssertEqual(controller.textViewL.frame, frame)
+        controller.pageInfoVisibility.showChapterTitle = false
+        XCTAssertTrue(heading.isHidden, "Clear the old heading even before a reused page lays out again")
+        XCTAssertTrue(heading.frame.isEmpty)
+        controller.view.layoutIfNeeded()
+        XCTAssertLessThan(controller.textViewL.frame.minY, frame.minY)
+        controller.pageInfoVisibility.showChapterTitle = true
         show(1, header: title, block: nil)
         XCTAssertFalse(controller.titleLabel.isHidden)
         XCTAssertTrue(heading.isHidden)
@@ -103,6 +110,23 @@ final class ChapterBodyTitleTests: XCTestCase {
     }
 
     @MainActor
+    func testGlobalTitleSwitchUpdatesAlreadyOpenReaders() async throws {
+        let suite = "reader-title-sync-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "tr_showCpTitle")
+        let reader = ReaderPreferencesStore(defaults: defaults)
+        XCTAssertTrue(reader.showChapterTitle)
+        let hidden = expectation(description: "Global switch disabled")
+        let subscription = reader.$showChapterTitle.dropFirst().filter { !$0 }.prefix(1).sink { _ in hidden.fulfill() }
+        defaults.set(false, forKey: "tr_showCpTitle")
+        await fulfillment(of: [hidden], timeout: 3)
+        subscription.cancel()
+        XCTAssertFalse(reader.showChapterTitle)
+        XCTAssertFalse(defaults.bool(forKey: "tr_showCpTitle"))
+    }
+
+    @MainActor
     func testPageAndAdjacentCacheSkipPackedHeadingsWithoutChangingOffsets() async throws {
         let host = MTSKReaderEngineHostViewController()
         host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -110,20 +134,20 @@ final class ChapterBodyTitleTests: XCTestCase {
         let item = ChapterItem(sourceID: "local", title: "第二章 🌙", url: "2", index: 1)
         let next = ReaderAdjacentChapterPageCandidate(id: "2", bookID: "book", chapter: item,
             chapterIndex: 1, contentRevision: "second", sourceID: "local", finalURL: nil,
-            cleanContent: "", nativeDisplayText: "第二章 🌙\n第二段。")
-        host.updateContent(text: "第一章\n第一段。", contentRevision: "first", chapterTitle: "第一章",
+            cleanContent: "", contentTitle: "第二章", nativeDisplayText: "第二章 🌙\n第二段。")
+        host.updateContent(text: "第一章 陆隐\n第一段。", contentRevision: "first", contentTitle: "第一章", chapterTitle: "第一章 陆隐",
                            chapterIndex: 0, chapterID: "1", sourceID: "local", totalChapterCount: 2,
                            adjacentCandidates: [next])
         let container = try XCTUnwrap(host.children.compactMap { $0 as? MTSKReadPageContainer }.first)
         let current = try XCTUnwrap(container.currentChapterPageModels.first)
         XCTAssertNil(current.titleBlock)
         XCTAssertEqual(current.attributedString.string, "第一段。")
-        XCTAssertEqual(current.sourceUTF16Range.location, "第一章\n".utf16.count)
+        XCTAssertEqual(current.sourceUTF16Range.location, "第一章 陆隐\n".utf16.count)
         for enabled in [false, true, false] {
             host.pageInfoVisibility.showChapterTitle = enabled
             host.view.layoutIfNeeded()
             let adjacent = try XCTUnwrap(host.adjacentPages(chapterIndex: 1).first)
-            XCTAssertEqual(adjacent.titleBlock?.text, enabled ? item.title : nil)
+            XCTAssertEqual(adjacent.titleBlock?.text, enabled ? next.contentTitle : nil)
             XCTAssertEqual(adjacent.attributedString.string, "第二段。")
             XCTAssertEqual(adjacent.sourceUTF16Range.location, "第二章 🌙\n".utf16.count)
         }
@@ -136,12 +160,17 @@ final class ChapterBodyTitleTests: XCTestCase {
         host.turnPageType = 3
         host.pageInfoVisibility.showChapterTitle = false
         let opening = "\u{FEFF}第一章 起点\r\n\r\n"
-        host.updateContent(text: opening + "第一句。\n第一章 起点\n后文。", chapterTitle: "第一章 起点", chapterIndex: 0)
+        host.updateContent(text: opening + "第一句。\n第一章 起点\n后文。", contentTitle: "第一章", chapterTitle: "第一章 起点", chapterIndex: 0)
         let scroll = try XCTUnwrap(host.children.compactMap { $0 as? MTSKReadScrollContainer }.first)
         let slice = try XCTUnwrap(scroll.chapters.first?.slices.first)
         XCTAssertEqual(slice.sourceUTF16Range.location, opening.utf16.count)
         XCTAssertEqual(slice.attributedString.string, "第一句。\n第一章 起点\n后文。")
         let row = scroll.tableView(scroll.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
-        XCTAssertTrue(try XCTUnwrap(row as? MTSKReadScrollCell).chapterHeaderLabel.isHidden)
+        let cell = try XCTUnwrap(row as? MTSKReadScrollCell)
+        XCTAssertTrue(cell.chapterHeaderLabel.isHidden)
+        cell.layoutIfNeeded()
+        XCTAssertEqual(cell.textView.frame.minY, 0)
+        XCTAssertEqual(scroll.tableView(scroll.tableView, heightForRowAt: IndexPath(row: 0, section: 0)),
+                       scroll.chapters.first?.heights.first)
     }
 }

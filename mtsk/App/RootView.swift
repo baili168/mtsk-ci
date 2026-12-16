@@ -225,6 +225,8 @@ struct RootView: View {
     @State private var externalSourceFiles: [(url: URL, didAccess: Bool)] = []
     @State private var externalSourceImportTask: Task<Void, Never>?
     @State private var sourceImportPresentationActive = false
+    @State private var catalogImports = CatalogShareImportRouter()
+    @Environment(\.scenePhase) private var scenePhase
     @SceneStorage("root.navigation.path.snapshot") private var rootNavigationPathSnapshot = ""
     private let isUITesting: Bool = {
         #if DEBUG
@@ -825,6 +827,16 @@ struct RootView: View {
         .onOpenURL { url in
             handleOpenURL(url)
         }
+        .onChangeCompat(of: scenePhase) { phase in
+            guard phase == .active else { return }
+            #if DEBUG && targetEnvironment(simulator)
+            if isUITesting, catalogImports.visibleCatalog != nil,
+               ProcessInfo.processInfo.arguments.contains("-ui-test-share-xbs-in-catalog") {
+                exerciseCatalogShareFixture()
+            }
+            #endif
+            processExternalSourceFilesIfNeeded()
+        }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             handleSpotlightActivity(activity)
         }
@@ -913,6 +925,7 @@ struct RootView: View {
             guard let url = notification.object as? URL else { return }
             handleOpenURL(url)
         }
+        .environment(\.catalogShareImports, catalogImports)
         .environment(\.appSkin, skinStore.skin)
         .environment(\.appTheme, skinStore.theme)
         // Observe the selected theme here so controls update without relaunching.
@@ -1770,6 +1783,15 @@ struct RootView: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private func exerciseCatalogShareFixture() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("catalog-share.xbs")
+        do {
+            let json = Data(#"{"目录分享测试":{"sourceName":"目录分享测试","sourceUrl":"https://catalog-share.invalid","sourceType":"text","searchBook":{"validConfig":true,"requestInfo":"https://catalog-share.invalid/search","parserID":"DOM","list":"//li","bookName":"//a/text()","detailUrl":"//a/@href"}}}"#.utf8)
+            try XBSEncoder.encode(json).write(to: url, options: .atomic)
+            handleOpenURL(url)
+        } catch { appState.showToast(error.localizedDescription) }
+    }
+
     private func exerciseExternalSourceQueueFixture() {
         Task { @MainActor in
             guard let link = URL(string: "mtsk://import?src=https%3A%2F%2Fqueue-fail.invalid%2Fsources.json") else { return }
@@ -1794,7 +1816,7 @@ struct RootView: View {
     #endif
 
     private func processExternalSourceFilesIfNeeded() {
-        guard didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
+        guard scenePhase == .active, didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
               !sourceImportPresentationActive,
               sourceLibraryViewModel.importPreview == nil, !sourceLibraryViewModel.isImporting else { return }
         externalSourceImportTask = Task { @MainActor in
@@ -1823,17 +1845,35 @@ struct RootView: View {
                         }
                     } catch { appState.showToast(error.localizedDescription) }
                 } else if kind == .source {
-                    // 先预览再导入：分享来的书源包常有几百上千个，与站点管理里的「导入」一致，由用户确认。
-                    navigationCoordinator.resetPath()
-                    navigationCoordinator.present(.siteManager)
-                    appState.showToast(String(localized: "正在解析共享的书源文件…"))
+                    // Replacing the route below a full-screen catalog detaches its dismiss action on iOS 16.
+                    let catalog = catalogImports.visibleCatalog
+                    if catalog == nil {
+                        navigationCoordinator.resetPath()
+                        navigationCoordinator.present(.siteManager)
+                        appState.showToast(String(localized: "正在解析共享的书源文件…"))
+                    }
                     // Combine the sources already queued by a multi-selection. New arrivals wait for dismissal.
                     let sources = externalSourceFiles.filter { ExternalFileImportKind(fileURL: $0.url) == .source }
                     let sourceURLs = Set(sources.map(\.url))
                     externalSourceFiles.removeAll { sourceURLs.contains($0.url) }
                     await sourceLibraryViewModel.previewFileImport(at: sources.map(\.url))
                     for source in sources where source.didAccess { source.url.stopAccessingSecurityScopedResource() }
+                    if let host = catalogImports.visibleCatalog {
+                        if sourceLibraryViewModel.importPreview != nil {
+                            sourceImportPresentationActive = true
+                            host.present(sourceLibraryViewModel) {
+                                sourceImportPresentationActive = false
+                                processExternalSourceFilesIfNeeded()
+                            }
+                            return
+                        }
+                        host.errorMessage = sourceLibraryViewModel.notice?.message ?? String(localized: "书源文件解析失败")
+                        continue
+                    }
                     if sourceLibraryViewModel.importPreview != nil {
+                        if catalog != nil {
+                            navigationCoordinator.present(.siteManager)
+                        }
                         sourceLibraryViewModel.isExternalImportPreviewPending = true
                         return
                     }

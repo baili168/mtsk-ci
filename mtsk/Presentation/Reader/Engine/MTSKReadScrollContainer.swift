@@ -42,6 +42,7 @@ public final class MTSKReadScrollCell: UITableViewCell {
         chapterHeaderLabel.textColor = headerTextColor
         chapterHeaderLabel.numberOfLines = 0
         chapterHeaderLabel.lineBreakMode = .byWordWrapping
+        chapterHeaderLabel.accessibilityIdentifier = "reader.page.heading"
         chapterHeaderLabel.isHidden = true
         contentView.addSubview(chapterHeaderLabel)
         contentView.addSubview(titleMediaButton)
@@ -52,6 +53,10 @@ public final class MTSKReadScrollCell: UITableViewCell {
 
     public override func prepareForReuse() {
         super.prepareForReuse()
+        chapterHeaderLabel.attributedText = nil
+        chapterHeaderLabel.isHidden = true
+        titleMediaButton.media = nil
+        titleMediaButton.isHidden = true
         textView.selectedRange = nil
         textView.speakingRange = nil
         textView.annotations = []
@@ -1075,14 +1080,14 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             cell.chapterHeaderLabel.numberOfLines = 0
             cell.chapterHeaderLabel.isHidden = false
         } else {
-            cell.chapterHeaderLabel.text = nil
+            cell.chapterHeaderLabel.attributedText = nil
             cell.chapterHeaderLabel.isHidden = true
         }
 
         let action: (String) -> Void = { [weak self] script in self?.onInlineAction?(script, chapter.sourceID, chapter.chapterURL, chapter.chapterTitle) }
         cell.textView.onInlineAction = action
         cell.titleMediaButton.onAction = action
-        cell.titleMediaButton.media = indexPath.row == 0 ? ReaderInlineMedia.titleAttachment(chapter.titleMediaSource) : nil
+        cell.titleMediaButton.media = cell.chapterHeaderLabel.isHidden ? nil : ReaderInlineMedia.titleAttachment(chapter.titleMediaSource)
         let slice = chapter.slices[indexPath.row]
         cell.textView.speakingColor = speakingColor
         cell.textView.attributedString = slice.attributedString

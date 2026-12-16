@@ -29,6 +29,7 @@ enum ReaderRecoveryAction: String, Identifiable {
     case switchSource = "换源"
     case recoverFirstChapter = "转到首章"
     case openLogin = "打开登录"
+    case verifySite = "原站验证"
     case openPayment = "打开购买"
     case dismiss = "继续阅读"
     case closeReader = "返回上一级"
@@ -171,14 +172,12 @@ struct ReaderChapterFailureTracker {
 
     func shouldSuppressAutomaticLoad(key: String, now: Date = Date()) -> Bool {
         guard let record = records[key] else { return false }
-        if let cooldownUntil = record.cooldownUntil, now < cooldownUntil {
-            return true
-        }
-        return record.count >= Self.maxNetworkFailuresBeforeCooldown
+        return record.cooldownUntil.map { now < $0 } ?? false
     }
 
     mutating func recordFailure(key: String, category: String, now: Date = Date()) {
         var record = records[key] ?? Record(count: 0, cooldownUntil: nil, category: category)
+        if let until = record.cooldownUntil, now >= until { record.count = 0; record.cooldownUntil = nil }
         record.count += 1
         record.category = category
         if Self.deterministicFailureCategories.contains(category)
@@ -1256,7 +1255,9 @@ final class ReaderStore: ObservableObject {
         priorityNextChapterIndex = nextIndex
         priorityNextChapterTask = Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
-            await self.loadPageWindowChapter(at: nextIndex, mode: .foreground)
+            // A near-edge warmup is still speculative. Failed warmups must not
+            // populate the foreground error cache or block an explicit turn.
+            await self.loadPageWindowChapter(at: nextIndex, mode: .prefetch)
             await MainActor.run {
                 if self.priorityNextChapterIndex == nextIndex {
                     self.priorityNextChapterIndex = nil
@@ -1552,6 +1553,11 @@ final class ReaderStore: ObservableObject {
     }
 
     func dismissIssue() {
+        if issue?.presentation == .banner {
+            clearFailedTargetErrorCache()
+            lastChapterLoadFailure = nil
+            lastFailedRecord = nil
+        }
         issue = nil
         errorMessage = nil
     }
@@ -3047,7 +3053,7 @@ final class ReaderStore: ObservableObject {
             throw ReaderError.invalidRequestInfo
         }
         let failureKey = chapterFailureKey(for: chapter)
-        if !retry, chapterFailureTracker.shouldSuppressAutomaticLoad(key: failureKey) {
+        if mode == .prefetch, chapterFailureTracker.shouldSuppressAutomaticLoad(key: failureKey) {
             throw ReaderError.storageFailure("该章节刚刚加载失败，已进入短暂冷却。")
         }
         let cacheKey = contentCacheKey(for: chapter)
@@ -3502,6 +3508,7 @@ final class ReaderStore: ObservableObject {
         } catch {
             guard isCurrentChapterLoad(loadGeneration) else { return false }
             automaticPrefetchAnchorIndex = nil
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return false }
             schedulePrefetchIfNeeded(around: pageWindowCenterChapterIndex)
             presentIssue(
                 error,
@@ -3629,6 +3636,16 @@ final class ReaderStore: ObservableObject {
             presentation = .blocking
         }
 
+        if context == .nextChapter || context == .previousChapter {
+            switch category {
+            case .networkFailure: suggestion = "网络请求未完成，请稍后重试。"
+            case .parserFailure: suggestion = "未能解析出正文，请重试或刷新目录。"
+            case .invalidChapter: suggestion = "章节地址无效，请刷新目录。"
+            case .unknown: suggestion = "可点「复制信息」查看具体错误。"
+            default: break
+            }
+        }
+
         // Preserve the server's access reason in every navigation context,
         // including next/previous chapter banners with retained content.
         if case ReaderError.sourceAccessDenied(let failure) = error {
@@ -3642,6 +3659,10 @@ final class ReaderStore: ObservableObject {
             case .siteRefused:
                 title = "站点拒绝访问"
                 suggestion = "这个站点暂时打不开，点「换源」换一个书源继续读。"
+            case .verification:
+                title = "站点需要验证"
+                suggestion = "已登录的账号也可能需要单独验证。"
+                actions.insert(.verifySite, at: 0)
             }
             message = failure.message + (hasFallbackContent ? " 当前已加载的正文已保留。" : "")
         }
@@ -3758,6 +3779,8 @@ final class ReaderStore: ObservableObject {
     }
 
     private func issueCategory(for error: Error) -> ReaderIssueCategory {
+        if let urlError = error as? URLError, urlError.code != .cancelled { return .networkFailure }
+        if error is XBSActionError || error is XBSJavaScriptError || error is XBSResponseError { return .parserFailure }
         if let readerError = error as? ReaderError {
             switch readerError {
             case .parserFailure, .invalidJSON, .javaScriptExecutionFailed, .missingField:

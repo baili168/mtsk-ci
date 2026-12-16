@@ -2333,6 +2333,14 @@ struct AboutPage: View {
                         .appFont(size: 18)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("about.version")
+                    if let revision = Bundle.main.infoDictionary?["MTSKBuildRevision"] as? String,
+                       !revision.isEmpty, !revision.hasPrefix("$(") {
+                        Text(verbatim: String(revision.prefix(12)))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("about.revision")
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, AppSpacing.large)

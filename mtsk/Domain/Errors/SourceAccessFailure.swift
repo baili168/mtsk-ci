@@ -5,7 +5,7 @@ import Foundation
 struct SourceAccessFailure: Equatable, Sendable {
     /// siteRefused：站点直接拒绝（HTTP 403 且没有任何账号说明，常见于限 IP / 防爬），
     /// 与账号权限无关，提示用户换源而不是去查账号。
-    enum Kind: Equatable, Sendable { case authentication, permission, siteRefused }
+    enum Kind: Equatable, Sendable { case authentication, permission, siteRefused, verification }
     let kind: Kind
     let statusCode: Int
     let message: String
@@ -19,6 +19,16 @@ struct SourceAccessFailure: Equatable, Sendable {
     var xbsHTTPRefusal: XBSHTTPRefusal? = nil
     /// The rule's terminal display text when a direct HTTP 401 contained a known public refusal.
     var xbsRefusalFormat: XBSRefusalFormatObservation? = nil
+
+    /// Some sources render a verification notice followed by WebView diagnostics
+    /// as a successful text chapter. Never propagate the diagnostic payload.
+    static func chapterVerification(in text: String) -> SourceAccessFailure? {
+        let opening = text.prefix(768)
+        guard opening.contains("STV_WEBVIEW_PROBE"),
+              opening.contains("站点要求验证码") || opening.contains("Vui lòng xác nhận để tiếp tục") else { return nil }
+        return SourceAccessFailure(kind: .verification, statusCode: 0,
+            message: "请点「原站验证」，在网页中完成验证，再点「验证完成，重试」。")
+    }
 
     static func contentFailure(response: LoadedResponse) -> SourceAccessFailure? {
         let object = response.text.flatMap { $0.data(using: .utf8) }

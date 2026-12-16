@@ -275,7 +275,7 @@ struct ReaderMessageCard: View {
             if let suggestion, !suggestion.isEmpty {
                 Text(suggestion)
                     .appChromeFont(size: 13)
-                    .foregroundStyle(ReadingChromeStyle.iconTint)
+                    .foregroundStyle(.white.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
