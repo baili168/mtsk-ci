@@ -19,6 +19,37 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         waitForBody("C15 第二章正文", in: app)
     }
 
+    func testTurningOffChapterTitleHidesHeadingAndReclaimsItsSpace() {
+        let app = openSecondChapterReader(showChapterTitle: true)
+        defer { app.terminate() }
+
+        let heading = app.descendants(matching: .any)["reader.page.heading"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 20), "Fixture starts with chapter title enabled")
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tap(app.buttons["设置"].firstMatch)
+        tap(app.buttons["排版"].firstMatch)
+
+        let toggle = app.descendants(matching: .any)["reader.pageInfo.showChapterTitle"].firstMatch
+        let panel = app.scrollViews["reader.panel.content"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 20))
+        for _ in 0..<6 {
+            if toggle.isHittable { break }
+            panel.swipeUp()
+        }
+        XCTAssertTrue(toggle.isHittable, "Chapter title toggle should be visible in typography settings")
+        tap(toggle)
+        tap(app.buttons["reader.panel.close"].firstMatch)
+
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !heading.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 15), .completed,
+                       "Turning off ‘显示章节标题’ should remove the large chapter heading")
+        waitForBody("C15 第二章正文", in: app)
+        let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
+        XCTAssertFalse((canvas.label + (canvas.value as? String ?? "")).contains("第二章 继续"),
+                       "The disabled heading must not remain in the first-page body")
+    }
+
     private func tap(_ item: XCUIElement) {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             item.exists && item.isEnabled && item.isHittable
@@ -80,14 +111,27 @@ final class ReaderSourceSwitchUITests: XCTestCase {
     }
 
     private func openSecondChapterAndSwitch(missing: Bool) -> XCUIApplication {
+        let app = openSecondChapterReader(showChapterTitle: false, usesSourceSwitchFixture: true,
+                                          missingChapter: missing)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapReaderSourceSwitch(in: app)
+        tap(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch)
+        return app
+    }
+
+    private func openSecondChapterReader(showChapterTitle: Bool, usesSourceSwitchFixture: Bool = false,
+                                         missingChapter: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture",
-                               "-ui-test-reading-source-candidate", "-ui-test-switch-reordered",
+                               "-tr_showCpTitle", showChapterTitle ? "1" : "0",
                                "-reader.tapZones", "2,2,3,2,1,3,3,3,3", "-bookshelf.openAnimation", "NO",
                                "-search_filterSourceT", "all", "-search_filterResultT", "0",
                                "-app.skin", "refined", "-app.theme", "builtin.refined"]
-        if missing { app.launchArguments.append("-ui-test-switch-missing") }
+        if usesSourceSwitchFixture {
+            app.launchArguments += ["-ui-test-reading-source-candidate", "-ui-test-switch-reordered"]
+        }
+        if missingChapter { app.launchArguments.append("-ui-test-switch-missing") }
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "switch-\(UUID()).sqlite"
         app.launchInSimplifiedChinese()
         tap(app.buttons["root.search.button"].firstMatch)
@@ -108,9 +152,6 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         tap(catalog)
         tap(app.descendants(matching: .any)["chapter.row.1"].firstMatch)
         waitForBody("C15 第二章正文", in: app)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        tapReaderSourceSwitch(in: app)
-        tap(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch)
         return app
     }
 }
