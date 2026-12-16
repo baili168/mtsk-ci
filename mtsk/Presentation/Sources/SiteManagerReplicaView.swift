@@ -23,6 +23,7 @@ struct SiteManagerReplicaView: View {
     @State private var feedRequest: SourceFeedRequest?
     @State private var managingSource: SourceSummary?
     @State private var confirmUpdateAll = false
+    @State private var checkingSubscriptions: Task<Void, Never>?
     @State private var importDraft = SourceImportDraft()
     @State private var isEditingList = false
     @State private var selectedSourceIDs: Set<String> = []
@@ -73,7 +74,7 @@ struct SiteManagerReplicaView: View {
                 }
                 if showingSubscriptions {
                     SourceFeedList(library: viewModel, onAdd: { isImportPresented = true },
-                                   onOpen: { feedRequest = $0 }, onUpdateAll: { confirmUpdateAll = true })
+                                   onOpen: { feedRequest = $0 })
                 } else {
                     sourceList(snapshot, linked: linked)
                 }
@@ -103,6 +104,7 @@ struct SiteManagerReplicaView: View {
             .alert("更新全部订阅？", isPresented: $confirmUpdateAll) {
                 Button("取消", role: .cancel) {}
                 Button("更新已关联书源") { Task { await viewModel.updateAllSubscriptions() } }
+                    .accessibilityIdentifier("source.feeds.applyAll")
             } message: {
                 Text("仅更新已关联且匹配的书源，不自动添加新源。规则发生变化时，该源的目录和正文缓存需要重新加载。")
             }
@@ -381,9 +383,23 @@ struct SiteManagerReplicaView: View {
 
     @ViewBuilder
     private var subscriptionMenu: some View {
-        Button { Task { await viewModel.checkAllSubscriptions() } } label: {
-            Label("检查全部订阅", systemImage: "arrow.clockwise")
-        }.disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)
+        if checkingSubscriptions != nil {
+            Button { checkingSubscriptions?.cancel() } label: {
+                Label("停止检查", systemImage: "stop.circle")
+            }.accessibilityIdentifier("source.feeds.stopCheck")
+        } else {
+            Button {
+                guard checkingSubscriptions == nil, canStartSourceOperation else { return }
+                checkingSubscriptions = Task {
+                    await viewModel.checkAllSubscriptions()
+                    checkingSubscriptions = nil
+                }
+            } label: {
+                Label("检查全部订阅", systemImage: "arrow.clockwise")
+            }
+            .disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)
+            .accessibilityIdentifier("source.feeds.checkAll")
+        }
         Button { confirmUpdateAll = true } label: {
             Label("更新全部订阅", systemImage: "arrow.down.circle")
         }.disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)

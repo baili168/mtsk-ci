@@ -19,6 +19,8 @@ final class BackupPickerSmokeTests: XCTestCase {
         }
         tap("root.drawer.button")
         tap("drawer.cloudBackup")
+        XCTAssertTrue(app.buttons["local.backup.import"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["local.backup.legacy"].exists)
         let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel", "关闭", "Close"])).firstMatch
         for _ in 0..<2 {
             tap("local.backup.import")
@@ -48,6 +50,9 @@ final class BackupPickerSmokeTests: XCTestCase {
         tap("local.backup.confirm")
         XCTAssertTrue(app.buttons["local.backup.confirm"].waitForNonExistence(timeout: 30))
         XCTAssertTrue(export.waitForExistence(timeout: 8))
+        let result = app.staticTexts["local.backup.message"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        XCTAssertTrue(result.label.contains("恢复完成"), result.label)
         XCTAssertEqual(app.state, .runningForeground)
     }
 }

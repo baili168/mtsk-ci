@@ -46,8 +46,8 @@ struct SiteManagerHeader<MenuContent: View>: View {
             trailing: {
                 HStack(spacing: AppSpacing.xSmall) {
                     AppTopBarIconButton(
-                        systemImage: showingSubscriptions ? "plus" : "square.and.arrow.down",
-                        accessibilityLabel: showingSubscriptions ? "添加书源订阅" : "导入书源",
+                        systemImage: "square.and.arrow.down",
+                        accessibilityLabel: "导入书源",
                         accessibilityIdentifier: "source.import.button",
                         action: onImport
                     )

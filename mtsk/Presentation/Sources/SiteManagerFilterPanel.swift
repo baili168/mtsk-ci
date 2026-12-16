@@ -1,5 +1,38 @@
 import SwiftUI
 
+/// Both lists use the same search field, spacing and skin-specific segmented control.
+struct SiteManagerFilters<Value: Hashable, Extra: View>: View {
+    @Binding var query: String
+    let placeholder: String
+    @Binding var selection: Value
+    let options: [(value: Value, title: String)]
+    let identifier: String
+    @ViewBuilder let extra: () -> Extra
+
+    var body: some View {
+        VStack(spacing: AppSpacing.small) {
+            AppSearchBar(text: $query, placeholder: placeholder, style: .capsule,
+                         clearAccessibilityLabel: "清除搜索")
+            if AppSkinLayout.active.siteManager.isInk {
+                InkSegmentedControl(options: options, selection: $selection, accessibilityIdentifier: identifier)
+            } else {
+                Picker("", selection: $selection) {
+                    ForEach(options, id: \.value) { option in
+                        Text(option.title).tag(option.value)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(height: 32)
+                .accessibilityIdentifier(identifier)
+            }
+            extra()
+        }
+        .padding(.horizontal, AppSpacing.standard)
+        .padding(.vertical, AppSpacing.small)
+        .background(InkPaper.groupedCanvas)
+    }
+}
+
 struct SiteManagerFilterPanel: View {
     @Binding var filterState: SiteReplicaStateFilter
     @Binding var filterFormat: SiteReplicaFormatFilter
@@ -11,31 +44,9 @@ struct SiteManagerFilterPanel: View {
     let onExitEditing: () -> Void
 
     var body: some View {
-        VStack(spacing: AppSpacing.small) {
-            AppSearchBar(
-                text: $searchText,
-                placeholder: "搜索名称与 host",
-                style: .capsule,
-                clearAccessibilityLabel: "清除搜索"
-            )
-
-            if AppSkinLayout.active.siteManager.isInk {
-                // 新版用纸墨分段控件（胶囊轨道 + 浮起滑块），与首页「书架/发现」同一套。
-                InkSegmentedControl(
-                    options: SiteReplicaStateFilter.allCases.map { ($0, $0.rawValue) },
-                    selection: $filterState,
-                    accessibilityIdentifier: "site.filter.state"
-                )
-            } else {
-                Picker("", selection: $filterState) {
-                    ForEach(SiteReplicaStateFilter.allCases) { filter in
-                        Text(filter.rawValue).tag(filter)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(height: 32)
-            }
-
+        SiteManagerFilters(query: $searchText, placeholder: "搜索名称与 host", selection: $filterState,
+                           options: SiteReplicaStateFilter.allCases.map { ($0, $0.rawValue) },
+                           identifier: "site.filter.state") {
             if filterFormat != .all || formatCounts.filter({ $0.value > 0 }).count > 1 {
                 formatPicker
             }
@@ -61,10 +72,6 @@ struct SiteManagerFilterPanel: View {
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, AppSpacing.standard)
-        .padding(.top, AppSpacing.small)
-        .padding(.bottom, AppSpacing.small)
-        .background(InkPaper.groupedCanvas)
     }
 
     /// 「全部格式 / 香色 753 / 阅读 86」：与上面的状态筛选同一套分段控件。

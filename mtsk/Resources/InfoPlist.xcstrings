@@ -7,19 +7,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hongjian Reader"
+            "value" : "红笺"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "红笺墨语"
+            "value" : "红笺"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "紅箋墨語"
+            "value" : "紅箋"
           }
         }
       }

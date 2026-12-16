@@ -12,6 +12,10 @@ import SwiftUI
 enum SiteManagerTableMetrics {
     static let inkRowHeight: CGFloat = 50
     static let inkHeaderHeight: CGFloat = 34
+
+    static func rowHeight(ink: Bool) -> CGFloat { ink ? inkRowHeight : 44 }
+    static func headerHeight(ink: Bool) -> CGFloat { ink ? inkHeaderHeight : 28 }
+    static func titleSize(ink: Bool) -> CGFloat { ink ? 15.5 : 15 }
 }
 
 struct SiteManagerTableView: UIViewRepresentable {
@@ -46,9 +50,9 @@ struct SiteManagerTableView: UIViewRepresentable {
             tableView.separatorColor = InkPaper.uiHairline
         }
         tableView.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 0)
-        tableView.rowHeight = ink ? SiteManagerTableMetrics.inkRowHeight : 44
+        tableView.rowHeight = SiteManagerTableMetrics.rowHeight(ink: ink)
         tableView.estimatedRowHeight = tableView.rowHeight
-        tableView.sectionHeaderHeight = ink ? SiteManagerTableMetrics.inkHeaderHeight : 28
+        tableView.sectionHeaderHeight = SiteManagerTableMetrics.headerHeight(ink: ink)
         tableView.estimatedSectionHeaderHeight = tableView.sectionHeaderHeight
         tableView.sectionFooterHeight = 0
         tableView.estimatedSectionFooterHeight = 0
@@ -225,7 +229,7 @@ struct SiteManagerTableView: UIViewRepresentable {
                 // 0 会被 UITableView 当成「用默认高度」，要用这个值才真的收掉。
                 return .leastNormalMagnitude
             }
-            return AppSkinLayout.active.siteManager.isInk ? SiteManagerTableMetrics.inkHeaderHeight : 28
+            return SiteManagerTableMetrics.headerHeight(ink: AppSkinLayout.active.siteManager.isInk)
         }
 
         // MARK: - Section Index
@@ -393,7 +397,7 @@ private final class SiteSourceCell: UITableViewCell {
         let ink = AppSkinLayout.active.siteManager.isInk
         backgroundColor = ink ? InkPaper.uiCanvas : .systemBackground
         contentView.backgroundColor = backgroundColor
-        titleLabelView.font = ink ? .systemFont(ofSize: 15.5) : .systemFont(ofSize: 15)
+        titleLabelView.font = .systemFont(ofSize: SiteManagerTableMetrics.titleSize(ink: ink))
         accessibilityIdentifier = "source.manager.row.\(source.alias)"
         titleLabelView.text = SiteManagerFormatter.formatSiteTitle(for: source)
         if ink {

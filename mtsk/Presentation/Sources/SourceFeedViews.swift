@@ -29,10 +29,27 @@ struct SourceFeedRequest: Identifiable {
 
 private extension SourceSubscription {
     var displayTitle: String { members.count > 1 ? "\(firstName) 等 \(members.count) 个书源" : firstName }
-    var checkLabel: String {
-        if lastError != nil { return "检查异常" }
-        guard let availableUpdates else { return "待检查" }
-        return availableUpdates > 0 ? "\(availableUpdates) 个可更新" : "已是最新"
+
+    var listGroup: FeedGroup {
+        if lastError != nil { return .failed }
+        guard let availableUpdates else { return .unchecked }
+        return availableUpdates > 0 ? .updates : .current
+    }
+}
+
+private enum FeedGroup: String, CaseIterable {
+    case updates = "可更新", failed = "检查异常", unchecked = "待检查", current = "已是最新"
+}
+
+private enum FeedFilter: String, CaseIterable {
+    case all = "全部", updates = "可更新", failed = "异常"
+
+    func includes(_ feed: SourceSubscription) -> Bool {
+        switch self {
+        case .all: return true
+        case .updates: return feed.listGroup == .updates
+        case .failed: return feed.listGroup == .failed
+        }
     }
 }
 
@@ -40,84 +57,107 @@ struct SourceFeedList: View {
     @ObservedObject var library: SourceLibraryViewModel
     let onAdd: () -> Void
     let onOpen: (SourceFeedRequest) -> Void
-    let onUpdateAll: () -> Void
     @State private var query = ""
-    @State private var checking: Task<Void, Never>?
+    @State private var appliedQuery = ""
+    @State private var filter = FeedFilter.all
 
     private var busy: Bool { library.isUpdatingSubscriptions || library.isImporting || library.importPreview != nil }
+    private var ink: Bool { AppSkinLayout.active.siteManager.isInk }
 
     var body: some View {
         VStack(spacing: 0) {
             if library.subscriptionFeeds.isEmpty {
-                Spacer()
-                Image(systemName: "link.circle").font(.system(size: 42)).foregroundStyle(.secondary)
-                Text("尚未添加书源订阅").font(.headline).padding(.top, 12)
-                Text("导入时保留更新地址，或在「我的书源」左滑绑定。只有你选中的书源会跟随更新。")
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    .padding(.horizontal, 36).padding(.vertical, 12)
-                Button("添加书源订阅", action: onAdd).buttonStyle(.borderedProminent).disabled(busy)
-                    .accessibilityIdentifier("source.feeds.add")
-                Spacer()
+                AppPageStateView(kind: .empty, title: "尚未添加书源订阅",
+                    message: "导入时保留更新地址，或在「我的书源」左滑绑定。只有选中的书源会跟随更新。",
+                    systemImage: "link", actionTitle: "导入书源", action: onAdd,
+                    actionAccessibilityIdentifier: "source.feeds.add")
+                    .disabled(busy)
+                    .frame(maxWidth: .infinity, minHeight: 300)
             } else {
-                controls
-                let matches = filteredFeeds
-                if matches.isEmpty {
+                SiteManagerFilters(query: $query, placeholder: "搜索书源名称或订阅域名", selection: $filter,
+                                   options: FeedFilter.allCases.map { ($0, $0.rawValue) },
+                                   identifier: "source.feeds.filter") { EmptyView() }
+                let groups = groupedFeeds
+                if groups.isEmpty {
                     Text("没有匹配的订阅").foregroundStyle(.secondary).padding()
                     Spacer()
                 } else {
-                    List(matches) { feed in
-                        HStack(spacing: 10) {
-                            Button { onOpen(.init(feed: feed)) } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(feed.displayTitle).font(.body.weight(.medium)).lineLimit(1)
-                                    Text(feed.host).font(.caption).lineLimit(1).foregroundStyle(.secondary)
-                                    HStack(spacing: 8) {
-                                        Text(feed.checkLabel).foregroundColor(feed.lastError == nil ? .secondary : .orange)
-                                        if let date = feed.lastCheckedAt { Text(date, style: .relative).foregroundStyle(.secondary) }
-                                    }.font(.caption)
-                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityIdentifier("source.subscription.open")
-                            Button(feed.lastError != nil ? "重试" : (feed.availableUpdates ?? 0) > 0 ? "更新" : "检查") {
-                                onOpen(.init(feed: feed, quick: true))
+                    ScrollView {
+                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                            ForEach(FeedGroup.allCases, id: \.self) { group in
+                                if let feeds = groups[group] {
+                                    Section {
+                                        ForEach(feeds) { feed in row(feed) }
+                                    } header: {
+                                        Text("\(group.rawValue) · \(feeds.count)")
+                                            .appFont(size: 13, weight: ink ? .semibold : .regular)
+                                            .foregroundStyle(InkPaper.secondaryStyle)
+                                            .padding(.horizontal, 16)
+                                            .frame(maxWidth: .infinity, minHeight: SiteManagerTableMetrics.headerHeight(ink: ink), alignment: .leading)
+                                            .background(InkPaper.groupedCanvas)
+                                            .accessibilityAddTraits(.isHeader)
+                                    }
+                                }
                             }
-                            .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("source.subscription.update")
-                        }.disabled(busy)
-                    }.listStyle(.plain).scrollDismissesKeyboard(.interactively)
+                        }.padding(.bottom, 48)
+                    }.scrollDismissesKeyboard(.interactively)
                 }
             }
-        }.appReadableListWidth()
-    }
-
-    private var filteredFeeds: [SourceSubscription] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return library.subscriptionFeeds }
-        let aliases = Set(library.sources.lazy.filter { $0.name.localizedCaseInsensitiveContains(needle) }.map(\.alias))
-        return library.subscriptionFeeds.filter { feed in
-            feed.host.localizedCaseInsensitiveContains(needle) || feed.firstName.localizedCaseInsensitiveContains(needle)
-                || !aliases.isDisjoint(with: feed.members.keys)
+        }
+        .appReadableListWidth()
+        .task(id: query) {
+            let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty {
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            appliedQuery = value
         }
     }
 
-    private var controls: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索书源名称或订阅域名", text: $query).textInputAutocapitalization(.never).disableAutocorrection(true)
-                if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("清空搜索") }
-            }.padding(10).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-            HStack {
-                if checking != nil {
-                    Button("停止检查") { checking?.cancel() }
-                } else {
-                    Button { checking = Task { await library.checkAllSubscriptions(); checking = nil } } label: {
-                        Label("检查全部", systemImage: "arrow.clockwise")
-                    }.disabled(busy).accessibilityIdentifier("source.feeds.checkAll")
+    /// Group files, never individual members. A member name still finds its parent subscription.
+    private var groupedFeeds: [FeedGroup: [SourceSubscription]] {
+        let needle = appliedQuery
+        let aliases: Set<String> = needle.isEmpty ? [] : Set(library.sources.lazy.filter {
+            $0.name.localizedCaseInsensitiveContains(needle)
+        }.map(\.alias))
+        var groups: [FeedGroup: [SourceSubscription]] = [:]
+        for feed in library.subscriptionFeeds where filter.includes(feed) {
+            guard needle.isEmpty || feed.host.localizedCaseInsensitiveContains(needle)
+                || feed.firstName.localizedCaseInsensitiveContains(needle)
+                || !aliases.isDisjoint(with: feed.members.keys) else { continue }
+            groups[feed.listGroup, default: []].append(feed)
+        }
+        return groups
+    }
+
+    private func row(_ feed: SourceSubscription) -> some View {
+        let action = feed.lastError != nil ? "重试" : (feed.availableUpdates ?? 0) > 0 ? "更新" : "检查"
+        let tint = feed.lastError != nil ? AppPalette.warning : AppPalette.selectionAccent
+        return HStack(spacing: 8) {
+            Button { onOpen(.init(feed: feed)) } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(feed.firstName).appFont(size: SiteManagerTableMetrics.titleSize(ink: ink))
+                        .foregroundStyle(InkPaper.primaryStyle).lineLimit(1)
+                    Text(feed.host).appFont(size: 11).foregroundStyle(InkPaper.secondaryStyle)
+                        .lineLimit(1).truncationMode(.middle)
                 }
-                Spacer()
-                Button { onUpdateAll() } label: { Label("全部更新", systemImage: "arrow.down.circle") }
-                    .disabled(busy).accessibilityIdentifier("source.feeds.applyAll")
-            }.font(.subheadline.weight(.medium)).frame(minHeight: 38)
-        }.padding(.horizontal, 16).padding(.top, 6)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("source.subscription.open")
+            Text("\(feed.members.count) 个书源").appFont(size: 10.5, weight: .medium)
+                .foregroundStyle(InkPaper.secondaryStyle).padding(.horizontal, 5).padding(.vertical, 2)
+                .background(InkPaper.secondaryText.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                .fixedSize()
+            Button { onOpen(.init(feed: feed, quick: true)) } label: {
+                Text(action).appFont(size: 14, weight: .medium).foregroundStyle(tint)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("source.subscription.update")
+        }
+        .padding(.leading, 16).padding(.trailing, 10)
+        .frame(minHeight: SiteManagerTableMetrics.rowHeight(ink: ink))
+        .background(ink ? InkPaper.canvas : Color(uiColor: .systemBackground))
+        .overlay(alignment: .bottom) { Divider().padding(.leading, 16) }
+        .disabled(busy)
     }
 }
 

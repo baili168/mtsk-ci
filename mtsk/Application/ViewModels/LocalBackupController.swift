@@ -134,22 +134,28 @@ final class LocalBackupController: ObservableObject {
         try begin()
         defer { isWorking = false }
         clearPrepared()
+        guard url.isFileURL, url.pathExtension.lowercased() == LocalBackupArchive.fileExtension else {
+            let reason = "请选取“导出到文件”生成的 .mtskfull 完整备份。分类备份请在“分类备份与 WebDAV”中恢复。"
+            message = reason
+            throw LocalBookArchiveError.invalid(reason)
+        }
+        message = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let coordinator = CoordinatedBackupAccess()
+        let deadline = Task {
+            do { try await Task.sleep(nanoseconds: 120_000_000_000) } catch { return }
+            coordinator.expireIfWaiting()
+        }
+        defer { deadline.cancel() }
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("mtsk-prepare-\(UUID())", isDirectory: true)
         do {
-            let value = try await run {
+            let value = try await run(coordinator: coordinator) {
+                try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
                 do {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    let package: URL
-                    if url.pathExtension.lowercased() == "mtskicloud" {
-                        package = temporary.appendingPathComponent("package", isDirectory: true)
-                        try CoordinatedBackupAccess().copy(from: url, to: package)
-                    } else {
-                        guard url.pathExtension.lowercased() == "mtskfull" else { throw ICloudBackupError.invalid }
-                        package = try CoordinatedBackupAccess().coordinate(url) { archive in
-                            try LocalBackupArchive.extract(archive: archive, to: temporary.appendingPathComponent("package", isDirectory: true))
-                        }
+                    let package = try coordinator.coordinate(url) { archive in
+                        try LocalBackupArchive.extract(archive: archive, to: temporary.appendingPathComponent("package", isDirectory: true))
                     }
                     let manifest = try ICloudBackupPackage.validate(package)
                     let bytes = try ICloudBackupPackage.readBounded(package.appendingPathComponent(ICloudBackupPackage.dataName), maximumBytes: ICloudBackupPackage.maximumDataBytes)
@@ -173,6 +179,10 @@ final class LocalBackupController: ObservableObject {
             return value.2
         } catch {
             try? FileManager.default.removeItem(at: temporary)
+            if Task.isCancelled || error is CancellationError {
+                message = "已取消校验，未修改本机数据。"
+                throw CancellationError()
+            }
             message = "备份校验失败，未修改本机数据：\(error.localizedDescription)"
             throw error
         }
@@ -241,9 +251,13 @@ final class LocalBackupController: ObservableObject {
         if let old { Task.detached { try? FileManager.default.removeItem(at: old) } }
     }
 
-    private func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    private func run<T: Sendable>(coordinator: CoordinatedBackupAccess? = nil,
+                                  _ work: @escaping @Sendable () throws -> T) async throws -> T {
         let task = Task.detached(priority: .userInitiated) { try work() }
-        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: {
+            task.cancel()
+            coordinator?.cancel()
+        }
     }
 
     private nonisolated static func ownedName(_ name: String) -> Bool {

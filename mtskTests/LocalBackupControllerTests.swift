@@ -44,7 +44,7 @@ struct LocalBackupControllerTests {
         #expect(!FileManager.default.fileExists(atPath: one.url.path))
     }
 
-    @Test func legacySnapshotDirectoryIsCopiedAndRestoredWithoutChangingTheSource() async throws {
+    @Test func portableRestoreRejectsDirectoriesWithoutChangingTheSource() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let source = f.side("legacy-source")
@@ -62,19 +62,11 @@ struct LocalBackupControllerTests {
         })
         let target = f.side("legacy-target")
         let progress = SQLiteProgressRepository(database: target.database)
-        let preview = try await target.controller.prepareRestore(url: legacy)
-        #expect(preview.shelfCount == 1)
-        #expect(preview.booksCount == 0)
-        #expect(!preview.includesBooks)
-        #expect(target.controller.pendingRestore?.id == preview.id)
+        do {
+            _ = try await target.controller.prepareRestore(url: legacy)
+            Issue.record("A folder cannot be selected as a portable backup")
+        } catch { #expect(error.localizedDescription.contains(".mtskfull")) }
         #expect(try await progress.fetch(bookID: "legacy-book") == nil)
-        target.controller.cancelRestore()
-        #expect(target.controller.pendingRestore == nil)
-        #expect(try await progress.fetch(bookID: "legacy-book") == nil)
-        let second = try await target.controller.prepareRestore(url: legacy)
-        #expect(second.id != preview.id)
-        try await target.controller.confirmRestore()
-        #expect(try await progress.fetch(bookID: "legacy-book")?.offset == 23)
         #expect(target.controller.pendingRestore == nil)
         #expect(target.library.books.isEmpty)
         #expect(try ICloudBackupPackage.validate(legacy) == manifestBefore)

@@ -2,6 +2,44 @@ import XCTest
 
 @MainActor
 final class SourceFeedsUITests: XCTestCase {
+    func testBothTabsUseSameImportAndCancelKeepsSelectedTab() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "feed-tabs-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+        func button(_ id: String) -> XCUIElement {
+            let result = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                result.exists && result.isEnabled && result.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, id)
+            return result
+        }
+        button("root.drawer.button").tap()
+        button("drawer.siteManager").tap()
+        let first = button("source.import.button")
+        let title = first.label
+        let target = first.frame
+        for tab in ["我的书源", "书源订阅"] {
+            if tab == "书源订阅" { button(tab).tap() }
+            let entry = button("source.import.button")
+            XCTAssertEqual(entry.label, title)
+            XCTAssertEqual(entry.frame, target, "两个标签应保留相同的导入按钮位置和尺寸")
+            let screenshot = XCTAttachment(screenshot: entry.screenshot())
+            screenshot.name = "\(tab) 导入图标"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            entry.tap()
+            XCTAssertTrue(app.textViews["source.urlimport.field"].firstMatch.waitForExistence(timeout: 10))
+            button("source.import.cancel.button").tap()
+            XCTAssertTrue(button(tab == "书源订阅" ? "source.feeds.add" : "source.import.empty.button").exists)
+        }
+        button("source.manager.back.button").tap()
+        XCTAssertTrue(app.buttons["root.drawer.button"].firstMatch.waitForExistence(timeout: 12))
+    }
+
     func testLinkImportAndRebindOnlyOneMemberWithoutChangingItsSibling() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -37,6 +75,8 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 20))
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         button("书源订阅")
+        XCTAssertTrue(app.staticTexts["2 个书源"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "source.subscription.open").count, 1)
         button("source.subscription.open")
         button("订阅甲")
         button("source.feed.edit")

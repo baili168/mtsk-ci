@@ -7,25 +7,62 @@ struct LocalBackupPage: View {
     @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var controller: LocalBackupController
     @AppStorage("local.backup.includeBooks") private var includeBooks = true
-    @State private var modal: Modal?
-    @State private var queuedRestore: URL?
+    @State private var choosingBackup = false
+    @State private var exportRecord: LocalBackupRecord?
+    @State private var preparation: Task<Void, Never>?
+    @State private var restoreFailure: String?
     @State private var deleting: LocalBackupRecord?
-    @State private var exporting = false
+    private var exporting: Bool { exportRecord != nil }
 
-    private enum Modal: Identifiable {
-        case open, legacy, export(LocalBackupRecord), summary(LocalBackupRestoreSummary)
-        var id: String {
-            switch self {
-            case .open: return "open"
-            case .legacy: return "legacy"
-            case .export(let record): return "export-" + record.id
-            case .summary(let value): return value.id.uuidString
+    var body: some View {
+        VStack(spacing: 0) {
+            if preparation != nil {
+                VStack(spacing: 20) {
+                    ProgressView("正在读取并校验完整备份…")
+                        .accessibilityIdentifier("local.backup.checking")
+                    Text("大文件或云端文件可能需要一些时间。确认前不会写入数据。")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("取消校验") { preparation?.cancel() }
+                        .accessibilityIdentifier("local.backup.cancelCheck")
+                }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let value = controller.pendingRestore {
+                restorePreview(value)
+            } else {
+                backupList
             }
+        }
+        .appReadableListWidth()
+        .inkScrollBackground()
+        .navigationTitle(controller.pendingRestore == nil ? "备份与恢复" : "确认恢复")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesNavigationBarCompat(false)
+        .navigationBarBackButtonHidden(controller.pendingRestore != nil || preparation != nil)
+        .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [
+            UTType(filenameExtension: LocalBackupArchive.fileExtension) ?? .data, .data
+        ], allowsMultipleSelection: false, onCompletion: pickedBackup)
+        .sheet(item: $exportRecord) { record in
+            LocalBackupExportPicker(url: record.url) { finishExport(saved: $0) }
+        }
+        .alert(item: $deleting) { record in
+            Alert(title: Text("删除本地备份？"), message: Text("仅删除应用内这份备份，不影响当前书籍和已导出的副本。"), primaryButton: .destructive(Text("删除")) {
+                perform { try await controller.delete(record) }
+            }, secondaryButton: .cancel(Text("取消")))
+        }
+        .task {
+            guard !controller.isWorking, controller.pendingRestore == nil, preparation == nil else { return }
+            do { try await controller.refresh() } catch { controller.message = error.localizedDescription }
         }
     }
 
-    var body: some View {
+    private var backupList: some View {
         List {
+            if let restoreFailure {
+                Section {
+                    Label("未能打开备份", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(restoreFailure).font(.footnote).accessibilityIdentifier("local.backup.failure")
+                    Button("重新选择文件") { chooseBackup() }
+                }
+            }
             Section {
                 Toggle("包含本地 EPUB、PDF、TXT 原件", isOn: $includeBooks)
                     .accessibilityIdentifier("local.backup.includeBooks")
@@ -35,7 +72,7 @@ struct LocalBackupPage: View {
                     Label("创建本地备份", systemImage: "externaldrive.badge.plus")
                 }
                 .accessibilityIdentifier("local.backup.create")
-                Button { modal = .open } label: {
+                Button { chooseBackup() } label: {
                     Label("从完整备份文件恢复", systemImage: "doc.badge.arrow.up")
                 }
                 .accessibilityIdentifier("local.backup.import")
@@ -48,7 +85,7 @@ struct LocalBackupPage: View {
 
             Section {
                 if controller.isWorking { ProgressView("正在处理备份，请稍候…") }
-                if let message = controller.message {
+                if let message = controller.message, restoreFailure == nil {
                     Text(message).font(.footnote).accessibilityIdentifier("local.backup.message")
                 }
                 if controller.records.isEmpty && !controller.isWorking {
@@ -62,7 +99,7 @@ struct LocalBackupPage: View {
                         Text(ByteCountFormatter.string(fromByteCount: record.sizeBytes, countStyle: .file))
                             .font(.footnote).foregroundStyle(.secondary)
                         HStack {
-                            Button("导出到文件") { exporting = true; modal = .export(record) }
+                            Button("导出到文件") { exportRecord = record }
                                 .accessibilityIdentifier("local.backup.export")
                             Spacer()
                             Button("恢复") { prepare(record.url) }
@@ -83,110 +120,105 @@ struct LocalBackupPage: View {
             }
 
             Section {
-                Button("恢复旧版文件夹快照") { modal = .legacy }
-                    .accessibilityIdentifier("local.backup.legacy")
                 NavigationLink("分类备份与 WebDAV") {
                     CloudBackupPage(viewModel: backupViewModel(), localLibrary: container.localBookLibrary)
                 }
             } header: {
                 Text("高级")
             } footer: {
-                Text("旧版 .mtskicloud 目录可单独选中并恢复；旧 JSON/.mtskbackup 和本地书库 ZIP 请在分类备份页面恢复。")
+                Text("JSON、.mtskbackup 分类备份和本地书库 ZIP 请在这里恢复。")
             }
             .disabled(controller.isWorking || exporting)
         }
-        .appReadableListWidth()
-        .inkScrollBackground()
-        .navigationTitle("备份与恢复")
-        .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
-        .sheet(item: $modal, onDismiss: finishModal) { destination in
-            switch destination {
-            case .open, .legacy:
-                LocalDocumentImportPicker(
-                    allowedContentTypes: {
-                        if case .legacy = destination { return [.folder] }
-                        return [UTType(filenameExtension: LocalBackupArchive.fileExtension) ?? .data, .data]
-                    }(), allowsMultipleSelection: false, asCopy: false,
-                    onPick: { result in
-                        switch result {
-                        case .success(let urls): queuedRestore = urls.first
-                        case .failure(let error): controller.message = error.localizedDescription
-                        }
-                        modal = nil
-                    }, onCancel: { modal = nil }
-                )
-            case .export(let record):
-                LocalBackupExportPicker(url: record.url) { finishExport(saved: $0) }
-            case .summary(let value):
-                restorePreview(value)
-            }
-        }
-        .alert(item: $deleting) { record in
-            Alert(title: Text("删除本地备份？"), message: Text("仅删除应用内这份备份，不影响当前书籍和已导出的副本。"), primaryButton: .destructive(Text("删除")) {
-                perform { try await controller.delete(record) }
-            }, secondaryButton: .cancel(Text("取消")))
-        }
-        .task { if !controller.isWorking { perform { try await controller.refresh() } } }
     }
 
     private func restorePreview(_ value: LocalBackupRestoreSummary) -> some View {
-        CompatibleNavigationRoot {
-            List {
-                Section("备份内容") {
-                    LabeledContent("创建时间", value: value.createdAt.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("书源", value: "\(value.sourceCount)")
-                    LabeledContent("在线书架", value: "\(value.shelfCount)")
-                    LabeledContent("本地书籍原件", value: value.includesBooks ? "\(value.booksCount)" : "不包含")
-                    LabeledContent("笔记与划线", value: "\(value.noteCount)")
-                    LabeledContent("书签", value: "\(value.bookmarkCount)")
-                    LabeledContent("设置项", value: "\(value.settingsCount)")
-                }
-                Section {
-                    Text("保留较新的本机阅读进度，合并书源和笔记；同一本本地书保留已有文件。阅读设置按备份恢复。未包含原件的本地书笔记，需要本机已有对应书籍。恢复开始后请等待完成。")
-                    if let message = controller.message { Text(message).font(.footnote) }
-                    if controller.isWorking { ProgressView("正在恢复…") }
-                    Button("确认恢复") {
-                        perform {
-                            try await controller.confirmRestore()
-                            modal = nil
-                        }
-                    }
-                    .accessibilityIdentifier("local.backup.confirm")
-                    .disabled(controller.isWorking)
-                }
+        List {
+            Section("备份内容") {
+                LabeledContent("创建时间", value: value.createdAt.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent("书源", value: "\(value.sourceCount)")
+                LabeledContent("在线书架", value: "\(value.shelfCount)")
+                LabeledContent("本地书籍原件", value: value.includesBooks ? "\(value.booksCount)" : "不包含")
+                LabeledContent("笔记与划线", value: "\(value.noteCount)")
+                LabeledContent("书签", value: "\(value.bookmarkCount)")
+                LabeledContent("设置项", value: "\(value.settingsCount)")
             }
-            .navigationTitle("确认恢复")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { modal = nil }.disabled(controller.isWorking)
-                        .accessibilityIdentifier("local.backup.cancelRestore")
-                }
+            Section {
+                Text("保留较新的本机阅读进度，合并书源和笔记；同一本本地书保留已有文件。阅读设置按备份恢复。未包含原件的本地书笔记，需要本机已有对应书籍。恢复开始后请等待完成。")
+                if let message = controller.message { Text(message).font(.footnote) }
             }
         }
-        .interactiveDismissDisabled(controller.isWorking)
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 16) {
+                if controller.isWorking {
+                    ProgressView("正在恢复…").frame(maxWidth: .infinity)
+                } else {
+                    Button("取消") {
+                        controller.cancelRestore()
+                        controller.message = "已关闭恢复预览。"
+                    }.buttonStyle(.bordered)
+                        .accessibilityIdentifier("local.backup.cancelRestore")
+                    Button("确认恢复") {
+                        perform { try await controller.confirmRestore() }
+                    }.buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("local.backup.confirm")
+                }
+            }.frame(maxWidth: .infinity).padding().background(.regularMaterial)
+        }
     }
 
     private func finishExport(saved: Bool) {
         controller.message = saved ? "备份已导出，本地副本仍保留。" : "已取消导出，本地备份未删除。"
-        modal = nil
+        exportRecord = nil
     }
 
-    private func finishModal() {
-        exporting = false
-        guard let url = queuedRestore else { controller.cancelRestore(); return }
-        queuedRestore = nil
-        prepare(url)
+    private func chooseBackup() {
+        guard !controller.isWorking, preparation == nil else { return }
+        restoreFailure = nil
+        controller.message = nil
+        choosingBackup = true
+    }
+
+    // The result, not a sheet's onDismiss, starts validation. No second modal
+    // competes with Files' dismissal animation on iOS 16.
+    private func pickedBackup(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { restoreFailure = "没有收到文件，请重新选择完整备份。"; return }
+            prepare(url)
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled {
+                restoreFailure = "无法读取所选文件：\(error.localizedDescription)"
+            }
+        }
     }
 
     private func prepare(_ url: URL) {
-        perform { modal = .summary(try await controller.prepareRestore(url: url)) }
+        guard preparation == nil else { return }
+        restoreFailure = nil
+        controller.message = nil
+        container.logger.log("full restore: selected file", category: "backup")
+        preparation = Task { @MainActor in
+            defer { preparation = nil }
+            do {
+                _ = try await controller.prepareRestore(url: url)
+                try Task.checkCancellation()
+                container.logger.log("full restore: preview ready", category: "backup")
+            } catch is CancellationError {
+                controller.cancelRestore()
+                controller.message = "已取消校验，未修改本机数据。"
+            } catch {
+                restoreFailure = controller.message ?? error.localizedDescription
+                container.logger.log("full restore: validation failed code=\((error as NSError).code)", category: "backup")
+            }
+        }
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        restoreFailure = nil
         Task { @MainActor in
-            do { try await operation() } catch { controller.message = error.localizedDescription }
+            controller.message = nil
+            do { try await operation() } catch { if controller.message == nil { controller.message = error.localizedDescription } }
         }
     }
 
