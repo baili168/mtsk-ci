@@ -2,7 +2,7 @@ import XCTest
 
 final class BackupPickerSmokeTests: XCTestCase {
     @MainActor
-    func testLocalBackupCreateExportCancelAndRestorePreview() {
+    func testLocalBackupExportToFilesThenPickPreviewCancelAndRestore() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation"]
@@ -34,16 +34,22 @@ final class BackupPickerSmokeTests: XCTestCase {
         tap("local.backup.export")
         let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["存储", "保存", "Save", "移动", "Move"])).firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 20), app.debugDescription)
-        if cancel.exists && cancel.isHittable {
-            cancel.tap()
-        } else {
-            // iOS 26 can use an icon-only close control. The sheet also supports standard drag dismissal.
-            let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.07))
-            top.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)))
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(export.waitForExistence(timeout: 8), "Export must keep the local snapshot")
+        // The iOS 16.2 runner has a clean Files provider. Depending on display
+        // preferences the extension may be hidden or followed by size and date.
+        tap("local.backup.import")
+        let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", "mtsk-")).firstMatch
+        if !copy.waitForExistence(timeout: 8) {
+            let browse = app.buttons.matching(NSPredicate(format: "label IN %@", ["浏览", "Browse"])).firstMatch
+            if browse.exists && browse.isHittable { browse.tap() }
+            let local = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["我的iPhone", "我的 iPhone", "On My iPhone"])).firstMatch
+            if !copy.exists && local.exists && local.isHittable { local.tap() }
         }
-        XCTAssertTrue(save.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(export.waitForExistence(timeout: 8), "Export cancellation must keep the local snapshot")
-        tap("local.backup.restore")
+        XCTAssertTrue(copy.waitForExistence(timeout: 20), app.debugDescription)
+        copy.tap()
+        XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForExistence(timeout: 30), app.debugDescription)
         tap("local.backup.cancelRestore")
         XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForNonExistence(timeout: 8))
         tap("local.backup.restore")
