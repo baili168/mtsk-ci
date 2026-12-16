@@ -11,6 +11,8 @@ struct SourceDetailView: View {
     @EnvironmentObject private var container: DependencyContainer
     @EnvironmentObject private var authCoordinator: SourceAuthenticationCoordinator
     @StateObject var viewModel: SourceDetailViewModel
+    @ObservedObject var library: SourceLibraryViewModel
+    @State private var feedRequest: SourceFeedRequest?
     @State private var sharingSource: XBSSource?
     @State private var sharesScriptCache = false
     @State private var sharesReadingPreferences = false
@@ -20,8 +22,9 @@ struct SourceDetailView: View {
         viewModel.activeEntries.map(DiscoverKeywordItem.init(entry:))
     }
 
-    init(viewModel: SourceDetailViewModel) {
+    init(viewModel: SourceDetailViewModel, library: SourceLibraryViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
+        self.library = library
     }
 
     var body: some View {
@@ -79,6 +82,9 @@ struct SourceDetailView: View {
             .padding(.bottom, AppSpacing.small)
         }
         .background(InkPaper.pageCanvas)
+        .sheet(item: $feedRequest) { request in
+            SourceFeedSheet(library: library, request: request)
+        }
         .task {
             if let source = await container.xbsSourceRegistry.xbsSource(alias: viewModel.source.alias) {
                 sharingSource = source
@@ -142,6 +148,21 @@ struct SourceDetailView: View {
                     sourceMeta("分组", group)
                 }
             }
+
+            let source = SourceSummary(viewModel.source)
+            let feed = library.subscriptionFeeds.first { $0.members[source.alias] != nil }
+            Button {
+                feedRequest = .init(source: source, feeds: library.subscriptionFeeds, quick: false)
+            } label: {
+                HStack {
+                    Label("更新来源", systemImage: "link")
+                    Spacer()
+                    Text(feed?.host ?? "绑定更新地址").lineLimit(1).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption)
+                }.font(.subheadline).frame(minHeight: 40).contentShape(Rectangle())
+            }
+            .disabled(library.isImporting || library.isUpdatingSubscriptions)
+            .accessibilityIdentifier("source.detail.feed")
 
             if hasLoginEntry {
                 Button {

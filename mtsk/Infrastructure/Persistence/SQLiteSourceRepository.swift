@@ -7,6 +7,11 @@
 //
 
 import Foundation
+
+enum LegadoSourceMutation: Sendable {
+    case disable, delete
+}
+
 actor SQLiteSourceRepository: SourceRepositoryProtocol {
     // internal (not private): the execution index lives in
     // SQLiteSourceRepository+ExecutionIndex.swift and needs to reach these.
@@ -315,62 +320,82 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
 
     // MARK: - 书源管理（对标 Android menu_disable_source / menu_delete_source）
 
-    /// 禁用书源：将 enable 设为 0
-    /// 对标 Android: `bookSource.enable = false; AppDb.dbBookSourceDao.update(bookSource)`
-    ///
-    /// ★ P1-7 修正：通知传的 key 是 bookSourceUrl/sourceUrl（LegadoRuleEngine __sourceKey），
-    /// 但数据库主键是 id。改为同时匹配 id 和 source_url，确保两种 key 都能命中。
+    /// 站点列表、换源候选传入的是持久化 id（即 alias）。即使长得像网址，也不能匹配其他源的站点地址。
     func disableSource(_ alias: String) async throws {
         try await setSourceEnabled(alias, enabled: false)
     }
 
-    /// Explicit enable/disable flip. This is the only writer of the `enable`
-    /// column besides `upsert` for fresh rows; `upsert` never changes the
-    /// flag of an existing row.
+    /// 显式启停仅修改数据库中的权威开关，不需要重新保存整份规则。
     func setSourceEnabled(_ alias: String, enabled: Bool) async throws {
-        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
         try await database.execute(
-            "UPDATE sources SET enable = ?, updated_at = ? WHERE id = ? OR source_url = ?;",
-            bindings: [.integer(enabled ? 1 : 0), .double(Date().timeIntervalSince1970), .text(trimmed), .text(trimmed)]
+            "UPDATE sources SET enable = ?, updated_at = ? WHERE id = ?;",
+            bindings: [.integer(enabled ? 1 : 0), .double(Date().timeIntervalSince1970), .text(alias)]
         )
     }
 
-    /// 删除书源：从数据库完全移除
-    /// 对标 Android: `AppDb.dbBookSourceDao.delete(bookSource)`
-    /// ★ P1-7 同上，支持 id 或 source_url 匹配
     func deleteSource(_ alias: String) async throws {
-        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
-        try await database.execute(
-            "DELETE FROM sources WHERE id = ? OR source_url = ?;",
-            bindings: [.text(trimmed), .text(trimmed)]
-        )
+        try await database.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)])
     }
 
-    /// 批量删除。`id` 是主键、`source_url` 没有索引，逐条 `WHERE id = ? OR source_url = ?`
-    /// 会让每一条都做一次全表扫描并各自提交一次事务；这里把别名分块放进 IN 列表，整体一个事务。
+    /// 仅按主键分块，在同一事务中删除。
     func deleteSources(_ aliases: [String]) async throws {
-        let unique = Array(Set(aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+        let unique = Array(Set(aliases.filter { !$0.isEmpty }))
         guard !unique.isEmpty else { return }
         defer { invalidateExecutionIndex() }
-        // 每个别名绑定两次（id 与 source_url），SQLite 默认变量上限 999。
         let chunkSize = 400
         var statements: [SQLiteStatement] = []
         var start = 0
         while start < unique.count {
             let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let bindings = (chunk + chunk).map(SQLiteValue.text)
             statements.append(SQLiteStatement(
-                "DELETE FROM sources WHERE id IN (\(placeholders)) OR source_url IN (\(placeholders));",
-                bindings: bindings
+                "DELETE FROM sources WHERE id IN (\(placeholders));",
+                bindings: chunk.map(SQLiteValue.text)
             ))
             start += chunkSize
         }
         try await database.executeTransaction(statements)
+    }
+
+    /// JS 通知传入阅读的 bookSourceUrl，不是站点列表的 id。查找和写入不能跨 await，
+    /// 否则旧源被替换后，同名香色源可能接收上一条阅读源的操作。
+    func applyLegadoMutation(_ action: LegadoSourceMutation, sourceKey: String) async throws -> String {
+        let key = sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw ReaderError.invalidSource("缺少阅读书源地址。") }
+        let name = try await database.withTransaction { db in
+            let rows = try db.query("SELECT * FROM sources WHERE book_source_url = ? LIMIT 2;", bindings: [.text(key)])
+            guard rows.count == 1, let row = rows.first,
+                  let source = try? Self.decodeStoredSourceRow(row),
+                  !source.id.isEmpty, source.id == row.string("id"),
+                  source.normalized.ruleEngine == "legado" || source.normalized.ruleEngine == nil,
+                  source.normalized.legadoSource?.bookSourceUrl.trimmingCharacters(in: .whitespacesAndNewlines) == key else {
+                throw ReaderError.invalidSource("无法唯一确认阅读书源，请在站点管理中操作。")
+            }
+            switch action {
+            case .disable:
+                try db.execute("UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
+                               bindings: [.double(Date().timeIntervalSince1970), .text(source.id)])
+            case .delete:
+                try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(source.id)])
+            }
+            return source.source.sourceName
+        }
+        invalidateExecutionIndex()
+        return name
+    }
+
+    /// 来自书源列表的操作不使用兼容旧记录的地址回退。
+    func fetchSourceByID(_ id: String) async throws -> StoredSource? {
+        guard !id.isEmpty else { return nil }
+        let rows = try await database.query("SELECT * FROM sources WHERE id = ?;", bindings: [.text(id)])
+        guard let row = rows.first else { return nil }
+        let source = try decodeStoredSource(row: row)
+        guard source.id == id else { throw ReaderError.invalidSource("书源标识不一致，请重新选择。") }
+        return source
     }
 
     func fetchSource(alias: String) async throws -> StoredSource? {
@@ -549,24 +574,15 @@ extension SQLiteSourceRepository: SourceImportCommitting {
                 guard let existing = identity.existing, feed.members[identity.alias] == nativeKey else {
                     throw ReaderError.invalidSource("书源身份已变更，请重新预览。")
                 }
-                // Keep local grouping in both the list and exported rules. The enable column
-                // remains authoritative in upsertLocked, including for a disabled source.
-                if (existing.source.sourceGroup ?? "") != (source.sourceGroup ?? "") {
-                    guard var object = try JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any] else {
-                        throw ReaderError.invalidJSON
-                    }
-                    let groupKey = LegadoSourceAdapter.isLegadoSourceObject(object) ? "bookSourceGroup" : "sourceGroup"
-                    object[groupKey] = existing.source.sourceGroup ?? ""
-                    incoming = try LegadoSourceAdapter.decodeBookSource(from: object)
-                    let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-                    raw = String(decoding: data, as: UTF8.self)
-                }
-                incoming = incoming.withEnabled(existing.source.enable != 0)
+                (incoming, raw) = try SourceSubscriptionRules.preservingLocalOptions(
+                    of: existing, source: source, rawJSON: rawJSON
+                )
             }
             if let existing = identity.existing,
                BookSourceImportComparator.isEquivalent(existing.source, incoming),
                !isNativeXBS || existing.rawJSON == raw {
-                if case .subscribe = subscription, let subscription {
+                // A refresh with no rule changes must still validate the current owner.
+                if let subscription {
                     try await database.commitSubscription(subscription, alias: identity.alias, nativeKey: nativeKey,
                                                           existing: existing, statements: [])
                 }

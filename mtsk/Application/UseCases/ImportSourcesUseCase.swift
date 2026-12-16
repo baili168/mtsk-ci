@@ -7,6 +7,26 @@
 
 import Foundation
 
+/// Preview must compare the same effective rule that the subscription transaction writes.
+enum SourceSubscriptionRules {
+    static func preservingLocalOptions(of existing: StoredSource, source: BookSource,
+                                       rawJSON: String) throws -> (source: BookSource, rawJSON: String) {
+        var incoming = source
+        var raw = rawJSON
+        if (existing.source.sourceGroup ?? "") != (source.sourceGroup ?? "") {
+            guard var object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+                throw ReaderError.invalidJSON
+            }
+            let key = LegadoSourceAdapter.isLegadoSourceObject(object) ? "bookSourceGroup" : "sourceGroup"
+            object[key] = existing.source.sourceGroup ?? ""
+            incoming = try LegadoSourceAdapter.decodeBookSource(from: object)
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            raw = String(decoding: data, as: UTF8.self)
+        }
+        return (incoming.withEnabled(existing.source.enable != 0), raw)
+    }
+}
+
 struct ImportSourcesUseCase {
     private let validator: SourceValidator
     private let normalizer: SourceNormalizer
@@ -82,10 +102,10 @@ struct ImportSourcesUseCase {
     }
 
     @MainActor
-    func previewImport(decodedJSON jsonData: Data) async throws -> SourceImportPreview {
+    func previewImport(decodedJSON jsonData: Data, refreshing: SourceSubscription? = nil) async throws -> SourceImportPreview {
         try Task.checkCancellation()
         let worker = SourceImportWorker(validator: validator, normalizer: normalizer, repository: repository)
-        let work = Task.detached(priority: Task.currentPriority) { try await worker.preview(jsonData) }
+        let work = Task.detached(priority: Task.currentPriority) { try await worker.preview(jsonData, refreshing: refreshing) }
         let preview = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         try Task.checkCancellation()
         if !preview.skipped.isEmpty {
@@ -334,7 +354,7 @@ private struct SourceImportWorker: Sendable {
         let object: [String: Any]
     }
 
-    func preview(_ jsonData: Data) async throws -> SourceImportPreview {
+    func preview(_ jsonData: Data, refreshing: SourceSubscription?) async throws -> SourceImportPreview {
         try Task.checkCancellation()
         let jsonObject = try JSONSerialization.jsonObject(with: jsonData)
         try Task.checkCancellation()
@@ -370,7 +390,7 @@ private struct SourceImportWorker: Sendable {
                 skipped.append(.init(alias: alias, reason: importFailureMessage(error)))
             }
             if candidates.count == 64 || index + 1 == object.count {
-                try await appendPreview(candidates, items: &items, skipped: &skipped)
+                try await appendPreview(candidates, refreshing: refreshing, items: &items, skipped: &skipped)
                 candidates.removeAll(keepingCapacity: true)
                 await Task.yield()
             }
@@ -390,7 +410,7 @@ private struct SourceImportWorker: Sendable {
         return SourceImportPreview(items: items, skipped: skipped)
     }
 
-    private func appendPreview(_ candidates: [Candidate], items: inout [SourceImportPreview.Item],
+    private func appendPreview(_ candidates: [Candidate], refreshing: SourceSubscription?, items: inout [SourceImportPreview.Item],
                                skipped: inout [SourceImportPreview.Skipped]) async throws {
         var lookup: SourceImportPreviewLookup?
         if candidates.count > 1, let reader = repository as? SourceImportPreviewReading {
@@ -414,12 +434,20 @@ private struct SourceImportWorker: Sendable {
                 let identity = try await resolveImportIdentity(preferredAlias: candidate.alias, sourceURL: source.sourceUrl,
                     xbsIdentity: candidate.native ? candidate.alias : nil, lookup: lookup)
                 try Task.checkCancellation()
+                if let refreshing {
+                    guard identity.existing != nil,
+                          refreshing.members[identity.alias] == (candidate.native ? candidate.alias : "") else { continue }
+                }
                 let status: SourceImportPreview.Item.Status
                 if let existing = identity.existing {
-                    // Only an existing native XBS compares raw JSON; all other previews skip formatting.
-                    let raw = candidate.native ? JSONSafeValue.data(from: candidate.object, options: [.prettyPrinted, .sortedKeys])
+                    let preserveGroup = refreshing != nil && (existing.source.sourceGroup ?? "") != (source.sourceGroup ?? "")
+                    var raw = candidate.native || preserveGroup ? JSONSafeValue.data(from: candidate.object, options: [.prettyPrinted, .sortedKeys])
                         .map { String(decoding: $0, as: UTF8.self) } ?? "" : ""
-                    status = Self.isImportUnchanged(existing: existing, source: source, rawJSON: raw,
+                    var incoming = source
+                    if refreshing != nil {
+                        (incoming, raw) = try SourceSubscriptionRules.preservingLocalOptions(of: existing, source: source, rawJSON: raw)
+                    }
+                    status = Self.isImportUnchanged(existing: existing, source: incoming, rawJSON: raw,
                                                      isNativeXBS: candidate.native) ? .unchanged : .update
                 } else { status = .new }
                 items.append(.init(id: "\(items.count + 1)|\(identity.alias)|\(source.sourceUrl)", alias: identity.alias,

@@ -59,7 +59,7 @@ def verify(output):
                     or any(fnmatchcase(Path(name).name, pattern) for pattern in EXCLUDED_ASSETS)):
                 raise ValueError(f"Unexpected IPA member: {name}")
         info = plistlib.loads(ipa.read(APP + "Info.plist"))
-        if (info.get("CFBundleIdentifier") != "com.mantou.mtsk"
+        if (info.get("CFBundleIdentifier") != "com.baili.yy"
                 or info.get("MinimumOSVersion") != "16.0"
                 or info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]
                 or info.get("MTSKBuildChannel") != "self-signed"

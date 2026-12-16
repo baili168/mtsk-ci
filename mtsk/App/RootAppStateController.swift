@@ -20,23 +20,15 @@ final class RootAppStateController: ObservableObject {
 
     func handleSourceMutationNotification(
         _ notification: Notification,
-        action: RootSourceMutationAction,
+        action: LegadoSourceMutation,
         container: DependencyContainer,
         sourceLibraryViewModel: SourceLibraryViewModel,
         discoverViewModel: DiscoverViewModel
     ) {
         guard let key = notification.userInfo?["sourceKey"] as? String else { return }
-        let name = notification.userInfo?["sourceName"] as? String ?? ""
-        let displayName = name.isEmpty ? key : name
-
         Task {
             do {
-                switch action {
-                case .disable:
-                    try await container.sourceRepository.disableSource(key)
-                case .delete:
-                    try await container.sourceRepository.deleteSource(key)
-                }
+                let displayName = try await container.sourceRepository.applyLegadoMutation(action, sourceKey: key)
                 showToast(action.successMessage(sourceName: displayName))
                 if sourceLibraryViewModel.isLoaded {
                     // RootView refreshes an already-opened discovery catalog on publication.
@@ -51,10 +43,7 @@ final class RootAppStateController: ObservableObject {
     }
 }
 
-enum RootSourceMutationAction {
-    case disable
-    case delete
-
+private extension LegadoSourceMutation {
     func successMessage(sourceName: String) -> String {
         switch self {
         case .disable:

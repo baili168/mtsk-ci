@@ -222,9 +222,13 @@ struct RootView: View {
     @State private var showsDocumentImport = false
     @State private var pickedDocuments: [URL] = []
     @State private var showsWiFiTransfer = false
-    @State private var externalSourceFiles: [(url: URL, didAccess: Bool)] = []
+    @State private var externalSourceFiles: [(url: URL, didAccess: Bool, kind: ExternalFileImportKind)] = []
     @State private var externalSourceImportTask: Task<Void, Never>?
     @State private var sourceImportPresentationActive = false
+    @State private var homeImportPending = false
+    @State private var homeImportPresented = false
+    @State private var homeImportError: String?
+    @State private var homeImportDraft = SourceImportDraft()
     @State private var catalogImports = CatalogShareImportRouter()
     @Environment(\.scenePhase) private var scenePhase
     @SceneStorage("root.navigation.path.snapshot") private var rootNavigationPathSnapshot = ""
@@ -829,7 +833,28 @@ struct RootView: View {
         }
         .onChangeCompat(of: scenePhase) { phase in
             guard phase == .active else { return }
-            processExternalSourceFilesIfNeeded()
+            resumeSharedFiles()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            resumeSharedFiles()
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            if isUITesting, didCompleteBootstrap, ProcessInfo.processInfo.arguments.contains("-ui-test-home-share-json") {
+                exerciseHomeShareFixture()
+            }
+        }
+        #endif
+        .sheet(isPresented: $homeImportPresented, onDismiss: finishHomeImport) {
+            SourceImportSheet(viewModel: sourceLibraryViewModel, draft: homeImportDraft)
+                .onAppear { container.logger.log("external source preview presented on home", category: "source") }
+        }
+        .alert("共享文件未导入", isPresented: Binding(
+            get: { homeImportError != nil }, set: { if !$0 { homeImportError = nil } }
+        )) {
+            Button("知道了") { homeImportError = nil; processExternalSourceFilesIfNeeded() }
+        } message: {
+            Text(homeImportError ?? "请检查文件后重试。")
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             handleSpotlightActivity(activity)
@@ -914,6 +939,9 @@ struct RootView: View {
         }
         .onChangeCompat(of: sourceLibraryViewModel.isImporting) { importing in
             if !importing { processExternalSourceFilesIfNeeded() }
+        }
+        .onChangeCompat(of: sourceLibraryViewModel.isUpdatingSubscriptions) { updating in
+            if !updating { processExternalSourceFilesIfNeeded() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mtskOpenAppDeepLink)) { notification in
             guard let url = notification.object as? URL else { return }
@@ -1609,12 +1637,14 @@ struct RootView: View {
         }
         #endif
         if url.isFileURL {
-            guard ExternalFileImportKind(fileURL: url) != nil else {
+            guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            guard let kind = ExternalFileImportKind(fileURL: url) else {
+                if access { url.stopAccessingSecurityScopedResource() }
                 appState.showToast(String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。"))
                 return
             }
-            guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
-            externalSourceFiles.append((url, url.startAccessingSecurityScopedResource()))
+            externalSourceFiles.append((url, access, kind))
             container.logger.log("external file received count=\(externalSourceFiles.count) catalog=\(catalogImports.visibleCatalog != nil)", category: "source")
             processExternalSourceFilesIfNeeded()
             return
@@ -1668,6 +1698,11 @@ struct RootView: View {
             }
         case "import":
             // `mtsk://import?src=https://…/书源.json`：下载、解析，弹出预览由用户确认，不会直接写入。
+            guard !sourceLibraryViewModel.isUpdatingSubscriptions, !sourceImportPresentationActive,
+                  !sourceLibraryViewModel.isImporting, sourceLibraryViewModel.importPreview == nil else {
+                appState.showToast("请先完成当前的书源操作，再打开链接。")
+                return
+            }
             guard let src = queryValue(for: ["src", "url"]) else {
                 appState.showToast(String(localized: "导入链接缺少书源地址。"))
                 return
@@ -1676,7 +1711,7 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在下载书源…"))
-                await sourceLibraryViewModel.importFromURL(src)
+                await sourceLibraryViewModel.importFromURL(src, subscribeAll: true)
                 if sourceLibraryViewModel.importPreview != nil {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
@@ -1781,6 +1816,15 @@ struct RootView: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private func exerciseHomeShareFixture() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("共享书源 (1).JSON")
+        do {
+            let data = Data(#"[{"bookSourceName":"主界面分享","bookSourceUrl":"https://home-share.invalid/"}]"#.utf8)
+            try data.write(to: url, options: .atomic)
+            handleOpenURL(url)
+        } catch { homeImportError = error.localizedDescription }
+    }
+
     private func exerciseCatalogShareFixture() {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("catalog-share.xbs")
         do {
@@ -1813,19 +1857,36 @@ struct RootView: View {
     }
     #endif
 
+    private func resumeSharedFiles() {
+        if homeImportPending, scenePhase == .active || UIApplication.shared.applicationState == .active {
+            homeImportPending = false
+            homeImportPresented = true
+        } else {
+            processExternalSourceFilesIfNeeded()
+        }
+    }
+
+    private func finishHomeImport() {
+        homeImportDraft.cancel()
+        sourceLibraryViewModel.cancelImportPreview()
+        sourceImportPresentationActive = false
+        if let notice = sourceLibraryViewModel.notice { appState.showToast(notice.message) }
+        processExternalSourceFilesIfNeeded()
+    }
+
     private func processExternalSourceFilesIfNeeded() {
         // A covered root may retain its inactive phase. The visible catalog owns
         // presentation and waits for its own scene to become active.
         guard didCompleteBootstrap, externalSourceImportTask == nil, let first = externalSourceFiles.first,
-              scenePhase == .active || (catalogImports.visibleCatalog != nil && ExternalFileImportKind(fileURL: first.url) == .source),
-              !sourceImportPresentationActive,
+              scenePhase == .active || UIApplication.shared.applicationState == .active || (catalogImports.visibleCatalog != nil && first.kind == .source),
+              homeImportError == nil, !homeImportPending, !homeImportPresented,
+              !sourceImportPresentationActive, !sourceLibraryViewModel.isUpdatingSubscriptions,
               sourceLibraryViewModel.importPreview == nil, !sourceLibraryViewModel.isImporting else { return }
         externalSourceImportTask = Task { @MainActor in
             defer { externalSourceImportTask = nil }
             while let file = externalSourceFiles.first {
                 closeDrawer(animated: false)
-                // 只判断一次：.json 要读内容区分主题和书源。
-                let kind = ExternalFileImportKind(fileURL: file.url)
+                let kind = file.kind
                 if kind == .appTheme {
                     // 先确认再安装：确认页会列出主题信息，或把校验问题列出来供复制给 AI。
                     // 读取在后台进行；外部文件的安全访问在本循环末尾才结束，读完前一直有效。
@@ -1849,12 +1910,10 @@ struct RootView: View {
                     // Replacing the route below a full-screen catalog detaches its dismiss action on iOS 16.
                     let catalog = catalogImports.visibleCatalog
                     if catalog == nil {
-                        navigationCoordinator.resetPath()
-                        navigationCoordinator.present(.siteManager)
                         appState.showToast(String(localized: "正在解析共享的书源文件…"))
                     }
                     // Combine the sources already queued by a multi-selection. New arrivals wait for dismissal.
-                    let sources = externalSourceFiles.filter { ExternalFileImportKind(fileURL: $0.url) == .source }
+                    let sources = externalSourceFiles.filter { $0.kind == .source }
                     let sourceURLs = Set(sources.map(\.url))
                     externalSourceFiles.removeAll { sourceURLs.contains($0.url) }
                     await sourceLibraryViewModel.previewFileImport(at: sources.map(\.url))
@@ -1873,13 +1932,23 @@ struct RootView: View {
                         continue
                     }
                     if sourceLibraryViewModel.importPreview != nil {
-                        if catalog != nil {
-                            navigationCoordinator.present(.siteManager)
+                        if navigationCoordinator.route == nil {
+                            // A visible home screen owns its preview. No reset/push while iOS is activating.
+                            sourceImportPresentationActive = true
+                            homeImportPending = true
+                            resumeSharedFiles()
+                        } else {
+                            if navigationCoordinator.route != .siteManager {
+                                navigationCoordinator.resetPath()
+                                navigationCoordinator.present(.siteManager)
+                            }
+                            sourceLibraryViewModel.isExternalImportPreviewPending = true
                         }
-                        sourceLibraryViewModel.isExternalImportPreviewPending = true
                         return
                     }
-                    appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源文件解析失败"))
+                    let error = sourceLibraryViewModel.notice?.message ?? "未识别到可导入的书源，请检查文件内容。"
+                    if navigationCoordinator.route == nil { homeImportError = error; return }
+                    appState.showToast(error)
                     continue
                 } else {
                     appState.showToast(String(localized: "正在导入 \(file.url.lastPathComponent)…"))

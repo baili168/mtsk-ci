@@ -29,7 +29,7 @@ struct SourceDetailLoader: View {
     @ViewBuilder
     private var content: some View {
         if let model {
-            SourceDetailView(viewModel: model)
+            SourceDetailView(viewModel: model, library: library).id(ObjectIdentifier(model))
         } else if let message {
             Text(message).foregroundStyle(.secondary).padding()
         } else {
@@ -78,11 +78,12 @@ struct SourceDetailLoader: View {
             }
         }
         .task(id: alias) {
+            await library.reloadSubscriptions()
             guard model?.source.alias != alias else { return }
             model = nil
             message = nil
             do {
-                guard let source = try await container.sourceRepository.fetchSource(alias: alias) else {
+                guard let source = try await container.sourceRepository.fetchSourceByID(alias) else {
                     message = "未找到对应书源：\(alias)"
                     return
                 }

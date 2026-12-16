@@ -1,19 +1,60 @@
 import Foundation
 
-/// One feed can own several selected rows. The local alias is allocated at commit time.
-/// A native XBS identity also requires its original envelope key, even if the local alias
-/// acquired a suffix because a Legado source already had the same name.
+/// One downloadable file, not necessarily the entire feed. Each read issues a
+/// fresh operation token; UI identity stays stable and never includes the URL.
 struct SourceSubscription: Identifiable, Sendable {
     let address: String
     let firstName: String
     var members: [String: String] // stored alias -> native input key, empty for URL-based identity
 
-    // Keep signed URLs out of SwiftUI identity diagnostics.
-    let id = UUID()
+    let id: UUID
+    let feedID: UUID
+    var lastCheckedAt: Date? { status.checked }
+    var lastUpdatedAt: Date? { status.updated }
+    var lastError: String? { status.error }
+    var availableUpdates: Int? { status.available }
+    fileprivate var status = CheckStatus()
+    fileprivate var bindings: [String: BindingSnapshot] = [:]
+    fileprivate var isScoped = false
+    fileprivate let checkToken = UUID().uuidString
+    fileprivate let commitToken = UUID().uuidString
+
+    fileprivate struct CheckStatus: Sendable {
+        var checked: Date?
+        var updated: Date?
+        var error: String?
+        var available: Int?
+    }
+
+    fileprivate struct BindingSnapshot: Sendable {
+        let name: String
+        let revision: String
+        let status: CheckStatus
+    }
+
+    init(address: String, firstName: String, members: [String: String], id: UUID = UUID(), feedID: UUID = UUID()) {
+        self.address = address
+        self.firstName = firstName
+        self.members = members
+        self.id = id
+        self.feedID = feedID
+    }
+
+    func scoped(to alias: String) -> SourceSubscription? {
+        guard let key = members[alias] else { return nil }
+        let snapshot = bindings[alias]
+        var copy = SourceSubscription(address: address, firstName: snapshot?.name ?? firstName,
+                                      members: [alias: key], id: id, feedID: feedID)
+        copy.bindings[alias] = snapshot
+        copy.isScoped = isScoped || members.count > 1
+        copy.status = copy.isScoped ? (snapshot?.status ?? CheckStatus()) : status
+        return copy
+    }
     var host: String { URLComponents(string: address)?.host ?? "书源订阅" }
 
     static func address(for text: String) -> String? {
         guard !text.contains(where: \.isWhitespace), var parts = URLComponents(string: text),
+              parts.user == nil, parts.password == nil,
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = parts.host, !host.isEmpty, !host.contains(where: \.isWhitespace), parts.url != nil else { return nil }
         parts.scheme = scheme
@@ -42,62 +83,290 @@ enum SourceSubscriptionImport: Sendable {
 }
 
 extension Database {
-    /// Local-only ownership. DELETE and ordinary INSERT OR REPLACE revoke the previous
-    /// feed's permission. A subscription write reattaches it in the same transaction.
+    /// Invoked inside the same immediate transaction as the first read/write.
+    /// Build 34's flat links have no persistent file ID. Keep them separate;
+    /// do not infer ownership for Build 35 from a historical download URL.
     private func ensureSourceSubscriptions() throws {
+        guard try query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_feed_files'").isEmpty else { return }
+        if try query("PRAGMA table_info(source_subscriptions)").contains(where: { $0.string("name") == "address" }) {
+            try execute("ALTER TABLE source_subscriptions RENAME TO source_subscriptions_b34")
+        }
         try execute("""
-            CREATE TABLE IF NOT EXISTS source_subscriptions (
-                source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
-                address TEXT NOT NULL, native_key TEXT NOT NULL
-            );
+            CREATE TABLE source_feeds (
+                id TEXT PRIMARY KEY NOT NULL, address TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL DEFAULT 'direct'
+            )
             """)
+        try execute("""
+            CREATE TABLE source_feed_files (
+                id TEXT PRIMARY KEY NOT NULL, feed_id TEXT NOT NULL REFERENCES source_feeds(id) ON DELETE CASCADE,
+                remote_key TEXT NOT NULL, address TEXT NOT NULL,
+                checked_at REAL, updated_at REAL, last_error TEXT, available INTEGER,
+                UNIQUE(feed_id, remote_key)
+            )
+            """)
+        try execute("""
+            CREATE TABLE source_subscriptions (
+                source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                file_id TEXT NOT NULL REFERENCES source_feed_files(id) ON DELETE CASCADE,
+                native_key TEXT NOT NULL, revision TEXT NOT NULL,
+                checked_at REAL, updated_at REAL, last_error TEXT, available INTEGER
+            )
+            """)
+        try execute("CREATE INDEX idx_source_subscriptions_file ON source_subscriptions(file_id)")
     }
 
     func sourceSubscriptions() throws -> [SourceSubscription] {
-        try ensureSourceSubscriptions()
-        let rows = try query("""
-            SELECT s.alias, s.source_name, f.address, f.native_key
-            FROM source_subscriptions f JOIN sources s ON s.id = f.source_id
-            ORDER BY f.address, s.alias;
-            """)
+        let rows = try withTransaction { db in
+            try db.ensureSourceSubscriptions()
+            // Ordinary source replacement/deletion cascades its binding. Do not
+            // resurrect its old state if the same address is added again later.
+            try db.pruneDirectSubscriptions()
+            return try db.query("""
+                SELECT s.alias, s.source_name, f.id, f.feed_id, f.address, b.native_key, b.revision,
+                       f.checked_at, f.updated_at, f.last_error, f.available,
+                       b.checked_at AS b_checked_at, b.updated_at AS b_updated_at,
+                       b.last_error AS b_last_error, b.available AS b_available
+                FROM source_feed_files f JOIN source_subscriptions b ON b.file_id = f.id
+                JOIN sources s ON s.id = b.source_id ORDER BY f.address, f.id, s.alias
+                """)
+        }
         var feeds: [SourceSubscription] = []
         for row in rows {
-            let address = row.string("address")
-            if feeds.last?.address != address {
-                feeds.append(.init(address: address, firstName: row.string("source_name"), members: [:]))
+            guard let id = UUID(uuidString: row.string("id")), let feedID = UUID(uuidString: row.string("feed_id")) else {
+                throw ReaderError.storageFailure("书源订阅标识无效。")
             }
-            feeds[feeds.count - 1].members[row.string("alias")] = row.string("native_key")
+            func status(_ prefix: String) -> SourceSubscription.CheckStatus {
+                .init(checked: row.optionalDouble(prefix + "checked_at").map { Date(timeIntervalSince1970: $0) },
+                      updated: row.optionalDouble(prefix + "updated_at").map { Date(timeIntervalSince1970: $0) },
+                      error: row.optionalString(prefix + "last_error"),
+                      available: row.optionalDouble(prefix + "available").map { Int($0) })
+            }
+            let name = row.string("source_name"), alias = row.string("alias")
+            if feeds.last?.id != id {
+                var item = SourceSubscription(address: row.string("address"), firstName: name, members: [:], id: id, feedID: feedID)
+                item.status = status("")
+                feeds.append(item)
+            }
+            let index = feeds.count - 1
+            feeds[index].members[alias] = row.string("native_key")
+            feeds[index].bindings[alias] = .init(name: name, revision: row.string("revision"), status: status("b_"))
         }
         return feeds
     }
 
     func removeSourceSubscription(_ subscription: SourceSubscription) throws {
-        try execute("DELETE FROM source_subscriptions WHERE address = ?;", bindings: [.text(subscription.address)])
+        try withTransaction { db in
+            try db.requireMembers(subscription)
+            if subscription.isScoped, let alias = subscription.members.keys.first {
+                try db.execute("DELETE FROM source_subscriptions WHERE file_id = ? AND source_id = ?",
+                               bindings: [.text(subscription.id.uuidString), .text(alias)])
+            } else {
+                try db.execute("DELETE FROM source_subscriptions WHERE file_id = ?", bindings: [.text(subscription.id.uuidString)])
+            }
+            try db.invalidateFileCheck(subscription.id.uuidString)
+            try db.pruneDirectSubscriptions()
+        }
+    }
+
+    func removeSourceBinding(_ feed: SourceSubscription, alias: String) throws {
+        guard let member = feed.scoped(to: alias) else { throw Self.staleSubscription }
+        try removeSourceSubscription(member)
+    }
+
+    /// A rebind is metadata-only. Never call upsert or invalidate chapter caches.
+    func rebindSourceSubscription(_ original: SourceSubscription?, to address: String,
+                                  members: [String: String], expectedUpdates: [String: Date]? = nil) throws {
+        guard let target = SourceSubscription.address(for: address), !members.isEmpty else {
+            throw ReaderError.invalidSource("请选择书源并输入有效的更新地址。")
+        }
+        try withTransaction { db in
+            try db.ensureSourceSubscriptions()
+            if let original {
+                guard original.members == members else { throw Self.staleSubscription }
+                try db.requireMembers(original)
+            }
+            for (alias, key) in members {
+                guard let row = try db.query("""
+                    SELECT s.updated_at, json_extract(s.normalized_json, '$.ruleEngine') AS engine, b.file_id
+                    FROM sources s LEFT JOIN source_subscriptions b ON b.source_id = s.id
+                    WHERE s.id = ? AND s.alias = ?
+                    """, bindings: [.text(alias), .text(alias)]).first,
+                    row.optionalString("file_id") == original?.id.uuidString,
+                    SourceRuntimeEngine.isNativeXiangse(row.optionalString("engine")) == !key.isEmpty,
+                    key.isEmpty || Self.matchesNativeAlias(alias, key: key),
+                    expectedUpdates == nil || expectedUpdates?[alias] == Date(timeIntervalSince1970: row.double("updated_at"))
+                else { throw Self.staleSubscription }
+            }
+
+            let fileID: String
+            if let original, !original.isScoped, original.address != target,
+               try db.query("SELECT 1 FROM source_feeds WHERE address = ?", bindings: [.text(target)]).isEmpty,
+               try db.isDirectFile(original) {
+                // Rename the whole direct feed in place so deep navigation keeps its ID.
+                fileID = original.id.uuidString
+                try db.execute("UPDATE source_feeds SET address = ? WHERE id = ?", bindings: [.text(target), .text(original.feedID.uuidString)])
+                try db.execute("UPDATE source_feed_files SET address = ?, updated_at = NULL WHERE id = ?",
+                               bindings: [.text(target), .text(fileID)])
+            } else {
+                fileID = try db.directFile(for: target)
+            }
+            for (alias, key) in members {
+                try db.setBinding(alias: alias, fileID: fileID, key: key, revision: UUID().uuidString)
+            }
+            if let original { try db.invalidateFileCheck(original.id.uuidString) }
+            try db.invalidateFileCheck(fileID)
+            try db.pruneDirectSubscriptions()
+        }
+    }
+
+    private static func matchesNativeAlias(_ alias: String, key: String) -> Bool {
+        if alias == key { return true }
+        guard alias.hasPrefix(key + "#"), let suffix = Int(alias.dropFirst(key.count + 1)) else { return false }
+        return suffix >= 2 && alias == "\(key)#\(suffix)"
+    }
+
+    private func isDirectFile(_ feed: SourceSubscription) throws -> Bool {
+        try !query("""
+            SELECT 1 FROM source_feeds f WHERE f.kind = 'direct' AND f.id = ?
+            AND (SELECT COUNT(*) FROM source_feed_files WHERE feed_id = f.id) = 1
+            """, bindings: [.text(feed.feedID.uuidString)]).isEmpty
+    }
+
+    private func directFile(for address: String) throws -> String {
+        if let file = try query("""
+            SELECT f.id FROM source_feeds p JOIN source_feed_files f ON f.feed_id = p.id
+            WHERE p.address = ? AND p.kind = 'direct' AND f.remote_key = 'direct'
+            """, bindings: [.text(address)]).first { return file.string("id") }
+        let feedID = UUID().uuidString, fileID = UUID().uuidString
+        try execute("INSERT INTO source_feeds(id, address) VALUES(?, ?)", bindings: [.text(feedID), .text(address)])
+        try execute("INSERT INTO source_feed_files(id, feed_id, remote_key, address) VALUES(?, ?, 'direct', ?)",
+                    bindings: [.text(fileID), .text(feedID), .text(address)])
+        return fileID
+    }
+
+    private func setBinding(alias: String, fileID: String, key: String, revision: String) throws {
+        try execute("""
+            INSERT OR REPLACE INTO source_subscriptions(source_id, file_id, native_key, revision)
+            VALUES(?, ?, ?, ?)
+            """, bindings: [.text(alias), .text(fileID), .text(key), .text(revision)])
+    }
+
+    private func pruneDirectSubscriptions() throws {
+        try execute("""
+            DELETE FROM source_feeds WHERE kind = 'direct' AND NOT EXISTS (
+                SELECT 1 FROM source_feed_files f JOIN source_subscriptions b ON f.id = b.file_id
+                WHERE f.feed_id = source_feeds.id)
+            """)
+    }
+
+    private func invalidateFileCheck(_ fileID: String) throws {
+        try execute("UPDATE source_feed_files SET checked_at = NULL, available = NULL, last_error = NULL WHERE id = ?",
+                    bindings: [.text(fileID)])
+    }
+
+    private static var staleSubscription: ReaderError { .invalidSource("书源或订阅已变更，请重新预览。") }
+
+    private func requireMembers(_ feed: SourceSubscription, recordingCheck: Bool = false) throws {
+        let rows = try query("""
+            SELECT b.source_id, b.native_key, b.revision FROM source_subscriptions b
+            JOIN source_feed_files f ON f.id = b.file_id WHERE f.id = ? AND f.feed_id = ? AND f.address = ?
+            """, bindings: [.text(feed.id.uuidString), .text(feed.feedID.uuidString), .text(feed.address)])
+        guard !feed.members.isEmpty, feed.isScoped ? feed.members.count == 1 : rows.count == feed.members.count else {
+            throw Self.staleSubscription
+        }
+        var matched = 0
+        for row in rows {
+            let alias = row.string("source_id")
+            guard let key = feed.members[alias] else { continue }
+            let revision = row.string("revision")
+            guard row.string("native_key") == key,
+                  revision == feed.bindings[alias]?.revision || revision == feed.checkToken ||
+                    (recordingCheck && revision == feed.commitToken) else { throw Self.staleSubscription }
+            matched += 1
+        }
+        guard matched == feed.members.count else { throw Self.staleSubscription }
+    }
+
+    func recordSubscriptionCheck(_ feed: SourceSubscription, available: Int?, updated: Bool, error: String?) throws {
+        try withTransaction { db in
+            try db.requireMembers(feed, recordingCheck: true)
+            let now = Date().timeIntervalSince1970
+            let message = error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safe = message.flatMap { value -> String? in
+                guard !value.isEmpty else { return nil }
+                return value.contains("://") || value.contains("?") ? "检查失败，请检查网络或更新地址。" : String(value.prefix(160))
+            }
+            let fields = "checked_at = ?, updated_at = COALESCE(?, updated_at), last_error = ?, available = ?"
+            let values: [SQLiteValue] = [.double(now), updated ? .double(now) : .null, safe.map(SQLiteValue.text) ?? .null,
+                available.map { .integer(Int64(min(max($0, 0), feed.members.count))) } ?? .null]
+            if !feed.isScoped {
+                try db.execute("UPDATE source_feed_files SET \(fields) WHERE id = ?", bindings: values + [.text(feed.id.uuidString)])
+            }
+            // A check can precede confirmation. Only that same snapshot can use the
+            // check token as a commit precondition. Never reopen a consumed commit.
+            let revision = "revision = CASE WHEN revision = ? THEN revision ELSE ? END"
+            let tokens: [SQLiteValue] = [.text(feed.commitToken), .text(feed.checkToken), .text(feed.id.uuidString)]
+            if feed.members.count == 1, let alias = feed.members.keys.first {
+                try db.execute("UPDATE source_subscriptions SET \(fields), \(revision) WHERE file_id = ? AND source_id = ?",
+                               bindings: values + tokens + [.text(alias)])
+            } else {
+                try db.execute("UPDATE source_subscriptions SET \(revision) WHERE file_id = ?", bindings: tokens)
+            }
+        }
     }
 
     func commitSubscription(_ intent: SourceSubscriptionImport, alias: String, nativeKey: String,
                             existing: StoredSource?, statements: [SQLiteStatement]) throws {
         try withTransaction { db in
+            try db.ensureSourceSubscriptions()
+            let fileID: String, revision: String
             switch intent {
-            case .subscribe:
-                try db.ensureSourceSubscriptions()
+            case .subscribe(let rawAddress):
+                guard let address = SourceSubscription.address(for: rawAddress) else { throw ReaderError.invalidSource("更新地址无效。") }
+                fileID = try db.directFile(for: address)
+                revision = UUID().uuidString
+                if let prior = try db.query("SELECT file_id, native_key FROM source_subscriptions WHERE source_id = ?",
+                                            bindings: [.text(alias)]).first,
+                   prior.string("file_id") != fileID || prior.string("native_key") != nativeKey {
+                    throw ReaderError.invalidSource("该书源已有其他更新来源，请使用更换更新地址。")
+                }
             case .refresh(let subscription):
                 // Deletion, unsubscribe, another import or local edit may have raced the download.
                 // Check inside the transaction, before cache invalidation and REPLACE.
-                guard let existing, subscription.members[alias] == nativeKey,
-                      try !db.query("""
-                        SELECT 1 FROM source_subscriptions f JOIN sources s ON s.id = f.source_id
-                        WHERE s.alias = ? AND f.address = ? AND f.native_key = ? AND s.raw_json = ? AND s.enable = ?;
-                        """, bindings: [.text(alias), .text(subscription.address), .text(nativeKey), .text(existing.rawJSON),
+                fileID = subscription.id.uuidString
+                revision = subscription.commitToken
+                guard let existing, existing.id == alias, subscription.members[alias] == nativeKey,
+                       let snapshot = subscription.bindings[alias],
+                       try !db.query("""
+                        SELECT 1 FROM source_subscriptions b JOIN sources s ON s.id = b.source_id
+                        JOIN source_feed_files f ON f.id = b.file_id
+                        WHERE s.id = ? AND f.id = ? AND f.address = ? AND b.native_key = ? AND b.revision IN (?, ?)
+                        AND s.raw_json = ? AND s.enable = ?;
+                        """, bindings: [.text(alias), .text(fileID), .text(subscription.address), .text(nativeKey),
+                                         .text(snapshot.revision), .text(subscription.checkToken), .text(existing.rawJSON),
                                         .integer(existing.source.enable == 0 ? 0 : 1)]).isEmpty else {
                     throw ReaderError.invalidSource("书源或订阅已变更，请重新预览。")
                 }
             }
             for statement in statements { try db.execute(statement.sql, bindings: statement.bindings) }
-            try db.execute("""
-                INSERT OR REPLACE INTO source_subscriptions(source_id, address, native_key)
-                SELECT id, ?, ? FROM sources WHERE alias = ?;
-                """, bindings: [.text(intent.address), .text(nativeKey), .text(alias)])
+            // An unbound native source with an identical display key may belong
+            // to a different site. Only a verified refresh may change its domain.
+            if case .subscribe = intent, let existing, !nativeKey.isEmpty {
+                let priorURL = existing.source.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                let installed = try db.query("SELECT source_url FROM sources WHERE id = ?", bindings: [.text(alias)]).first
+                guard installed?.string("source_url").trimmingCharacters(in: .whitespacesAndNewlines) == priorURL else {
+                    throw ReaderError.invalidSource("同名书源的站点地址不一致，请检查更新来源。")
+                }
+            }
+            try db.setBinding(alias: alias, fileID: fileID, key: nativeKey, revision: revision)
+            if case .subscribe = intent { try db.invalidateFileCheck(fileID) }
+            if !statements.isEmpty {
+                let now = SQLiteValue.double(Date().timeIntervalSince1970)
+                try db.execute("UPDATE source_subscriptions SET updated_at = ? WHERE source_id = ?", bindings: [now, .text(alias)])
+                if case .refresh(let selection) = intent, selection.isScoped { return }
+                try db.execute("UPDATE source_feed_files SET updated_at = ? WHERE id = ?", bindings: [now, .text(fileID)])
+            }
         }
     }
 }

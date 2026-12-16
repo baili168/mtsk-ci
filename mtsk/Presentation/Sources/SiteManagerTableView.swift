@@ -21,14 +21,15 @@ struct SiteManagerTableView: UIViewRepresentable {
     let pinnedTopIDs: Set<String>
     /// 日常搜索连续失败的书源，启用中的行在标题后标「搜索屡次失败」。
     var searchFailingAliases: Set<String> = []
+    let subscribedAliases: Set<String>
     let bottomPadding: CGFloat
 
     let onTap: (SourceSummary) -> Void
     var onToggleEnabled: ((SourceSummary) -> Void)? = nil
     let onLongPress: (SourceSummary) -> Void
-    let onToggleTop: (SourceSummary) -> Void
+    let onManage: (SourceSummary) -> Void
     let onShare: (SourceSummary) -> Void
-    let onDelete: (SourceSummary) -> Void
+    let onUpdate: (SourceSummary) -> Void
     let onToggleSelection: (SourceSummary) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -104,6 +105,7 @@ struct SiteManagerTableView: UIViewRepresentable {
             let title: String
             let enabled: Bool
             let searchFailing: Bool
+            let subscribed: Bool
             let format: SourceFormat
         }
         struct Section: Equatable {
@@ -120,6 +122,7 @@ struct SiteManagerTableView: UIViewRepresentable {
                     Row(id: source.id, title: SiteManagerFormatter.formatSiteTitle(for: source),
                         enabled: source.isEnabled,
                         searchFailing: view.searchFailingAliases.contains(source.alias),
+                        subscribed: view.subscribedAliases.contains(source.alias),
                         format: source.format)
                 })
             }
@@ -185,7 +188,8 @@ struct SiteManagerTableView: UIViewRepresentable {
                 with: source,
                 isEditing: parent.isEditingList,
                 isSelected: isSelected,
-                isSearchFailing: parent.searchFailingAliases.contains(source.alias)
+                isSearchFailing: parent.searchFailingAliases.contains(source.alias),
+                subscribed: parent.subscribedAliases.contains(source.alias)
             )
             let toggle = UISwitch()
             toggle.isOn = source.isEnabled
@@ -269,16 +273,11 @@ struct SiteManagerTableView: UIViewRepresentable {
             guard indexPath.section < parent.sections.count,
                   indexPath.row < parent.sections[indexPath.section].sources.count else { return nil }
             let source = parent.sections[indexPath.section].sources[indexPath.row]
-            let isTop = parent.pinnedTopIDs.contains(source.id)
-
-            let deleteAction = UIContextualAction(
-                style: .destructive,
-                title: "删除"
-            ) { [weak self] _, _, completion in
-                self?.parent.onDelete(source)
+            let more = UIContextualAction(style: .normal, title: "更多") { [weak self] _, _, completion in
                 completion(true)
+                self?.parent.onManage(source)
             }
-            deleteAction.backgroundColor = AppRowActionColor.delete
+            more.backgroundColor = .systemGray
 
             let shareAction = UIContextualAction(
                 style: .normal,
@@ -289,17 +288,14 @@ struct SiteManagerTableView: UIViewRepresentable {
             }
             shareAction.backgroundColor = AppRowActionColor.share
 
-            let topTitle = isTop ? "取消置顶" : "置顶"
-            let topAction = UIContextualAction(
-                style: .normal,
-                title: topTitle
-            ) { [weak self] _, _, completion in
-                self?.parent.onToggleTop(source)
+            let actionTitle = parent.subscribedAliases.contains(source.alias) ? "更新" : "绑定"
+            let update = UIContextualAction(style: .normal, title: actionTitle) { [weak self] _, _, completion in
                 completion(true)
+                self?.parent.onUpdate(source)
             }
-            topAction.backgroundColor = AppRowActionColor.pin
+            update.backgroundColor = UIColor(AppPalette.selectionAccent)
 
-            let config = UISwipeActionsConfiguration(actions: [deleteAction, shareAction, topAction])
+            let config = UISwipeActionsConfiguration(actions: [more, shareAction, update])
             config.performsFirstActionWithFullSwipe = false
             return config
         }
@@ -393,7 +389,7 @@ private final class SiteSourceCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(with source: SourceSummary, isEditing: Bool, isSelected: Bool, isSearchFailing: Bool = false) {
+    func configure(with source: SourceSummary, isEditing: Bool, isSelected: Bool, isSearchFailing: Bool = false, subscribed: Bool = false) {
         let ink = AppSkinLayout.active.siteManager.isInk
         backgroundColor = ink ? InkPaper.uiCanvas : .systemBackground
         contentView.backgroundColor = backgroundColor
@@ -422,6 +418,10 @@ private final class SiteSourceCell: UITableViewCell {
         }
 
         configureFormatBadge(source.format, ink: ink, enabled: source.isEnabled)
+        if subscribed {
+            formatBadge.text = "↻ " + source.format.title
+            formatBadge.accessibilityLabel = "\(source.format.title)书源，已绑定更新"
+        }
 
         if isEditing {
             checkmarkWidthConstraint?.constant = 22

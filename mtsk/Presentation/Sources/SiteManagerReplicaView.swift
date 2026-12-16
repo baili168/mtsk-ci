@@ -21,6 +21,10 @@ struct SiteManagerReplicaView: View {
     @State private var appliedSearchText = ""
     @State private var projectionCache = SiteManagerProjectionCache()
     @State private var isImportPresented = false
+    @State private var showingSubscriptions = false
+    @State private var feedRequest: SourceFeedRequest?
+    @State private var managingSource: SourceSummary?
+    @State private var confirmUpdateAll = false
     @State private var importDraft = SourceImportDraft()
     @State private var isEditingList = false
     @State private var selectedSourceIDs: Set<String> = []
@@ -43,8 +47,9 @@ struct SiteManagerReplicaView: View {
 
     var body: some View {
         let snapshot = listSnapshot
+        let linked = Set(viewModel.subscriptionFeeds.flatMap { $0.members.keys })
 
-        ZStack(alignment: .bottom) {
+        return managementDialogs(ZStack(alignment: .bottom) {
             InkPaper.groupedCanvas
                 .ignoresSafeArea()
 
@@ -53,10 +58,98 @@ struct SiteManagerReplicaView: View {
                     totalCount: snapshot.displayedSiteCount,
                     // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
                     enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
-                    onImport: { isImportPresented = true },
-                    moreMenu: { siteMoreMenuContent }
+                    showingSubscriptions: showingSubscriptions,
+                    subscriptionCount: viewModel.subscriptionFeeds.count, linkedCount: linked.count,
+                    onImport: { if canStartSourceOperation { isImportPresented = true } },
+                    moreMenu: { if showingSubscriptions { subscriptionMenu } else { siteMoreMenuContent } }
                 )
 
+                if !isEditingList {
+                    Picker("书源管理", selection: $showingSubscriptions) {
+                        Text("我的书源").tag(false)
+                        Text("书源订阅").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .accessibilityIdentifier("source.manager.tabs")
+                }
+                if showingSubscriptions {
+                    SourceFeedList(library: viewModel, onAdd: { isImportPresented = true },
+                                   onOpen: { feedRequest = $0 }, onUpdateAll: { confirmUpdateAll = true })
+                } else {
+                    sourceList(snapshot, linked: linked)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .onAppear { presentExternalImportPreviewIfPending() }
+            .onChangeCompat(of: viewModel.isExternalImportPreviewPending) { _ in presentExternalImportPreviewIfPending() }
+            .sheet(isPresented: $isImportPresented, onDismiss: {
+                importDraft.cancel()
+                viewModel.cancelImportPreview()
+                finishSourcePresentation()
+            }) {
+                SourceImportSheet(viewModel: viewModel, draft: importDraft)
+                    .onAppear { onImportPresentationChanged(true) }
+            }
+            .sheet(item: $feedRequest, onDismiss: finishSourcePresentation) { request in
+                SourceFeedSheet(library: viewModel, request: request)
+                    .onAppear { onImportPresentationChanged(true) }
+            }
+            .onDisappear { onImportPresentationChanged(false) }
+            .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
+            .sheet(isPresented: $isCheckSheetPresented) {
+                SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
+            }
+            .confirmationDialog(managingSource?.name ?? "书源操作", isPresented: Binding(
+                get: { managingSource != nil }, set: { if !$0 { managingSource = nil } }
+            ), titleVisibility: .visible, presenting: managingSource) { source in
+                Button(pinnedTopIDs.contains(source.id) ? "取消置顶" : "置顶") { toggleToTop(for: source) }
+                Button("更新来源") { openFeed(for: source, quick: false) }
+                Button("删除书源", role: .destructive) { requestDelete(sources: [source], title: "删除书源") }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("更新全部订阅？", isPresented: $confirmUpdateAll) {
+                Button("取消", role: .cancel) {}
+                Button("更新已关联书源") { Task { await viewModel.updateAllSubscriptions() } }
+            } message: {
+                Text("仅更新已关联且匹配的书源，不自动添加新源。规则发生变化时，该源的目录和正文缓存需要重新加载。")
+            }
+
+            overlays(snapshot)
+        }
+        .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: isEditingList)
+        .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: viewModel.sourceCheckProgress != nil)
+        .hidesNavigationBarCompat())
+        .task { await viewModel.loadSources() }
+        .task(id: searchText) {
+            let query = searchText
+            if !query.isEmpty {
+                do { try await Task.sleep(nanoseconds: 250_000_000) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            appliedSearchText = query
+        }
+        .pageLifecycleLog("SiteManagerReplicaView") {
+            "filter=\(filterState.rawValue) displayed=\(snapshot.displayedSiteCount) sources=\(viewModel.sources.count) editing=\(isEditingList)"
+        }
+    }
+
+    private var canStartSourceOperation: Bool {
+        !viewModel.isUpdatingSubscriptions && !viewModel.isImporting && viewModel.importPreview == nil
+    }
+
+    private func finishSourcePresentation() {
+        onImportPresentationChanged(false)
+        onImportDismissed()
+    }
+
+    private func openFeed(for source: SourceSummary, quick: Bool) {
+        guard canStartSourceOperation else { showToast("请先完成当前书源操作"); return }
+        feedRequest = SourceFeedRequest(source: source, feeds: viewModel.subscriptionFeeds, quick: quick)
+    }
+
+    private func sourceList(_ snapshot: ListSnapshot, linked: Set<String>) -> some View {
                 // 宽屏上过滤栏与列表一起限制宽度并居中；手机上无变化。
                 VStack(spacing: 0) {
                     SiteManagerFilterPanel(
@@ -68,7 +161,7 @@ struct SiteManagerReplicaView: View {
                         ),
                         searchText: $searchText,
                         isEditingList: isEditingList,
-                        selectedCount: selectedSourceIDs.count,
+                        selectedCount: snapshot.filteredSources.reduce(0) { $0 + (selectedSourceIDs.contains($1.id) ? 1 : 0) },
                         onExitEditing: {
                             withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
                                 isEditingList = false
@@ -86,6 +179,7 @@ struct SiteManagerReplicaView: View {
                             selectedSourceIDs: selectedSourceIDs,
                             pinnedTopIDs: pinnedTopIDs,
                             searchFailingAliases: viewModel.searchFailingAliases,
+                            subscribedAliases: linked,
                             bottomPadding: siteListBottomPadding,
                             onTap: { summary in
                                 guard selectedDetailSource == nil else { return }
@@ -102,15 +196,11 @@ struct SiteManagerReplicaView: View {
                                     }
                                 }
                             },
-                            onToggleTop: { source in
-                                toggleToTop(for: source)
-                            },
+                            onManage: { managingSource = $0 },
                             onShare: { source in
                                 exportSources([source])
                             },
-                            onDelete: { source in
-                                requestDelete(sources: [source], title: "删除站点")
-                            },
+                            onUpdate: { openFeed(for: $0, quick: true) },
                             onToggleSelection: { source in
                                 toggleSelection(for: source)
                             }
@@ -118,28 +208,9 @@ struct SiteManagerReplicaView: View {
                     }
                 }
                 .appReadableListWidth()
-            }
-            // 撑满整屏并顶部对齐：空列表时内容高度不足，ZStack(alignment: .bottom)
-            // 会把整个 VStack 压到屏幕下半部分，顶栏跑到屏幕中间。
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .onAppear { presentExternalImportPreviewIfPending() }
-            .onChangeCompat(of: viewModel.isExternalImportPreviewPending) { _ in presentExternalImportPreviewIfPending() }
-            .sheet(isPresented: $isImportPresented, onDismiss: {
-                importDraft.cancel()
-                viewModel.cancelImportPreview()
-                onImportPresentationChanged(false)
-                onImportDismissed()
-            }) {
-                SourceImportSheet(viewModel: viewModel, draft: importDraft)
-                    .onAppear { onImportPresentationChanged(true) }
-            }
-            .onDisappear { onImportPresentationChanged(false) }
-            .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
+    }
 
-            .sheet(isPresented: $isCheckSheetPresented) {
-                SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
-            }
-
+    @ViewBuilder private func overlays(_ snapshot: ListSnapshot) -> some View {
             if isEditingList {
                 SiteListBatchActionBar(
                     selectedCount: snapshot.filteredSources.reduce(0) { count, source in
@@ -166,7 +237,7 @@ struct SiteManagerReplicaView: View {
                 .transition(.appMoveFade(edge: .bottom))
             }
 
-            if !isImportPresented, let progress = viewModel.importProgress {
+            if !isImportPresented, feedRequest == nil, let progress = viewModel.subscriptionProgress ?? viewModel.importProgress {
                 ProgressView(progress)
                     .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     .padding(.bottom, 26)
@@ -181,10 +252,10 @@ struct SiteManagerReplicaView: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
-        }
-        .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: isEditingList)
-        .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: viewModel.sourceCheckProgress != nil)
-        .hidesNavigationBarCompat()
+    }
+
+    private func managementDialogs<Content: View>(_ content: Content) -> some View {
+        content
         .confirmationDialog(
             "禁用搜索屡次失败的站点",
             isPresented: $isDisableSearchFailingConfirmPresented,
@@ -271,19 +342,6 @@ struct SiteManagerReplicaView: View {
                     .transition(.appMoveFade(edge: .bottom))
             }
         }
-        .task { await viewModel.loadSources() }
-        .task(id: searchText) {
-            let query = searchText
-            if !query.isEmpty {
-                do { try await Task.sleep(nanoseconds: 250_000_000) }
-                catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            appliedSearchText = query
-        }
-        .pageLifecycleLog("SiteManagerReplicaView") {
-            "filter=\(filterState.rawValue) displayed=\(snapshot.displayedSiteCount) sources=\(viewModel.sources.count) editing=\(isEditingList)"
-        }
     }
 
     private struct ListSnapshot {
@@ -342,15 +400,17 @@ struct SiteManagerReplicaView: View {
     }
 
     @ViewBuilder
-    private var siteMoreMenuContent: some View {
-        Button {
-            Task { await viewModel.updateAllSubscriptions() }
-        } label: {
-            Label("一键更新全部订阅", systemImage: "arrow.clockwise.circle")
-        }
-        .disabled(viewModel.isImporting || viewModel.importPreview != nil)
+    private var subscriptionMenu: some View {
+        Button { Task { await viewModel.checkAllSubscriptions() } } label: {
+            Label("检查全部订阅", systemImage: "arrow.clockwise")
+        }.disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)
+        Button { confirmUpdateAll = true } label: {
+            Label("更新全部订阅", systemImage: "arrow.down.circle")
+        }.disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)
         .accessibilityIdentifier("source.subscriptions.updateAll")
+    }
 
+    @ViewBuilder private var siteMoreMenuContent: some View {
         Button {
             exportActionTargets()
         } label: {
@@ -459,8 +519,8 @@ struct SiteManagerReplicaView: View {
 
     private func invertEnabledForTargets() {
         let targets: [SourceSummary]
-        if isEditingList && !selectedSourceIDs.isEmpty {
-            targets = viewModel.sources.filter { selectedSourceIDs.contains($0.id) }
+        if isEditingList {
+            targets = selectedRealSources
         } else {
             targets = Array(listSnapshot.filteredSources)
         }

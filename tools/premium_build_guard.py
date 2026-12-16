@@ -55,7 +55,8 @@ def validate_archive(path, channel):
         raise ValueError("Expected an .app bundle or .xcarchive")
     with (app / "Info.plist").open("rb") as source:
         info = plistlib.load(source)
-    if info.get("CFBundleIdentifier") != "com.mantou.mtsk":
+    expected_id = "com.baili.yy" if channel == "self-signed" else "com.mantou.mtsk"
+    if info.get("CFBundleIdentifier") != expected_id:
         raise ValueError("Unexpected application bundle identifier")
     if info.get("MTSKBuildChannel") != channel:
         raise ValueError(f"Archive is not a {channel} build; refusing export")

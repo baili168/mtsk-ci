@@ -13,6 +13,9 @@ private struct SiteManagerBackButton: View {
 struct SiteManagerHeader<MenuContent: View>: View {
     let totalCount: Int
     let enabledCount: Int
+    var showingSubscriptions = false
+    var subscriptionCount = 0
+    var linkedCount = 0
     let onImport: () -> Void
     @ViewBuilder let moreMenu: () -> MenuContent
 
@@ -25,26 +28,26 @@ struct SiteManagerHeader<MenuContent: View>: View {
             },
             center: {
                 VStack(spacing: 1) {
-                    Text("站点")
+                    Text("书源管理")
                         .font(AppTypography.topBarTitle)
                         .foregroundStyle(InkPaper.primaryStyle)
-                    Text("共 \(totalCount) 个 · 已启用 \(enabledCount)")
+                    Text(showingSubscriptions ? "\(subscriptionCount) 个订阅 · 关联 \(linkedCount) 个书源" : "共 \(totalCount) 个 · 已启用 \(enabledCount)")
                         .appFont(size: 11)
                         .foregroundStyle(InkPaper.tertiaryStyle)
                         .monospacedDigit()
                 }
                 .lineLimit(1)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("站点 (\(totalCount))")
-                .accessibilityValue("已启用 \(enabledCount)")
+                .accessibilityLabel("书源管理")
+                .accessibilityValue(showingSubscriptions ? "\(subscriptionCount) 个订阅" : "共 \(totalCount) 个，已启用 \(enabledCount)")
                 .accessibilityAddTraits(.isHeader)
                 .allowsHitTesting(false)
             },
             trailing: {
                 HStack(spacing: AppSpacing.xSmall) {
                     AppTopBarIconButton(
-                        systemImage: "square.and.arrow.down",
-                        accessibilityLabel: "导入书源",
+                        systemImage: showingSubscriptions ? "plus" : "square.and.arrow.down",
+                        accessibilityLabel: showingSubscriptions ? "添加书源订阅" : "导入书源",
                         accessibilityIdentifier: "source.import.button",
                         action: onImport
                     )

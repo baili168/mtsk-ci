@@ -16,6 +16,7 @@ struct SourceBatchImport {
     private struct Document {
         let label: String
         let json: Data
+        let inputAddress: String?
         let subscription: SourceSubscriptionImport?
         let aliases: [String: String] // Selection key -> original alias within this document.
     }
@@ -23,9 +24,10 @@ struct SourceBatchImport {
     private var documents: [Document] = []
     private(set) var warnings: [String] = []
     private(set) var preview = SourceImportPreview(items: [])
+    private(set) var subscriptionFailure = "未识别到有效的书源文件，请检查更新地址。"
 
     /// Split on Character, not CharacterSet: CRLF is one newline. Keep empty lines for numbering.
-    private static func links(in input: String, scanned: Set<String>) async throws -> [Input] {
+    private static func links(in input: String, scanned: Set<String>, subscribeAll: Bool) async throws -> [Input] {
         var seen = Set<String>()
         var links: [Input] = []
         for (index, part) in input.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).enumerated() {
@@ -39,15 +41,16 @@ struct SourceBatchImport {
             }
             guard seen.insert(address).inserted else { continue }
             links.append(Input(number: index + 1, label: label, url: url,
-                               subscription: scanned.contains(address) ? .subscribe(address) : nil))
+                               subscription: subscribeAll || scanned.contains(address) ? .subscribe(address) : nil))
         }
         return links
     }
 
     @MainActor
     static func prepare(_ input: String, using importer: ImportSourcesUseCase, scanned: Set<String> = [],
+                        subscribeAll: Bool = false,
                         download: Download, progress: (String) -> Void) async throws -> Self {
-        let inputs = try await links(in: input, scanned: scanned)
+        let inputs = try await links(in: input, scanned: scanned, subscribeAll: subscribeAll)
         return try await prepareLinks(inputs, using: importer, download: download, progress: progress)
     }
 
@@ -55,7 +58,7 @@ struct SourceBatchImport {
     static func prepareUpdate(_ feed: SourceSubscription, using importer: ImportSourcesUseCase,
                               download: Download, progress: (String) -> Void) async throws -> Self {
         guard let address = SourceSubscription.address(for: feed.address), let url = URL(string: address) else {
-            throw ReaderError.invalidSource("订阅地址无效，请重新扫码。")
+            throw ReaderError.invalidSource("订阅地址无效，请更换更新地址。")
         }
         let input = Input(number: 1, label: "书源订阅", url: url, subscription: .refresh(feed))
         return try await prepareLinks([input], using: importer, download: download, progress: progress)
@@ -107,21 +110,25 @@ struct SourceBatchImport {
                 // An empty extension lets the existing decoder also try XBS on download endpoints.
                 let json = try await importer.decodeImportPayload(rawData: data, fileExtension: url.pathExtension.lowercased())
                 try Task.checkCancellation()
-                var preview = try await importer.previewImport(decodedJSON: json)
+                var preview: SourceImportPreview
                 try Task.checkCancellation()
                 if case .refresh(let feed) = input.subscription {
+                    preview = try await importer.previewImport(decodedJSON: json, refreshing: feed)
                     let eligible = preview.items.filter(feed.includes)
                     // Two remote rows resolving to one local alias have no deterministic winner.
                     let counts = Dictionary(grouping: eligible, by: \.alias)
                     let owned = eligible.filter { counts[$0.alias]?.count == 1 }
                     guard !owned.isEmpty else {
-                        batch.warnings.append("没有匹配的已订阅书源，原书源已保留。")
+                        batch.subscriptionFailure = "没有唯一匹配的已订阅书源，原书源已保留。"
+                        batch.warnings.append(batch.subscriptionFailure)
                         continue
                     }
                     if owned.count < feed.members.count {
                         batch.warnings.append("有 \(feed.members.count - owned.count) 个订阅书源缺失、无效或重复，已保留原配置。")
                     }
                     preview = SourceImportPreview(items: owned, skipped: preview.skipped)
+                } else {
+                    preview = try await importer.previewImport(decodedJSON: json)
                 }
                 if preview.replacementRules != nil && inputs.count > 1 {
                     batch.warnings.append("\(input.label)：包含替换规则，请单独导入。")
@@ -150,7 +157,8 @@ struct SourceBatchImport {
                                        sourceUrl: item.sourceUrl, status: item.status, inputAlias: key, format: item.format))
                 }
                 batch.documents.append(Document(label: input.label, json: json,
-                                                subscription: preview.replacementRules == nil ? input.subscription : nil,
+                                                 inputAddress: url.isFileURL ? nil : url.absoluteString,
+                                                 subscription: preview.replacementRules == nil ? input.subscription : nil,
                                                 aliases: aliases))
                 if inputs.count == 1 {
                     batch.preview = preview
@@ -160,6 +168,12 @@ struct SourceBatchImport {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
+                if case ReaderError.networkFailure(let reason) = error {
+                    // Only the transport's fixed messages, not an arbitrary nested error/URL.
+                    if reason == "下载失败，请检查网络或链接。" || reason.hasPrefix("URL 请求失败（HTTP ") {
+                        batch.subscriptionFailure = reason
+                    }
+                }
                 batch.warnings.append("\(input.label)：导入失败：\(error.localizedDescription)")
             }
         }
@@ -176,11 +190,100 @@ struct SourceBatchImport {
         })
     }
 
+    func importAddresses(for selected: Set<String>) -> Set<String> {
+        Set(documents.compactMap { document in
+            if case .refresh = document.subscription { return nil }
+            return selected.isDisjoint(with: document.aliases.keys) ? nil : document.inputAddress
+        })
+    }
+
+    var subscriptionHint: String? {
+        guard preview.replacementRules == nil else { return nil }
+        let retained = documents.filter { if case .subscribe = $0.subscription { return true }; return false }
+        guard !retained.isEmpty else {
+            return documents.contains { $0.inputAddress != nil && $0.subscription == nil } ? "仅导入一次，不保留更新地址。" : nil
+        }
+        return retained.count == documents.count ? "仅为确认导入的书源保留更新地址。" : "仅为来自扫码地址的已选书源保留更新地址。"
+    }
+
+    /// A selection is keyed by document + original input key, never the display name.
+    /// Do not disclose the old or new signed URL in a dialog or debug description.
+    func subscriptionConflicts(for selected: Set<String>, feeds: [SourceSubscription]) -> (blocked: String?, consent: String?) {
+        var owners: [String: String] = [:]
+        for feed in feeds { for alias in feed.members.keys { owners[alias] = feed.address } }
+        var addresses: [String: String] = [:]
+        for document in documents {
+            guard let address = document.subscription?.address else { continue }
+            for key in document.aliases.keys where selected.contains(key) { addresses[key] = address }
+        }
+        var changes = Set<String>(), removals = Set<String>()
+        for item in preview.items where selected.contains(item.selectionAlias) && item.status != .new {
+            guard let old = owners[item.alias] else { continue }
+            if let address = addresses[item.selectionAlias] {
+                if address != old { changes.insert(item.alias) }
+            } else if item.status == .update {
+                removals.insert(item.alias)
+            }
+        }
+        let blocked = changes.isEmpty ? nil : "\(changes.count) 个书源已有其他更新来源。请取消勾选，或从书源左滑菜单修改更新地址。"
+        let consent = removals.isEmpty ? nil : "\(removals.count) 个书源将被覆盖并解除原更新关联。确定继续导入吗？"
+        return (blocked, consent)
+    }
+
+    /// A binding operation is deliberately stricter than refreshing an existing
+    /// XBS subscription: the same native key from a new publisher is not proof of identity.
+    func matchingBindings(for targets: [String: SourceSummary]) throws -> [String: String] {
+        guard documents.count == 1, !targets.isEmpty, preview.replacementRules == nil else {
+            throw ReaderError.invalidSource(subscriptionFailure)
+        }
+        var result: [String: String] = [:]
+        for item in preview.items where item.status != .new {
+            guard let local = targets[item.alias] else { continue }
+            let remoteURL = item.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard result[item.alias] == nil, (local.format == .xiangse) == (item.format == .xiangse),
+                  !remoteURL.isEmpty, local.sourceURL.trimmingCharacters(in: .whitespacesAndNewlines) == remoteURL else {
+                throw ReaderError.invalidSource("存在重复或站点不匹配的书源，未更改更新地址。")
+            }
+            result[item.alias] = item.format == .xiangse ? item.selectionAlias : ""
+        }
+        guard result.count == targets.count else {
+            throw ReaderError.invalidSource("新地址仅匹配 \(result.count)/\(targets.count) 个书源，未更改更新地址。")
+        }
+        return result
+    }
+
+    var checkedSubscription: SourceSubscription? {
+        guard documents.count == 1, case .refresh(let snapshot) = documents[0].subscription else { return nil }
+        return snapshot
+    }
+
+    func isUpdate(for feed: SourceSubscription) -> Bool {
+        guard let snapshot = checkedSubscription else { return false }
+        return snapshot.id == feed.id && snapshot.feedID == feed.feedID && snapshot.address == feed.address && snapshot.members == feed.members
+    }
+
     struct UpdateSummary {
         var updated = 0
         var unchanged = 0
         var failed = 0
         var message: String { "订阅书源更新 \(updated) 个，未变化 \(unchanged) 个，失败 \(failed) 个" }
+    }
+
+    /// Only commit changed rows of this particular preview. The repository checks
+    /// ownership and member versions again before touching any rule or chapter cache.
+    @MainActor
+    func applyUpdate(for feed: SourceSubscription, using importer: ImportSourcesUseCase) async throws -> UpdateSummary {
+        guard isUpdate(for: feed) else { throw ReaderError.invalidSource("订阅范围已变更，请重新检查。") }
+        let changes = Set(preview.items.filter { $0.status == .update }.map(\.selectionAlias))
+        var result = UpdateSummary()
+        if !changes.isEmpty {
+            let report = try await confirm(changes, using: importer)
+            result.updated = report.updatedCount
+            result.failed = report.failedCount
+        }
+        result.unchanged = preview.items.count - result.failed - result.updated
+        result.failed += feed.members.count - preview.items.count
+        return result
     }
 
     /// Serial downloads bound memory to one decoded feed. Only confirmed, still-owned rows reach commit.
@@ -193,16 +296,10 @@ struct SourceBatchImport {
             progress("正在更新订阅 \(index + 1)/\(feeds.count)")
             do {
                 let batch = try await prepareUpdate(feed, using: importer, download: download, progress: { _ in })
-                let changes = Set(batch.preview.items.filter { $0.status == .update }.map(\.selectionAlias))
-                var updated = 0, failed = 0
-                if !changes.isEmpty {
-                    let report = try await batch.confirm(changes, using: importer)
-                    updated = report.updatedCount
-                    failed = report.failedCount
-                }
-                result.failed += feed.members.count - batch.preview.items.count + failed
-                result.updated += updated
-                result.unchanged += batch.preview.items.count - failed - updated
+                let next = try await batch.applyUpdate(for: feed, using: importer)
+                result.failed += next.failed
+                result.updated += next.updated
+                result.unchanged += next.unchanged
             } catch {
                 result.failed += feed.members.count
             }

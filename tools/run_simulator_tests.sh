@@ -20,6 +20,11 @@ case "$MODE" in
            -only-testing:mtskTests/ChapterBodyTitleTests -only-testing:mtskTests/ThemeLoginStatusTests
            -only-testing:mtskTests/ReaderSourceSwitchTests -only-testing:mtskUITests/ReaderSourceSwitchUITests
            -only-testing:mtskTests/ReaderSourceCompatibilityTests -only-testing:mtskUITests/CatalogShareImportUITests
+           -only-testing:mtskTests/SourceSubscriptionTests -only-testing:mtskTests/SourceBatchImportTests
+           -only-testing:mtskTests/SourceMutationIsolationTests -only-testing:mtskTests/FeedBindingTests
+           -only-testing:mtskTests/FeedUpdateTests -only-testing:mtskUITests/SourceFeedsUITests
+           -only-testing:mtskUITests/SourceImportSmokeTests -only-testing:mtskUITests/SourceDetailNavigationUITests
+           -only-testing:mtskUITests/HomeShareJSONUITests
            -only-testing:mtskTests/VideoPlaybackTests -only-testing:mtskTests/MediaDetailCatalogTests
            -only-testing:mtskUITests/VideoCatalogUITests)
     ;;

@@ -154,6 +154,11 @@ final class SourceLibraryViewModel: ObservableObject {
     @Published private(set) var importPreview: SourceImportPreview?
     @Published private(set) var importWarnings: [String] = []
     @Published private(set) var importProgress: String?
+    @Published private(set) var subscriptionFeeds: [SourceSubscription] = []
+    @Published private(set) var subscriptionProgress: String?
+    var isUpdatingSubscriptions: Bool { subscriptionProgress != nil }
+    private var feedReadRevision: UInt64 = 0
+    private var bindingPreview: (address: String, members: [String: String], updates: [String: Date])?
     /// 从别的 App 打开的书源文件、`mtsk://import` 链接解析出预览后置为 true：站点管理页据此弹出确认，
     /// 弹出后清掉。预览在站点管理页出现之前或之后完成都能接住（见 `SiteManagerReplicaView`）。
     @Published var isExternalImportPreviewPending = false
@@ -204,6 +209,7 @@ final class SourceLibraryViewModel: ObservableObject {
     private let mirrorStore: SourceMirrorStore
     private var cancellables = Set<AnyCancellable>()
     private var pendingImportPayload: SourceBatchImport?
+    private let subscriptionDownload: SourceBatchImport.Download
     // A cancelled request may outlive its sheet, e.g. while Files is coordinating a read.
     private var preparingID: UUID?
     var isCommittingImport: Bool { isImporting && preparingID == nil }
@@ -219,8 +225,10 @@ final class SourceLibraryViewModel: ObservableObject {
         sourceCheckService: SourceCheckService,
         checkCoordinator: SourceCheckCoordinator,
         healthStore: SourceSearchHealthStore = .shared,
-        mirrorStore: SourceMirrorStore = .shared
+        mirrorStore: SourceMirrorStore = .shared,
+        subscriptionDownload: SourceBatchImport.Download? = nil
     ) {
+        self.subscriptionDownload = subscriptionDownload ?? Self.downloadImport
         self.importSourcesUseCase = importSourcesUseCase
         self.sourceRepository = sourceRepository
         self.logger = logger
@@ -298,6 +306,7 @@ final class SourceLibraryViewModel: ObservableObject {
                 notice = nil
             }
             await checkCoordinator.refreshResumable()
+            await reloadSubscriptions()
         } catch {
             if !sources.isEmpty {
                 sources = []
@@ -500,6 +509,7 @@ final class SourceLibraryViewModel: ObservableObject {
             .filter { $0.count >= 2 }
         do {
             try await sourceRepository.deleteSources(targets.map(\.alias))
+            await reloadSubscriptions()
             presentSuccess(targets.count == 1
                 ? "已删除书源：\(targets[0].name)"
                 : "已删除 \(targets.count) 个书源")
@@ -658,6 +668,7 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     func importCurrentText() async {
+        guard !isImporting, !isUpdatingSubscriptions else { return }
         clearFeedback()
         let trimmed = importText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -690,6 +701,7 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     func importFile(at url: URL) async {
+        guard !isImporting, !isUpdatingSubscriptions else { return }
         clearFeedback()
         isImporting = true
         defer { isImporting = false }
@@ -712,12 +724,21 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    func importFromURL(_ urlString: String, scanned: Set<String> = []) async {
-        await importFromURL(urlString, scanned: scanned, download: Self.downloadImport)
+    func importFromURL(_ urlString: String, scanned: Set<String> = [], subscribeAll: Bool = false) async {
+        await importFromURL(urlString, scanned: scanned, subscribeAll: subscribeAll, download: subscriptionDownload)
     }
 
     private static let downloadImport: SourceBatchImport.Download = { url in
         #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-ui-testing"), args.contains("-ui-test-source-feeds"),
+           url.scheme == "https", url.host == "feed.invalid", ["/one", "/two"].contains(url.path),
+           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+            let prefix = url.path == "/two" ? "新版" : "订阅"
+            let rows = [["bookSourceName": prefix + "甲", "bookSourceUrl": "https://books.invalid/a"],
+                        ["bookSourceName": prefix + "乙", "bookSourceUrl": "https://books.invalid/b"]]
+            return (try JSONSerialization.data(withJSONObject: rows), response)
+        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue"), url.host == "queue-fail.invalid" {
             try await Task.sleep(nanoseconds: 3_000_000_000)
             throw URLError(.cannotConnectToHost)
@@ -737,10 +758,11 @@ final class SourceLibraryViewModel: ObservableObject {
         return try await URLSession.shared.data(for: request)
     }
 
-    func importFromURL(_ urlString: String, scanned: Set<String> = [], download: SourceBatchImport.Download) async {
+    func importFromURL(_ urlString: String, scanned: Set<String> = [], subscribeAll: Bool = false,
+                       download: SourceBatchImport.Download) async {
         await prepareBatch { progress in
             try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, scanned: scanned,
-                                                download: download, progress: progress)
+                                                subscribeAll: subscribeAll, download: download, progress: progress)
         }
     }
 
@@ -748,36 +770,201 @@ final class SourceLibraryViewModel: ObservableObject {
         try await sourceRepository.database.sourceSubscriptions()
     }
 
-    func unsubscribe(_ feed: SourceSubscription) async throws {
-        try await sourceRepository.database.removeSourceSubscription(feed)
-    }
+    // MARK: - Subscription maintenance (never occupies the shared import preview)
 
-    func previewUpdate(_ feed: SourceSubscription) async {
-        await prepareBatch { progress in
-            try await SourceBatchImport.prepareUpdate(feed, using: importSourcesUseCase,
-                                                      download: Self.downloadImport, progress: progress)
-        }
-    }
-
-    func updateAllSubscriptions() async {
-        guard !isImporting, importPreview == nil else { return }
-        clearFeedback()
-        isImporting = true
-        defer { isImporting = false; importProgress = nil }
+    func reloadSubscriptions() async {
+        feedReadRevision &+= 1
+        let revision = feedReadRevision
         do {
-            let feeds = try await subscriptions()
-            guard !feeds.isEmpty else {
-                presentWarning("还没有订阅，请在导入页扫码并确认导入书源。")
-                return
-            }
-            let result = await SourceBatchImport.updateAll(feeds, using: importSourcesUseCase,
-                                                           download: Self.downloadImport) { self.importProgress = $0 }
-            if result.updated > 0 { await loadSources() }
-            if result.failed > 0 { presentWarning(result.message) }
-            else { presentSuccess(result.message) }
+            let values = try await subscriptions()
+            guard revision == feedReadRevision else { return }
+            subscriptionFeeds = values
         } catch {
-            presentFailure("无法读取书源订阅，请稍后重试。")
+            if revision == feedReadRevision { presentFailure("无法读取书源订阅，请稍后重试。") }
         }
+    }
+
+    private func startSubscriptionOperation(_ title: String) throws {
+        try Task.checkCancellation()
+        guard !isUpdatingSubscriptions, !isImporting, importPreview == nil else {
+            throw ReaderError.storageFailure("有其他导入或订阅操作正在进行，请稍后重试。")
+        }
+        subscriptionProgress = title
+    }
+
+    func unsubscribe(_ feed: SourceSubscription) async throws {
+        try await changeSubscription("正在取消订阅…") {
+            try await sourceRepository.database.removeSourceSubscription(feed)
+        }
+    }
+
+    func detachSubscription(_ feed: SourceSubscription, alias: String) async throws {
+        try await changeSubscription("正在解除更新关联…") {
+            try await sourceRepository.database.removeSourceBinding(feed, alias: alias)
+        }
+    }
+
+    private func changeSubscription(_ title: String, operation: () async throws -> Void) async throws {
+        try startSubscriptionOperation(title)
+        defer { subscriptionProgress = nil }
+        do { try await operation() }
+        catch {
+            await reloadSubscriptions()
+            throw ReaderError.storageFailure("无法修改订阅，原关联已保留。请刷新后重试。")
+        }
+        await reloadSubscriptions()
+    }
+
+    func previewSubscriptionBinding(address: String, aliases: Set<String>) async throws -> [String: String] {
+        try startSubscriptionOperation("正在检查更新地址…")
+        defer { subscriptionProgress = nil }
+        bindingPreview = nil
+        guard let address = SourceSubscription.address(for: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              !aliases.isEmpty else { throw ReaderError.invalidSource("请指定书源并输入有效的更新地址。") }
+        let local: [SourceSummary]
+        do { local = try await sourceRepository.fetchSummaries() }
+        catch { throw ReaderError.storageFailure("无法读取本地书源，请刷新后重试。") }
+        let targets = Dictionary(local.filter { aliases.contains($0.alias) }.map { ($0.alias, $0) }, uniquingKeysWith: { first, _ in first })
+        guard targets.count == aliases.count else { throw ReaderError.invalidSource("书源已变更，请重新选择。") }
+        let batch = try await SourceBatchImport.prepare(address, using: importSourcesUseCase,
+                                                        download: subscriptionDownload, progress: { _ in })
+        try Task.checkCancellation()
+        let members = try batch.matchingBindings(for: targets)
+        bindingPreview = (address, members, targets.mapValues(\.updatedAt))
+        return members
+    }
+
+    func bindSubscription(_ old: SourceSubscription?, address: String, members: [String: String]) async throws {
+        guard let pending = bindingPreview, pending.members == members,
+              pending.address == SourceSubscription.address(for: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              old == nil || old?.members == members else {
+            throw ReaderError.invalidSource("更新地址或目标书源已改变，请重新检查后再保存。")
+        }
+        try await changeSubscription("正在保存更新地址…") {
+            bindingPreview = nil
+            try await sourceRepository.database.rebindSourceSubscription(old, to: pending.address,
+                                                                          members: members, expectedUpdates: pending.updates)
+        }
+    }
+
+    private func currentSubscription(_ selection: SourceSubscription) async throws -> SourceSubscription {
+        let feeds: [SourceSubscription]
+        do { feeds = try await subscriptions() }
+        catch { throw ReaderError.storageFailure("无法读取订阅，请刷新后重试。") }
+        if let latest = feeds.first(where: { $0.id == selection.id && $0.feedID == selection.feedID && $0.address == selection.address }) {
+            if latest.members == selection.members { return latest }
+            if selection.members.count == 1, let alias = selection.members.keys.first,
+               let target = latest.scoped(to: alias), target.members == selection.members { return target }
+        }
+        throw ReaderError.invalidSource("订阅已变更，请重新选择。")
+    }
+
+    /// Keep the original DB snapshot in the document through confirmation. A later
+    /// request cannot broaden the selection or apply a stale download to a new owner.
+    private func inspectSubscription(_ feed: SourceSubscription) async throws -> SourceBatchImport {
+        let batch = try await SourceBatchImport.prepareUpdate(feed, using: importSourcesUseCase,
+                                                              download: subscriptionDownload, progress: { _ in })
+        try Task.checkCancellation()
+        guard !batch.preview.items.isEmpty, batch.isUpdate(for: feed) else {
+            try? await sourceRepository.database.recordSubscriptionCheck(feed, available: nil, updated: false,
+                                                                         error: batch.subscriptionFailure)
+            throw ReaderError.invalidSource(batch.subscriptionFailure)
+        }
+        return batch
+    }
+
+    private func finishCheck(_ batch: SourceBatchImport, feed: SourceSubscription,
+                             result: SourceBatchImport.UpdateSummary? = nil) async throws {
+        let failed = result?.failed ?? (feed.members.count - batch.preview.items.count)
+        let reason = failed > 0 ? "\(failed) 个书源缺失、重复或无法更新，已保留本地规则。" : nil
+        let available: Int? = result == nil ? batch.preview.updateCount : (failed > 0 ? nil : 0)
+        do {
+            try await sourceRepository.database.recordSubscriptionCheck(feed, available: available,
+                                                                        updated: (result?.updated ?? 0) > 0, error: reason)
+        } catch { throw ReaderError.storageFailure("无法保存订阅状态，请刷新后重新检查。") }
+    }
+
+    func checkSubscription(_ feed: SourceSubscription) async throws -> SourceBatchImport {
+        try startSubscriptionOperation("正在检查订阅…")
+        defer { subscriptionProgress = nil }
+        do {
+            let current = try await currentSubscription(feed)
+            let batch = try await inspectSubscription(current)
+            try await finishCheck(batch, feed: current)
+            await reloadSubscriptions()
+            return batch
+        } catch {
+            await reloadSubscriptions()
+            throw error
+        }
+    }
+
+    private func applyCheckedSubscription(_ batch: SourceBatchImport, feed: SourceSubscription) async throws -> SourceBatchImport.UpdateSummary {
+        let result: SourceBatchImport.UpdateSummary
+        do { result = try await batch.applyUpdate(for: feed, using: importSourcesUseCase) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            let message = "订阅更新失败，请重新检查。"
+            try? await sourceRepository.database.recordSubscriptionCheck(feed, available: nil, updated: false, error: message)
+            throw ReaderError.storageFailure(message)
+        }
+        try await finishCheck(batch, feed: feed, result: result)
+        return result
+    }
+
+    func applySubscriptionUpdate(_ batch: SourceBatchImport, feed: SourceSubscription) async throws -> String {
+        try startSubscriptionOperation("正在更新书源…")
+        defer { subscriptionProgress = nil }
+        guard batch.isUpdate(for: feed), let original = batch.checkedSubscription else {
+            throw ReaderError.invalidSource("订阅范围已变化，请重新检查。")
+        }
+        do {
+            let result = try await applyCheckedSubscription(batch, feed: original)
+            if result.updated > 0 { await loadSources() } else { await reloadSubscriptions() }
+            if result.updated == 0, result.failed > 0 { throw ReaderError.storageFailure("未能更新书源，原规则已保留。请重新检查。") }
+            return result.message
+        } catch {
+            await reloadSubscriptions()
+            throw error
+        }
+    }
+
+    func checkAllSubscriptions() async { await processAllSubscriptions(apply: false) }
+    func updateAllSubscriptions() async { await processAllSubscriptions(apply: true) }
+
+    private func processAllSubscriptions(apply: Bool) async {
+        let title = apply ? "正在更新订阅" : "正在检查订阅"
+        do { try startSubscriptionOperation(title) } catch { return }
+        defer { subscriptionProgress = nil }
+        clearFeedback()
+        let feeds: [SourceSubscription]
+        do { feeds = try await subscriptions() }
+        catch { presentFailure("无法读取书源订阅，请稍后重试。"); return }
+        guard !feeds.isEmpty else { presentWarning("还没有书源订阅，请先添加更新地址。"); return }
+        var summary = SourceBatchImport.UpdateSummary()
+        for (index, feed) in feeds.enumerated() {
+            if Task.isCancelled { break }
+            subscriptionProgress = "\(title) \(index + 1)/\(feeds.count)"
+            do {
+                let batch = try await inspectSubscription(feed)
+                if apply {
+                    let result = try await applyCheckedSubscription(batch, feed: feed)
+                    summary.updated += result.updated
+                    summary.unchanged += result.unchanged
+                    summary.failed += result.failed
+                } else {
+                    try await finishCheck(batch, feed: feed)
+                    summary.updated += batch.preview.updateCount
+                    summary.unchanged += batch.preview.unchangedCount
+                    summary.failed += feed.members.count - batch.preview.items.count
+                }
+            } catch is CancellationError { break }
+            catch { summary.failed += feed.members.count }
+        }
+        if apply, summary.updated > 0 || summary.failed > 0 { await loadSources() } else { await reloadSubscriptions() }
+        guard !Task.isCancelled else { return }
+        let message = apply ? summary.message : "可更新 \(summary.updated) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
+        if summary.failed > 0 { presentWarning(message) } else { presentSuccess(message) }
     }
 
     private func prepareBatch(_ prepare: (_ progress: (String) -> Void) async throws -> SourceBatchImport) async {
@@ -801,6 +988,9 @@ final class SourceLibraryViewModel: ObservableObject {
                 presentFailure(importWarnings.count == 1 ? importWarnings[0] : "没有可导入的书源，请检查文件或链接。")
                 return
             }
+            // Includes imports received before the manager's first list load.
+            await reloadSubscriptions()
+            guard preparingID == id, !Task.isCancelled else { return }
             pendingImportPayload = batch
             importReport = nil
             importPreview = batch.preview
@@ -820,8 +1010,26 @@ final class SourceLibraryViewModel: ObservableObject {
         pendingImportPayload?.scannedAddresses(for: aliases) ?? []
     }
 
-    func confirmImportPreview(selectedAliases: Set<String>) async {
+    func selectedImportAddresses(_ aliases: Set<String>) -> Set<String> {
+        pendingImportPayload?.importAddresses(for: aliases) ?? []
+    }
+
+    var importPreviewSubscriptionHint: String? { pendingImportPayload?.subscriptionHint }
+
+    func importSubscriptionConflictMessage(for aliases: Set<String>) -> String? {
+        pendingImportPayload?.subscriptionConflicts(for: aliases, feeds: subscriptionFeeds).consent
+    }
+
+    func importSubscriptionBlockMessage(for aliases: Set<String>) -> String? {
+        pendingImportPayload?.subscriptionConflicts(for: aliases, feeds: subscriptionFeeds).blocked
+    }
+
+    func confirmImportPreview(selectedAliases: Set<String>, allowSubscriptionChange: Bool = false) async {
         guard !isImporting else { return }
+        guard !isUpdatingSubscriptions else {
+            presentFailure("正在处理书源订阅，请稍后再确认导入。")
+            return
+        }
         clearFeedback()
         guard !selectedAliases.isEmpty || importPreview?.replacementRules?.rules.isEmpty == false else {
             presentFailure("请至少选择一个书源。")
@@ -836,6 +1044,20 @@ final class SourceLibraryViewModel: ObservableObject {
         defer { isImporting = false }
 
         do {
+            let current = try await subscriptions()
+            let conflicts = pendingImportPayload.subscriptionConflicts(for: selectedAliases, feeds: current)
+            if let blocked = conflicts.blocked {
+                await reloadSubscriptions()
+                presentFailure(blocked)
+                return
+            }
+            if let conflict = conflicts.consent {
+                guard allowSubscriptionChange, conflict == importSubscriptionConflictMessage(for: selectedAliases) else {
+                    await reloadSubscriptions()
+                    presentFailure(conflict)
+                    return
+                }
+            }
             importReport = try await pendingImportPayload.confirm(selectedAliases, using: importSourcesUseCase)
             presentImportReport(importReport)
             clearPendingImportPreview()

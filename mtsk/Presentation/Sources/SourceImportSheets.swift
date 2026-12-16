@@ -36,21 +36,28 @@ struct SourceImportSheet: View {
     @ObservedObject var viewModel: SourceLibraryViewModel
     let draft: SourceImportDraft
     @State private var urlText: String
+    @State private var subscribeAll: Bool
 
-    init(viewModel: SourceLibraryViewModel, draft: SourceImportDraft) {
+    init(viewModel: SourceLibraryViewModel, draft: SourceImportDraft, subscribesByDefault: Bool = true) {
         self.viewModel = viewModel
         self.draft = draft
         _urlText = State(initialValue: draft.text)
+        _subscribeAll = State(initialValue: subscribesByDefault)
     }
     private enum InputSheet: String, Identifiable {
         case files, scanner
         var id: String { rawValue }
     }
+    private struct SubscriptionChange: Identifiable {
+        let id = UUID()
+        let message: String
+        let aliases: Set<String>
+        let preview: SourceImportPreview
+    }
+    @State private var pendingChange: SubscriptionChange?
     @State private var inputSheet: InputSheet?
     @State private var errorMessage: String?
     @State private var scanMessage: String?
-    @State private var subscriptions: [SourceSubscription] = []
-    @State private var removing: SourceSubscription?
     @FocusState private var editing: Bool
 
     var body: some View {
@@ -58,38 +65,20 @@ struct SourceImportSheet: View {
             if let preview = viewModel.importPreview {
                 SourceImportPreviewSheet(
                     preview: preview, isImporting: viewModel.isImporting,
+                    subscriptionHint: viewModel.importPreviewSubscriptionHint,
                     onCancel: cancelAndDismiss,
-                    onImport: { aliases in
-                        Task {
-                            errorMessage = nil
-                            let scanned = viewModel.selectedScanAddresses(aliases)
-                            await viewModel.confirmImportPreview(selectedAliases: aliases)
-                            if viewModel.importPreview == nil {
-                                if viewModel.importReport?.failedCount == 0 { draft.removeConfirmed(scanned) }
-                                dismiss()
-                            } else { errorMessage = viewModel.errorMessage }
-                        }
-                    }
+                    onImport: { confirmImport($0, preview: preview) }
                 ).disabled(viewModel.isImporting)
             } else {
                 importOptions
             }
         }
         .interactiveDismissDisabled(viewModel.isCommittingImport)
-        .task {
-            do { subscriptions = try await viewModel.subscriptions() }
-            catch { errorMessage = "无法读取书源订阅。" }
-        }
-        .alert(item: $removing) { feed in
-            Alert(title: Text("取消订阅？"), message: Text("已导入的书源将保留。"),
-                  primaryButton: .destructive(Text("取消订阅")) {
-                      Task {
-                          do {
-                              try await viewModel.unsubscribe(feed)
-                              subscriptions.removeAll { $0.id == feed.id }
-                          } catch { errorMessage = "取消订阅失败，请稍后重试。" }
-                      }
-                  }, secondaryButton: .cancel(Text("返回")))
+        .alert(item: $pendingChange) { change in
+            Alert(title: Text("解除原更新关联？"), message: Text(change.message),
+                  primaryButton: .destructive(Text("解除关联并导入")) {
+                      confirmImport(change.aliases, preview: change.preview, acceptedChange: change.message)
+                  }, secondaryButton: .cancel(Text("返回预览")))
         }
         .onChangeCompat(of: urlText) { draft.text = $0 }
         .safeAreaInset(edge: .top, spacing: 0) { feedback }
@@ -145,7 +134,7 @@ struct SourceImportSheet: View {
                     }
                     .buttonStyle(AppSecondaryButtonStyle())
                     HStack {
-                        Text("书源网址").font(.headline)
+                        Text("书源链接").font(.headline)
                         Spacer()
                         if !urlText.isEmpty {
                             Button("清空") { urlText = ""; draft.scanned.removeAll(); resetFeedback() }
@@ -166,13 +155,19 @@ struct SourceImportSheet: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .accessibilityLabel("书源网址，每行一个链接")
+                        .accessibilityLabel("书源链接，每行一个链接")
                         .accessibilityIdentifier("source.urlimport.field")
                     if let scanMessage { Text(scanMessage).font(.footnote).foregroundStyle(.secondary) }
-                    Text("确认导入后，扫码地址将保存在本机，仅更新已选书源。请只导入信任的书源。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if !subscriptions.isEmpty { subscriptionList }
-                    Text("支持 JSON、XBS 和 Legado 单文件 JS。解析后可逐项勾选。")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("导入后保留更新地址", isOn: $subscribeAll)
+                            .tint(XiangseStyle.accent)
+                            .accessibilityIdentifier("source.urlimport.subscribe")
+                        Text(subscribeAll
+                             ? "仅为选中的书源保存链接，以后可在「书源订阅」中更新。"
+                             : "仅导入一次，扫码和粘贴的链接都不会保存为更新地址。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("支持 JSON、XBS 和 Legado 单文件 JS。本地文件不绑定更新地址。请只导入信任的书源。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -188,7 +183,11 @@ struct SourceImportSheet: View {
                     .accessibilityIdentifier("source.import.cancel.button")
                 Button {
                     let input = urlText
-                    prepare { await viewModel.importFromURL(input, scanned: draft.scanned) }
+                    // Freeze the user's choice before starting asynchronous preparation.
+                    // An empty scan set is necessary to opt out of the legacy QR-only policy.
+                    let subscribe = subscribeAll
+                    let scanned: Set<String> = subscribe ? draft.scanned : []
+                    prepare { await viewModel.importFromURL(input, scanned: scanned, subscribeAll: subscribe) }
                 } label: {
                     Group { if viewModel.isImporting { ProgressView() } else { Text("解析并预览") } }
                         .frame(maxWidth: .infinity)
@@ -201,26 +200,29 @@ struct SourceImportSheet: View {
         .padding(AppSpacing.large)
     }
 
-    private var subscriptionList: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("书源订阅").font(.headline)
-            ForEach(subscriptions) { feed in
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(feed.firstName).lineLimit(1)
-                        Text("\(feed.host) · \(feed.members.count) 个书源")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer()
-                    Button("在线更新") { prepare { await viewModel.previewUpdate(feed) } }
-                        .accessibilityIdentifier("source.subscription.update")
-                    Menu {
-                        Button("取消订阅", role: .destructive) { removing = feed }
-                    } label: {
-                        Image(systemName: "ellipsis.circle").frame(width: 36, height: 44)
-                    }.accessibilityLabel("订阅操作")
-                }
+    private func confirmImport(_ aliases: Set<String>, preview: SourceImportPreview, acceptedChange: String? = nil) {
+        Task { @MainActor in
+            guard !viewModel.isImporting, viewModel.importPreview == preview else { return }
+            errorMessage = nil
+            if let blocked = viewModel.importSubscriptionBlockMessage(for: aliases) {
+                errorMessage = blocked
+                return
             }
+            let conflict = viewModel.importSubscriptionConflictMessage(for: aliases)
+            if let conflict, acceptedChange == nil {
+                pendingChange = SubscriptionChange(message: conflict, aliases: aliases, preview: preview)
+                return
+            }
+            guard conflict == acceptedChange else {
+                errorMessage = "更新来源已变化，请重新确认。"
+                return
+            }
+            let addresses = viewModel.selectedImportAddresses(aliases)
+            await viewModel.confirmImportPreview(selectedAliases: aliases, allowSubscriptionChange: acceptedChange != nil)
+            if viewModel.importPreview == nil {
+                if viewModel.importReport?.failedCount == 0 { draft.removeConfirmed(addresses) }
+                dismiss()
+            } else { errorMessage = viewModel.errorMessage }
         }
     }
 
@@ -312,6 +314,7 @@ enum SourceQRLinks {
 struct SourceImportPreviewSheet: View {
     let preview: SourceImportPreview
     let isImporting: Bool
+    let subscriptionHint: String?
     let onCancel: () -> Void
     let onImport: (Set<String>) -> Void
 
@@ -322,11 +325,13 @@ struct SourceImportPreviewSheet: View {
     init(
         preview: SourceImportPreview,
         isImporting: Bool,
+        subscriptionHint: String? = nil,
         onCancel: @escaping () -> Void,
         onImport: @escaping (Set<String>) -> Void
     ) {
         self.preview = preview
         self.isImporting = isImporting
+        self.subscriptionHint = subscriptionHint
         self.onCancel = onCancel
         self.onImport = onImport
     }
@@ -371,6 +376,13 @@ struct SourceImportPreviewSheet: View {
                         .accessibilityIdentifier("source.import.preview.summary")
                         .appFont(size: 15, weight: .semibold)
                         .foregroundStyle(Color.primary)
+                    if let subscriptionHint {
+                        Text(subscriptionHint)
+                            .appFont(size: 13)
+                            .foregroundStyle(Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("source.import.preview.subscription")
+                    }
                     if let formats = formatSummary {
                         Text(formats)
                             .appFont(size: 12)
