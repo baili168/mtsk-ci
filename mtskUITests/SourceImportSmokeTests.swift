@@ -9,6 +9,9 @@ final class SourceImportSmokeTests: XCTestCase {
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "external-source-queue-\(UUID()).sqlite"
         app.launchInSimplifiedChinese()
         defer { app.terminate() }
+        let error = app.staticTexts["共享文件未导入"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 25))
+        app.buttons["source.external.cancel"].firstMatch.tap()
         let summary = app.staticTexts["source.import.preview.summary"]
         XCTAssertTrue(summary.waitForExistence(timeout: 25), app.debugDescription)
         XCTAssertTrue(summary.label.contains("共 2 个书源"), summary.label)
@@ -16,6 +19,12 @@ final class SourceImportSmokeTests: XCTestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+        let drawer = app.buttons["root.drawer.button"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 8))
+        drawer.tap()
+        let manager = app.buttons["drawer.siteManager"].firstMatch
+        XCTAssertTrue(manager.waitForExistence(timeout: 8))
+        manager.tap()
         let empty = app.buttons["source.import.empty.button"]
         XCTAssertTrue(empty.waitForExistence(timeout: 8), "Cancelling preview must not save either source")
         let back = app.buttons["source.manager.back.button"]

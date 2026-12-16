@@ -12,8 +12,6 @@ import UIKit
 struct SiteManagerReplicaView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var viewModel: SourceLibraryViewModel
-    var onImportDismissed: () -> Void = {}
-    var onImportPresentationChanged: (Bool) -> Void = { _ in }
 
     @State private var filterState: SiteReplicaStateFilter = .all
     @State private var filterFormat: SiteReplicaFormatFilter = .all
@@ -81,21 +79,15 @@ struct SiteManagerReplicaView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .onAppear { presentExternalImportPreviewIfPending() }
-            .onChangeCompat(of: viewModel.isExternalImportPreviewPending) { _ in presentExternalImportPreviewIfPending() }
             .sheet(isPresented: $isImportPresented, onDismiss: {
                 importDraft.cancel()
                 viewModel.cancelImportPreview()
-                finishSourcePresentation()
             }) {
                 SourceImportSheet(viewModel: viewModel, draft: importDraft)
-                    .onAppear { onImportPresentationChanged(true) }
             }
-            .sheet(item: $feedRequest, onDismiss: finishSourcePresentation) { request in
+            .sheet(item: $feedRequest) { request in
                 SourceFeedSheet(library: viewModel, request: request)
-                    .onAppear { onImportPresentationChanged(true) }
             }
-            .onDisappear { onImportPresentationChanged(false) }
             .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
             .sheet(isPresented: $isCheckSheetPresented) {
                 SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
@@ -137,11 +129,6 @@ struct SiteManagerReplicaView: View {
 
     private var canStartSourceOperation: Bool {
         !viewModel.isUpdatingSubscriptions && !viewModel.isImporting && viewModel.importPreview == nil
-    }
-
-    private func finishSourcePresentation() {
-        onImportPresentationChanged(false)
-        onImportDismissed()
     }
 
     private func openFeed(for source: SourceSummary, quick: Bool) {
@@ -358,13 +345,6 @@ struct SiteManagerReplicaView: View {
             owner: ObjectIdentifier(viewModel), revision: viewModel.sourcesRevision,
             sources: viewModel.sources, state: filterState, format: filterFormat, query: appliedSearchText, pinned: pinnedTopIDs)
         return ListSnapshot(filteredSources: projection.sources, sectionModels: projection.sections)
-    }
-
-    /// 外部打开的书源和站点页手动导入共用一个弹窗，已解析的内容直接进入预览。
-    private func presentExternalImportPreviewIfPending() {
-        guard viewModel.isExternalImportPreviewPending else { return }
-        viewModel.isExternalImportPreviewPending = false
-        if viewModel.importPreview != nil { isImportPresented = true }
     }
 
     private var filteredSources: [SourceSummary] {

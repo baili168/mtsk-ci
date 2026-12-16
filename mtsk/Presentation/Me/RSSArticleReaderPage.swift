@@ -50,7 +50,7 @@ struct RSSArticleReaderPage: View {
                     }
                     if article.prefersHTMLRendering {
                         RSSArticleWebView(article: article) { url in
-                            dismiss()
+                            if url.host?.lowercased() != "import" { dismiss() }
                             Task { @MainActor in
                                 NotificationCenter.default.post(name: .mtskOpenAppDeepLink, object: url)
                             }

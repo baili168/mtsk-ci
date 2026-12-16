@@ -159,9 +159,6 @@ final class SourceLibraryViewModel: ObservableObject {
     var isUpdatingSubscriptions: Bool { subscriptionProgress != nil }
     private var feedReadRevision: UInt64 = 0
     private var bindingPreview: (address: String, members: [String: String], updates: [String: Date])?
-    /// 从别的 App 打开的书源文件、`mtsk://import` 链接解析出预览后置为 true：站点管理页据此弹出确认，
-    /// 弹出后清掉。预览在站点管理页出现之前或之后完成都能接住（见 `SiteManagerReplicaView`）。
-    @Published var isExternalImportPreviewPending = false
     @Published private(set) var notice: AppNotice?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isImporting = false

@@ -2,6 +2,25 @@ import XCTest
 
 @MainActor
 final class ReaderSourceSwitchUITests: XCTestCase {
+    func testExternalPreviewPreservesSearchDetailAndReader() {
+        let app = openSecondChapterReader(showChapterTitle: false, sharing: true)
+        defer { app.terminate() }
+        shareAndReturn(in: app, confirm: true)
+        waitForBody("C15 第二章正文", in: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["reader.back.button"].firstMatch.waitForExistence(timeout: 15))
+    }
+
+    private func shareAndReturn(in app: XCUIApplication, confirm: Bool = false) {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        let summary = app.staticTexts["source.import.preview.summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 20), app.debugDescription)
+        tap(app.buttons[confirm ? "source.import.confirmSelected.button" : "source.import.preview.cancel"].firstMatch)
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 20))
+    }
+
     func testSwitchKeepsSecondChapterWhenNewCatalogAddsPreface() {
         let app = openSecondChapterAndSwitch(missing: false)
         defer { app.terminate() }
@@ -120,7 +139,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
     }
 
     private func openSecondChapterReader(showChapterTitle: Bool, usesSourceSwitchFixture: Bool = false,
-                                         missingChapter: Bool = false) -> XCUIApplication {
+                                          missingChapter: Bool = false, sharing: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture",
@@ -131,6 +150,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
             app.launchArguments += ["-ui-test-reading-source-candidate", "-ui-test-switch-reordered"]
         }
         if missingChapter { app.launchArguments.append("-ui-test-switch-missing") }
+        if sharing { app.launchArguments.append("-ui-test-home-share-json") }
         // NSArgumentDomain would mask subsequent writes from the real settings UI.
         app.launchEnvironment["MTSK_UI_READER_LAYOUT"] = "{\"tr_showCpTitle\":\(showChapterTitle),\"tr_turnPageType\":0}"
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "switch-\(UUID()).sqlite"
@@ -142,8 +162,16 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         // The center of a merged search row can hit the source picker.
         let result = app.buttons["search.result.C15 确定性测试书"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 25))
+        if sharing {
+            shareAndReturn(in: app)
+            XCTAssertTrue(result.waitForExistence(timeout: 15))
+        }
         result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
         XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 25))
+        if sharing {
+            shareAndReturn(in: app)
+            XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 15))
+        }
         let catalog = app.buttons["detail.catalog.button"].firstMatch
         let safe = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 70)
         for _ in 0..<8 {

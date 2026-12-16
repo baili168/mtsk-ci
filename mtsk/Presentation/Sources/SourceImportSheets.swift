@@ -35,12 +35,15 @@ struct SourceImportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: SourceLibraryViewModel
     let draft: SourceImportDraft
+    private let onExternalFinish: ((Bool) -> Void)?
     @State private var urlText: String
     @State private var subscribeAll: Bool
 
-    init(viewModel: SourceLibraryViewModel, draft: SourceImportDraft, subscribesByDefault: Bool = true) {
+    init(viewModel: SourceLibraryViewModel, draft: SourceImportDraft, subscribesByDefault: Bool = true,
+         onExternalFinish: ((Bool) -> Void)? = nil) {
         self.viewModel = viewModel
         self.draft = draft
+        self.onExternalFinish = onExternalFinish
         _urlText = State(initialValue: draft.text)
         _subscribeAll = State(initialValue: subscribesByDefault)
     }
@@ -69,6 +72,8 @@ struct SourceImportSheet: View {
                     onCancel: cancelAndDismiss,
                     onImport: { confirmImport($0, preview: preview) }
                 ).disabled(viewModel.isImporting)
+            } else if onExternalFinish != nil {
+                ProgressView("正在完成导入…")
             } else {
                 importOptions
             }
@@ -221,7 +226,7 @@ struct SourceImportSheet: View {
             await viewModel.confirmImportPreview(selectedAliases: aliases, allowSubscriptionChange: acceptedChange != nil)
             if viewModel.importPreview == nil {
                 if viewModel.importReport?.failedCount == 0 { draft.removeConfirmed(addresses) }
-                dismiss()
+                if let onExternalFinish { onExternalFinish(true) } else { dismiss() }
             } else { errorMessage = viewModel.errorMessage }
         }
     }
@@ -231,6 +236,11 @@ struct SourceImportSheet: View {
         editing = false
         draft.text = urlText
         draft.cancel()
+        if let onExternalFinish {
+            viewModel.cancelImportPreview()
+            onExternalFinish(false)
+            return
+        }
         dismiss()
         // The parent releases the preview after the dismissal animation, avoiding a flash of the editor.
         viewModel.cancelPreparation()

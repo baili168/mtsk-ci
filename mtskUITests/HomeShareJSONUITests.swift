@@ -2,6 +2,36 @@ import XCTest
 
 @MainActor
 final class HomeShareJSONUITests: XCTestCase {
+    func testShareDoesNotReplaceManualImportDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-home-share-json"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "draft-share-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 20), id)
+            button.tap()
+        }
+        tap("root.drawer.button")
+        tap("drawer.siteManager")
+        tap("source.import.button")
+        let draft = app.textViews["source.urlimport.field"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        draft.tap()
+        draft.typeText("keep-this-draft")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        tap("source.import.preview.cancel")
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertEqual(draft.value as? String, "keep-this-draft")
+        tap("source.import.cancel.button")
+        tap("source.manager.back.button")
+        XCTAssertTrue(app.buttons["root.drawer.button"].waitForExistence(timeout: 10))
+    }
+
     func testForegroundShareOnShelfCanCancelConfirmAndShareAgain() {
         continueAfterFailure = false
         let app = XCUIApplication()

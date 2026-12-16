@@ -7,67 +7,8 @@
 
 import SwiftUI
 
-/// One registration per scene. Only the visible catalog can own an external preview.
-final class CatalogShareImportRouter {
-    weak var visibleCatalog: CatalogShareImportHost?
-}
-
-private enum CatalogShareImportKey: EnvironmentKey {
-    static let defaultValue: CatalogShareImportRouter? = nil
-}
-
-#if DEBUG && targetEnvironment(simulator)
-private enum CatalogShareFixtureKey: EnvironmentKey {
-    static let defaultValue: (() -> Void)? = nil
-}
-extension EnvironmentValues {
-    var catalogShareFixture: (() -> Void)? {
-        get { self[CatalogShareFixtureKey.self] }
-        set { self[CatalogShareFixtureKey.self] = newValue }
-    }
-}
-#endif
-
-extension EnvironmentValues {
-    var catalogShareImports: CatalogShareImportRouter? {
-        get { self[CatalogShareImportKey.self] }
-        set { self[CatalogShareImportKey.self] = newValue }
-    }
-}
-
-@MainActor
-final class CatalogShareImportHost: ObservableObject {
-    @Published var hasPreview = false
-    @Published var errorMessage: String?
-    private(set) var library: SourceLibraryViewModel?
-    let draft = SourceImportDraft()
-    private var completion: (() -> Void)?
-
-    func present(_ library: SourceLibraryViewModel, onDismiss: @escaping () -> Void) {
-        self.library = library
-        completion = onDismiss
-        hasPreview = true
-    }
-
-    func finish() {
-        guard let completion else { return }
-        self.completion = nil
-        draft.cancel()
-        library?.cancelImportPreview()
-        library = nil
-        completion()
-    }
-}
-
 struct ChapterListView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.catalogShareImports) private var catalogImports
-    @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var shareHost = CatalogShareImportHost()
-    #if DEBUG && targetEnvironment(simulator)
-    @Environment(\.catalogShareFixture) private var shareFixture
-    #endif
-    @State private var presentsImport = false
     @EnvironmentObject private var container: DependencyContainer
     @State private var cachedChapterIDs: Set<String> = []
     @ObservedObject var viewModel: ChapterListViewModel
@@ -140,41 +81,9 @@ struct ChapterListView: View {
             bookURL: viewModel.catalogCacheBookURL, cachedIDs: $cachedChapterIDs
         ))
         .onAppear {
-            catalogImports?.visibleCatalog = shareHost
-            presentPendingShare()
             Task { await viewModel.refreshProgress() }
         }
-        .onDisappear {
-            if catalogImports?.visibleCatalog === shareHost { catalogImports?.visibleCatalog = nil }
-        }
-        .onChangeCompat(of: shareHost.hasPreview) { _ in presentPendingShare() }
-        .onChangeCompat(of: scenePhase) { phase in
-            if phase == .active { presentPendingShare() }
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            let arguments = ProcessInfo.processInfo.arguments
-            guard arguments.contains("-ui-testing"), arguments.contains("-ui-test-share-xbs-in-catalog"),
-                  !presentsImport, selectedChapter == nil else { return }
-            guard let shareFixture, catalogImports?.visibleCatalog === shareHost else {
-                shareHost.errorMessage = "缺少目录导入环境"
-                return
-            }
-            shareFixture()
-        }
-        #endif
-        .sheet(isPresented: $presentsImport, onDismiss: shareHost.finish) {
-            if let library = shareHost.library {
-                SourceImportSheet(viewModel: library, draft: shareHost.draft)
-                    .onAppear { container.logger.log("external source preview presented in catalog", category: "source") }
-            }
-        }
-        .alert("书源文件解析失败", isPresented: Binding(
-            get: { shareHost.errorMessage != nil },
-            set: { if !$0 { shareHost.errorMessage = nil } }
-        )) { Button("确定", role: .cancel) { shareHost.errorMessage = nil } }
-        message: { Text(shareHost.errorMessage ?? "") }
-        .sheet(isPresented: $isSourceSwitchPresented, onDismiss: presentPendingShare) {
+        .sheet(isPresented: $isSourceSwitchPresented) {
             CompatibleNavigationRoot {
                 SourceSwitchPage(
                     sources: viewModel.availableSources,
@@ -217,7 +126,6 @@ struct ChapterListView: View {
             }
         }
         .onChangeCompat(of: selectedChapter?.id) { id in
-            if id == nil { presentPendingShare() }
             if id == nil, isVideo { Task { await viewModel.refreshProgress() } }
         }
         .hidesNavigationBarCompat()
@@ -225,13 +133,6 @@ struct ChapterListView: View {
         .pageLifecycleLog("ChapterListView") {
             "chapters=\(viewModel.chapters.count) loading=\(viewModel.isLoading) reversed=\(isReversed)"
         }
-    }
-
-    private func presentPendingShare() {
-        guard shareHost.hasPreview, scenePhase == .active, !isSourceSwitchPresented,
-              selectedChapter == nil, catalogImports?.visibleCatalog === shareHost else { return }
-        shareHost.hasPreview = false
-        presentsImport = true
     }
 
     private var currentChapter: ChapterItem? {
