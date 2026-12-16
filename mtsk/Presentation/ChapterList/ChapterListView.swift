@@ -16,6 +16,18 @@ private enum CatalogShareImportKey: EnvironmentKey {
     static let defaultValue: CatalogShareImportRouter? = nil
 }
 
+#if DEBUG && targetEnvironment(simulator)
+private enum CatalogShareFixtureKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+extension EnvironmentValues {
+    var catalogShareFixture: (() -> Void)? {
+        get { self[CatalogShareFixtureKey.self] }
+        set { self[CatalogShareFixtureKey.self] = newValue }
+    }
+}
+#endif
+
 extension EnvironmentValues {
     var catalogShareImports: CatalogShareImportRouter? {
         get { self[CatalogShareImportKey.self] }
@@ -52,6 +64,9 @@ struct ChapterListView: View {
     @Environment(\.catalogShareImports) private var catalogImports
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var shareHost = CatalogShareImportHost()
+    #if DEBUG && targetEnvironment(simulator)
+    @Environment(\.catalogShareFixture) private var shareFixture
+    #endif
     @State private var presentsImport = false
     @EnvironmentObject private var container: DependencyContainer
     @State private var cachedChapterIDs: Set<String> = []
@@ -133,10 +148,25 @@ struct ChapterListView: View {
             if catalogImports?.visibleCatalog === shareHost { catalogImports?.visibleCatalog = nil }
         }
         .onChangeCompat(of: shareHost.hasPreview) { _ in presentPendingShare() }
-        .onChangeCompat(of: scenePhase) { _ in presentPendingShare() }
+        .onChangeCompat(of: scenePhase) { phase in
+            if phase == .active { presentPendingShare() }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            let arguments = ProcessInfo.processInfo.arguments
+            guard arguments.contains("-ui-testing"), arguments.contains("-ui-test-share-xbs-in-catalog"),
+                  !presentsImport, selectedChapter == nil else { return }
+            guard let shareFixture, catalogImports?.visibleCatalog === shareHost else {
+                shareHost.errorMessage = "缺少目录导入环境"
+                return
+            }
+            shareFixture()
+        }
+        #endif
         .sheet(isPresented: $presentsImport, onDismiss: shareHost.finish) {
             if let library = shareHost.library {
                 SourceImportSheet(viewModel: library, draft: shareHost.draft)
+                    .onAppear { container.logger.log("external source preview presented in catalog", category: "source") }
             }
         }
         .alert("书源文件解析失败", isPresented: Binding(

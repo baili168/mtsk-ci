@@ -829,12 +829,6 @@ struct RootView: View {
         }
         .onChangeCompat(of: scenePhase) { phase in
             guard phase == .active else { return }
-            #if DEBUG && targetEnvironment(simulator)
-            if isUITesting, catalogImports.visibleCatalog != nil,
-               ProcessInfo.processInfo.arguments.contains("-ui-test-share-xbs-in-catalog") {
-                exerciseCatalogShareFixture()
-            }
-            #endif
             processExternalSourceFilesIfNeeded()
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
@@ -926,6 +920,9 @@ struct RootView: View {
             handleOpenURL(url)
         }
         .environment(\.catalogShareImports, catalogImports)
+        #if DEBUG && targetEnvironment(simulator)
+        .environment(\.catalogShareFixture, exerciseCatalogShareFixture)
+        #endif
         .environment(\.appSkin, skinStore.skin)
         .environment(\.appTheme, skinStore.theme)
         // Observe the selected theme here so controls update without relaunching.
@@ -1618,6 +1615,7 @@ struct RootView: View {
             }
             guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
             externalSourceFiles.append((url, url.startAccessingSecurityScopedResource()))
+            container.logger.log("external file received count=\(externalSourceFiles.count) catalog=\(catalogImports.visibleCatalog != nil)", category: "source")
             processExternalSourceFilesIfNeeded()
             return
         }
@@ -1816,7 +1814,10 @@ struct RootView: View {
     #endif
 
     private func processExternalSourceFilesIfNeeded() {
-        guard scenePhase == .active, didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
+        // A covered root may retain its inactive phase. The visible catalog owns
+        // presentation and waits for its own scene to become active.
+        guard didCompleteBootstrap, externalSourceImportTask == nil, let first = externalSourceFiles.first,
+              scenePhase == .active || (catalogImports.visibleCatalog != nil && ExternalFileImportKind(fileURL: first.url) == .source),
               !sourceImportPresentationActive,
               sourceLibraryViewModel.importPreview == nil, !sourceLibraryViewModel.isImporting else { return }
         externalSourceImportTask = Task { @MainActor in
@@ -1858,6 +1859,7 @@ struct RootView: View {
                     externalSourceFiles.removeAll { sourceURLs.contains($0.url) }
                     await sourceLibraryViewModel.previewFileImport(at: sources.map(\.url))
                     for source in sources where source.didAccess { source.url.stopAccessingSecurityScopedResource() }
+                    container.logger.log("external source preview files=\(sources.count) ready=\(sourceLibraryViewModel.importPreview != nil) catalog=\(catalogImports.visibleCatalog != nil)", category: "source")
                     if let host = catalogImports.visibleCatalog {
                         if sourceLibraryViewModel.importPreview != nil {
                             sourceImportPresentationActive = true
