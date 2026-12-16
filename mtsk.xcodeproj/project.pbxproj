@@ -955,7 +955,7 @@
 		B7A700000000000000000010 /* Debug */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = Debug; };
 		B7A700000000000000000011 /* Release */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = Release; };
 		B7A700000000000000000012 /* TestFlight */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = TestFlight; };
-		B7A700000000000000000013 /* SelfSigned */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {}; name = SelfSigned; };
+		B7A700000000000000000013 /* SelfSigned */ = {isa = XCBuildConfiguration; baseConfigurationReference = B7A70000000000000000000C /* Config/Widgets.xcconfig */; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = com.baili.yy.widgets; }; name = SelfSigned; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
