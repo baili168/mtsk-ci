@@ -594,7 +594,9 @@ final class ReaderAppearanceLibrary: ObservableObject {
             return image
         }
         if theme.isCustom, theme.customBundledImageName == nil { return nil }
-        return UIImage(named: theme.customBundledImageName ?? theme.id)
+        let name = theme.customBundledImageName ?? theme.id
+        // Older themes can still request this byte-identical texture by its alias.
+        return UIImage(named: name == "ReaderSepiaTexture" ? "theme_bg7" : name)
     }
 
     struct SharedFileImportResult: Sendable {

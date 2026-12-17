@@ -3,7 +3,7 @@
 //  mtsk
 //
 //  主书源工作流（Reader / Search / SourceDetail）的唯一登录/验证呈现入口
-//  （挂在 RootView）。RSS 订阅页保留自有登录页（独立生命周期，暂不纳入）。
+//  （根导航或独立模态导航各自一个）。RSS 订阅页保留自有登录页。
 //  产品页只向 SourceAuthenticationCoordinator 发 request，不拥有 .sheet；
 //  恢复执行也在这里统一触发，凭一次性、带身份的令牌。
 //
@@ -12,6 +12,37 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+
+extension View {
+    /// A full-screen cover cannot ask the obscured root controller to present a
+    /// second sheet. Keep a single login host in the modal's own presentation tree.
+    @MainActor
+    func sourceAuthenticationScope(_ coordinator: SourceAuthenticationCoordinator? = nil) -> some View {
+        modifier(SourceAuthenticationScope(coordinator: coordinator))
+    }
+}
+
+@MainActor
+private struct SourceAuthenticationScope: ViewModifier {
+    @EnvironmentObject private var container: DependencyContainer
+    @StateObject private var coordinator: SourceAuthenticationCoordinator
+
+    init(coordinator: SourceAuthenticationCoordinator?) {
+        _coordinator = StateObject(wrappedValue: coordinator ?? SourceAuthenticationCoordinator())
+    }
+
+    func body(content: Content) -> some View {
+        content.environmentObject(coordinator)
+            .background {
+                SourceAuthenticationHost(coordinator: coordinator,
+                    service: container.legadoAccessActionService,
+                    toastCenter: container.sourceScriptToastCenter,
+                    loginRejections: container.sourceLoginRejections,
+                    sourceRepository: container.sourceRepository,
+                    onInvalidateSourceCache: { container.invalidateXBSResponseCache(for: $0) })
+            }
+    }
+}
 
 struct SourceAuthenticationHost: View {
     @ObservedObject var coordinator: SourceAuthenticationCoordinator
@@ -27,21 +58,23 @@ struct SourceAuthenticationHost: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .sheet(item: coordinator.bindingForSheet()) { payload in
-                LegadoSourceLoginSheet(
-                    payload: payload,
-                    service: service,
-                    coordinator: coordinator,
-                    toastCenter: toastCenter,
-                    loginRejections: loginRejections,
-                    sourceRepository: sourceRepository,
-                    onInvalidateSourceCache: onInvalidateSourceCache,
-                    onAuthenticated: {
-                        // 同步消费先于 dismiss：dismiss 随时关闭页面，
-                        // 但 work 已经拿到，不受影响。
-                        guard let resumed = coordinator.completeAuthentication(requestID: payload.requestID) else { return }
-                        Task { await runResume(resumed) }
-                    }
-                )
+                PreparedSourceLoginSheet(payload: payload, coordinator: coordinator) { source in
+                    LegadoSourceLoginSheet(
+                        payload: payload,
+                        source: source,
+                        service: service,
+                        coordinator: coordinator,
+                        toastCenter: toastCenter,
+                        loginRejections: loginRejections,
+                        sourceRepository: sourceRepository,
+                        onInvalidateSourceCache: onInvalidateSourceCache,
+                        onAuthenticated: {
+                            guard let resumed = coordinator.completeAuthentication(requestID: payload.requestID) else { return }
+                            Task { await runResume(resumed) }
+                        }
+                    )
+                }
+                .id(payload.requestID)
                 .background {
                     #if canImport(UIKit)
                     SourceLoginSheetLifetimeObserver {
@@ -74,6 +107,38 @@ struct SourceAuthenticationHost: View {
             outcome: outcome,
             failureMessage: resumed.action.failureMessage
         )
+    }
+}
+
+/// Build the execution model once, away from the UI. In particular, XBS may
+/// require decoding the original source JSON and rebuilding its partition key.
+private struct PreparedSourceLoginSheet<Content: View>: View {
+    let payload: SourceLoginSheetPayload
+    let coordinator: SourceAuthenticationCoordinator
+    @ViewBuilder let content: (LegadoBookSource) -> Content
+    @State private var prepared: LegadoBookSource?
+
+    var body: some View {
+        Group {
+            if let prepared {
+                content(prepared)
+            } else {
+                VStack(spacing: 16) {
+                    ProgressView("正在加载登录页面…")
+                    Button("关闭") { coordinator.cancel(requestID: payload.requestID) }
+                        .accessibilityIdentifier("source.login.close")
+                }
+            }
+        }
+        .task(id: payload.requestID) {
+            guard prepared == nil else { return }
+            let stored = payload.source
+            let model = await Task.detached(priority: .userInitiated) {
+                LegadoExecutionSourceFactory.makeForAuthentication(from: stored)
+            }.value
+            guard !Task.isCancelled, coordinator.pending?.id == payload.requestID else { return }
+            prepared = model
+        }
     }
 }
 

@@ -59,6 +59,7 @@ struct LegadoSourceLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let payload: SourceLoginSheetPayload
+    let source: LegadoBookSource
     let service: LegadoAccessActionService
     var coordinator: SourceAuthenticationCoordinator? = nil
     /// 页面打开期间登记为前台书源，书源脚本的 java.toast 才会显示。
@@ -97,10 +98,6 @@ struct LegadoSourceLoginSheet: View {
     private var isSyncing: Bool { operation == .syncing }
     private var isBusy: Bool { operation != .idle }
 
-    private var source: LegadoBookSource {
-        LegadoExecutionSourceFactory.makeForAuthentication(from: payload.source)
-    }
-
     private func webCandidateURLs(pageURL: URL?) -> [URL] {
         if let manualOrigin = LegadoAccessActionService.manualSiteLoginRequest(for: source)?.url {
             return [manualOrigin]
@@ -120,12 +117,14 @@ struct LegadoSourceLoginSheet: View {
                     LegadoLoginUiV2Form(
                         source: source, service: service,
                         isCurrent: { isActive && (coordinator.map { $0.pending?.id == payload.requestID } ?? true) },
+                        keepWhileCovered: { isActive && coordinator?.pending?.id == payload.requestID },
+                        onSettingsChange: { coordinator?.markSourceSettingsChanged(requestID: payload.requestID) },
                         onClosed: {
                             guard isActive, coordinator.map({ $0.pending?.id == payload.requestID }) ?? true else { return }
                             finishLogin()
                         }
                     )
-                } else if operation == .configuring {
+                } else if !didConfigure || operation == .configuring {
                     ProgressView("正在加载登录页面…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if rows.isEmpty && webRequest == nil {
@@ -162,6 +161,7 @@ struct LegadoSourceLoginSheet: View {
                     Button("关闭") {
                         closeLoginSheet()
                     }
+                    .accessibilityIdentifier("source.login.close")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if !source.isLoginUiV2() { confirmationButton }
@@ -182,25 +182,33 @@ struct LegadoSourceLoginSheet: View {
             }
         }
         .onDisappear {
-            isActive = false
+            // A full-screen browser can temporarily cover this sheet. Its
+            // request is still live; do not strand an operation in .configuring
+            // or .button by discarding its callback while the browser is up.
+            if coordinator?.pending?.id != payload.requestID { isActive = false }
             if let toastScope {
                 toastCenter?.endForegroundScope(toastScope)
             }
             toastScope = nil
         }
-        .task(id: payload.id) {
+        .task(id: mode) {
             syncToSameSiteSiblings = false
-            guard LegadoAccessActionService.isNativeXBS(payload.source),
+            guard mode == .web, LegadoAccessActionService.isNativeXBS(payload.source),
                   let sourceRepository,
                   let enabled = try? await sourceRepository.fetchEnabled() else {
                 sameSiteSiblings = []
                 return
             }
             guard !Task.isCancelled else { return }
-            sameSiteSiblings = LegadoAccessActionService.sameSiteXBSSiblings(
-                for: payload.source,
-                among: enabled
-            )
+            let stored = payload.source
+            let candidates = Task.detached(priority: .utility) {
+                LegadoAccessActionService.sameSiteXBSSiblings(for: stored, among: enabled)
+            }
+            let matches = await withTaskCancellationHandler {
+                await candidates.value
+            } onCancel: { candidates.cancel() }
+            guard !Task.isCancelled, canAcceptResult(for: payload.requestID), mode == .web else { return }
+            sameSiteSiblings = matches
         }
     }
 
@@ -302,6 +310,7 @@ struct LegadoSourceLoginSheet: View {
                             sourceKey: source.bookSourceUrl
                         )
                         if stored > 0 {
+                            coordinator?.markSourceSettingsChanged(requestID: payload.requestID)
                             message = "已保存 \(stored) 个本站会话 Cookie，尚未验证"
                         } else {
                             message = "未采集到本站会话 Cookie，尚未验证"
@@ -430,10 +439,11 @@ struct LegadoSourceLoginSheet: View {
     private func closeLoginSheet() {
         // 先消费关闭意图，再发 UIKit/SwiftUI 的 dismiss。单独 dismiss
         // 可能在状态更新后重弹；后台登录的晚到结果也不能恢复已取消的事务。
+        guard isActive, coordinator.map({ $0.pending?.id == payload.requestID }) ?? true else { return }
         isActive = false
         configuredRequestID = nil
         coordinator?.cancel(requestID: payload.requestID)
-        dismiss()
+        if coordinator == nil { dismiss() }
     }
 
     private func configureIfNeeded() {
@@ -476,10 +486,13 @@ struct LegadoSourceLoginSheet: View {
     /// 登录完成：先清掉“登录失效”标记与对应书源的响应缓存（恢复的原操作若再被拒会重新标记），
     /// 再恢复原操作并关闭页面。
     private func finishLogin(affectedSiblings: [StoredSource] = []) {
+        guard isActive, coordinator.map({ $0.pending?.id == payload.requestID }) ?? true else { return }
+        isActive = false
+        configuredRequestID = nil
         loginRejections?.clear(alias: payload.source.alias)
         onInvalidateSourceCache?([payload.source] + affectedSiblings)
         onAuthenticated()
-        dismiss()
+        if coordinator == nil { dismiss() }
     }
 
     private func submitForm() {
@@ -548,6 +561,7 @@ struct LegadoSourceLoginSheet: View {
                 DispatchQueue.main.async {
                     guard self.canAcceptResult(for: capturedID) else { return }
                     self.operation = .idle
+                    self.coordinator?.markSourceSettingsChanged(requestID: capturedID)
                     self.rows = refreshedRows
                     // 只合并本次动作真正改写过的已保存键值，避免尚未提交的下拉/开关选择被旧存档覆盖回去。
                     for (key, saved) in storedAfter where storedBefore[key] != saved {
@@ -597,6 +611,7 @@ struct LegadoSourceLoginSheet: View {
             await MainActor.run {
                 guard self.canAcceptResult(for: capturedID) else { return }
                 self.operation = .idle
+                self.coordinator?.markSourceSettingsChanged(requestID: capturedID)
                 self.loginRejections?.clear(alias: self.payload.source.alias)
                 self.onInvalidateSourceCache?([self.payload.source])
                 self.values = currentService.storedLoginValues(for: currentSource)

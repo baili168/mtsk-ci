@@ -35,6 +35,7 @@ case "$MODE" in
            -only-testing:mtskTests/ChapterBodyTitleTests -only-testing:mtskTests/ThemeLoginStatusTests
            -only-testing:mtskTests/ReaderRapidTurnTests -only-testing:mtskTests/ReaderZoneTapTests
            -only-testing:mtskTests/ReaderPageTurnPolicyTests
+           -only-testing:mtskTests/ReaderIssueCatalogTests -only-testing:mtskUITests/ReaderIssueCatalogUITests
            -only-testing:mtskTests/ReaderSourceSwitchTests -only-testing:mtskUITests/ReaderSourceSwitchUITests
            -only-testing:mtskTests/ReaderSourceCompatibilityTests -only-testing:mtskUITests/CatalogShareImportUITests
            -only-testing:mtskTests/SourceSubscriptionTests -only-testing:mtskTests/SourceBatchImportTests
@@ -188,7 +189,7 @@ sample_search_stalls() {
   done
 }
 
-if [[ "$MODE" == "search" ]]; then
+if [[ "$MODE" == "search" || "$MODE" == "tests" || "$MODE" == "all" ]]; then
   # A reused workspace may already have result bundles. xcodebuild requires
   # fresh paths, so retain prior attempts under their own directories.
   if [[ "${MTSK_REUSE_SEARCH_BUILD:-0}" == 1 ]]; then
@@ -200,9 +201,15 @@ if [[ "$MODE" == "search" ]]; then
 
   # The iOS 16 runner can become stale during the long first compilation.
   # Reboot before exercising the state tests, then isolate UI runner startup.
-  reboot_simulator "after build-for-testing, before search state tests"
+  reboot_simulator "after build-for-testing, before state tests"
   unit_status=0
-  run_tests_without_building "$result_dir/state.xcresult" build/import.log "${UNIT_SCOPE[@]}" || unit_status=$?
+  if [[ "$MODE" == search ]]; then
+    run_tests_without_building "$result_dir/state.xcresult" build/import.log "${UNIT_SCOPE[@]}" || unit_status=$?
+  else
+    HOSTED_SCOPE=-only-testing:mtskTests/HostedSearchTests
+    run_tests_without_building "$result_dir/state.xcresult" build/import.log -only-testing:mtskTests \
+      -skip-testing:mtskTests/HostedSearchTests || unit_status=$?
+  fi
 
   # Only the hosted target receives these arguments. XCUITest launches its own fixtures.
   python3 - "$XCTESTRUN" <<'PY'
@@ -225,7 +232,7 @@ path.with_name('hosted.xctestrun').write_bytes(plistlib.dumps(plan))
 PY
   original_plan="$XCTESTRUN"
   XCTESTRUN="$(dirname "$original_plan")/hosted.xctestrun"
-  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  if [[ "$MODE" == search && "${GITHUB_ACTIONS:-}" == true ]]; then
     sample_search_stalls &
     sampler_pid=$!
     trap 'kill "$sampler_pid" 2>/dev/null || true' EXIT
@@ -234,6 +241,19 @@ PY
   run_tests_without_building "$result_dir/hosted.xcresult" build/import.log "$HOSTED_SCOPE" -test-timeouts-enabled YES -default-test-execution-time-allowance 120 || hosted_status=$?
   grep -Fq "Test Case '-[mtskTests.HostedSearchTests testStreamFinishResubmitAndNavigateAcrossPages]' passed" build/import.log || hosted_status=65
   XCTESTRUN="$original_plan"
+  if [[ "$MODE" != search ]]; then
+    bash tools/ShareSender/install.sh "$SIMULATOR"
+    ui_status=0
+    run_tests_without_building build/import.xcresult build/import.log -only-testing:mtskUITests \
+      -retry-tests-on-failure -test-iterations 2 || ui_status=$?
+    if [[ $unit_status != 0 || $hosted_status != 0 || $ui_status != 0 ]]; then exit 65; fi
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+      grep -Eq 'testPublicFeedOnRestoredLibraryKeepsEnabledRowsAndRespectsNewDefaults.*passed' build/import.log || exit 65
+    fi
+    for suite in ExternalDocumentShareUITests ReaderIssueCatalogUITests ReaderIssueCatalogTests SourceFeedsUITests SourceDetailNavigationUITests; do
+      grep -Fq "Test Suite '$suite' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
+    done
+  else
   open -a Simulator --args -CurrentDeviceUDID "$SIMULATOR" || echo 'Simulator.app unavailable, continuing headless'
   xcrun simctl bootstatus "$SIMULATOR" -b
   xcrun simctl io "$SIMULATOR" screenshot "$result_dir/before-ui.png" || echo 'Screenshot unavailable'
@@ -258,6 +278,7 @@ PY
   for suite in "${UNIT_SCOPE[@]}" "${UI_SCOPE[@]}"; do
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
   done
+  fi
 elif [[ "$MODE" == diagnostics ]]; then
   reboot_simulator "after build-for-testing, before diagnostics"
   bash tools/ShareSender/install.sh "$SIMULATOR"
@@ -269,7 +290,7 @@ elif [[ "$MODE" == diagnostics ]]; then
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
   done
 else
-  if [[ "$MODE" == tests || "$MODE" == all || "$MODE" == ui ]]; then
+  if [[ "$MODE" == ui ]]; then
     reboot_simulator "after build-for-testing, before all suites"
     bash tools/ShareSender/install.sh "$SIMULATOR"
   fi

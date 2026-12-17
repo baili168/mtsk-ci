@@ -1,12 +1,14 @@
 import SwiftUI
 
 extension View {
+    @MainActor
     @ViewBuilder
     func sourceDetailPresentation(item: Binding<SourceSummary?>, library: SourceLibraryViewModel) -> some View {
         let detail = { (source: SourceSummary) in
             CompatibleNavigationRoot {
                 SourceDetailLoader(alias: source.alias, library: library, onBack: { item.wrappedValue = nil })
             }
+            .sourceAuthenticationScope()
         }
         if #available(iOS 17, *) {
             sheet(item: item, content: detail)

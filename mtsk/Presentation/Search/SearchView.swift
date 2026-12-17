@@ -57,6 +57,7 @@ struct SearchView<Detail: View>: View {
     @State private var hasNoEnabledSources = false
     @State private var selectedOriginsBook: SearchBookItem?
     @State private var diagnosticReport: SourceRunReport?
+    @State private var loginProbe: Task<Void, Never>?
     @State private var activeDetailItem: SearchBookItem?
     #if DEBUG && targetEnvironment(simulator)
     var hostedProbe: HostedSearchProbe?
@@ -277,6 +278,8 @@ struct SearchView<Detail: View>: View {
             focusTask = nil
             historyTask?.cancel()
             historyTask = nil
+            loginProbe?.cancel()
+            loginProbe = nil
             cancelDebounceTask()
 
             // 仅在彻底离开搜索功能（既非推入详情页，亦非弹出书源选择面板）时销毁会话
@@ -480,18 +483,29 @@ struct SearchView<Detail: View>: View {
     /// 其他源结果不受影响；无登录入口回落到诊断（原有行为）。
     /// 快照在请求登录时冻结（session/关键词/页码），恢复时先验 session。
     private func loginForSource(_ report: SourceRunReport) {
-        Task {
+        guard loginProbe == nil, !authCoordinator.isPrompting else { return }
+        guard let snapshot = viewModel.makeRetrySnapshot(sourceID: report.sourceID) else {
+            diagnosticReport = report
+            return
+        }
+        loginProbe = Task { @MainActor in
+            defer { if !Task.isCancelled { loginProbe = nil } }
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled && !authCoordinator.isPrompting && activeDetailItem == nil && selectedOriginsBook == nil &&
+                    viewModel.makeRetrySnapshot(sourceID: report.sourceID) == snapshot
+            }
             do {
                 guard let stored = try await container.sourceRepository.fetchSource(alias: report.sourceID) else {
-                    diagnosticReport = report
+                    if isCurrent() { diagnosticReport = report }
                     return
                 }
-                let legado = LegadoExecutionSourceFactory.makeForAuthentication(from: stored)
-                guard container.legadoAccessActionService.hasLoginEntry(for: legado) else {
-                    diagnosticReport = report
-                    return
-                }
-                guard let snapshot = viewModel.makeRetrySnapshot(sourceID: report.sourceID) else {
+                guard isCurrent() else { return }
+                let service = container.legadoAccessActionService
+                let hasEntry = await Task.detached(priority: .userInitiated) {
+                    service.hasLoginEntry(for: LegadoExecutionSourceFactory.makeForAuthentication(from: stored))
+                }.value
+                guard isCurrent() else { return }
+                guard hasEntry else {
                     diagnosticReport = report
                     return
                 }
@@ -513,7 +527,7 @@ struct SearchView<Detail: View>: View {
                     )
                 )
             } catch {
-                diagnosticReport = report
+                if isCurrent() { diagnosticReport = report }
             }
         }
     }

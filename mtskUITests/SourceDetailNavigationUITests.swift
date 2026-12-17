@@ -2,6 +2,40 @@ import XCTest
 
 @MainActor
 final class SourceDetailNavigationUITests: XCTestCase {
+    func testLoginCanReopenAboveSourceSettingsThenReturnToSearch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture", "-ui-test-login-navigation"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "login-navigation-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                button.exists && button.isEnabled && button.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, id)
+            button.tap()
+        }
+        tap("root.drawer.button")
+        tap("drawer.siteManager")
+        let row = app.cells["source.manager.row.登录导航测试"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.5)).tap()
+        for _ in 0..<2 {
+            tap("source.detail.login")
+            XCTAssertTrue(app.textFields["测试账号"].firstMatch.waitForExistence(timeout: 12))
+            tap("source.login.close")
+            XCTAssertTrue(app.buttons["source.login.close"].firstMatch.waitForNonExistence(timeout: 8))
+        }
+        tap("source.detail.back.button")
+        tap("source.manager.back.button")
+        tap("root.search.button")
+        XCTAssertTrue(app.textFields["search.keyword.field"].firstMatch.waitForExistence(timeout: 12))
+        tap("search.back.button")
+        XCTAssertTrue(app.buttons["root.drawer.button"].firstMatch.waitForExistence(timeout: 10))
+    }
+
     func testReturnToSourceListByButtonAndEdgeSwipeThenReopen() {
         continueAfterFailure = false
         let app = XCUIApplication()

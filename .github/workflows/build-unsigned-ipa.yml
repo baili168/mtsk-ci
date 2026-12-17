@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.mode == 'search' && 'search-ios16' || inputs.mode == 'diagnostics' && 'diagnostics' || 'unsigned-ipa' }}-${{ github.ref }}
+  group: ${{ inputs.mode == 'search' && 'search-ios16' || inputs.mode == 'diagnostics' && 'diagnostics' || inputs.mode == 'tests' && 'full-ios16' || 'unsigned-ipa' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -47,6 +47,8 @@ jobs:
       MTSK_RUN_LIVE_VIDEO: '0'
     steps:
       - uses: actions/checkout@v4
+      - name: Select self-signed assets for simulator
+        run: bash tools/select_self_signed_assets.sh
       - name: Prepare iOS 16.2 simulator
         run: bash tools/prepare_ios16_simulator.sh
       - name: Build once for testing and run self-signed regression tests
@@ -116,6 +118,9 @@ jobs:
             2>&1 | tee build/logs/folder-smoke.log
           build/folder-smoke 2>&1 | tee -a build/logs/folder-smoke.log
 
+      - name: Select self-signed assets for archive
+        run: bash tools/select_self_signed_assets.sh
+
       - name: Archive for iPhone without signing
         run: |
           set -euo pipefail
@@ -130,12 +135,14 @@ jobs:
             -disableAutomaticPackageResolution \
             -resultBundlePath "$GITHUB_WORKSPACE/build/archive.xcresult" \
             MTSK_BUILD_REVISION="${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            LD_GENERATE_MAP_FILE=YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY= \
             DEVELOPMENT_TEAM= \
             CODE_SIGN_ENTITLEMENTS= \
             2>&1 | tee build/logs/archive.log
+          find build/DerivedData -type f -name 'mtsk-LinkMap-*-arm64.txt' -exec cp '{}' build/logs/ \;
 
       - name: Verify archive and package unsigned IPA
         run: |

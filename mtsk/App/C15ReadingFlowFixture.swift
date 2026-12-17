@@ -85,7 +85,16 @@ enum C15ReadingFlowFixture {
         ))
     }
 
+    private static let offlineLoginForm = #"[{"name":"测试账号","type":"text"},{"name":"测试密码","type":"password"}]"#
+
     static var sourceJSON: String {
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-login-navigation") {
+            // Only a declarative form; no login script, remote discovery or user data.
+            let fixture = ["bookSourceName": "登录导航测试", "bookSourceUrl": "https://login-navigation.invalid",
+                "loginUi": offlineLoginForm]
+            guard let data = try? JSONSerialization.data(withJSONObject: [fixture]) else { return "[]" }
+            return String(decoding: data, as: UTF8.self)
+        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-feedback-discovery") {
             let localPage = dataURL(mediaType: "text/html", body: "<ul><li><a href='/book'>C15</a></li></ul>")
             var menu: [[String: String]] = [
@@ -434,6 +443,14 @@ enum C15ReadingFlowFixture {
         value["desc"] = desc
         value["chapterListUrl"] = chapterListUrl
         value["content"] = content
+        if actionID == "searchBook", ProcessInfo.processInfo.arguments.contains("-ui-test-reader-blocked-body") {
+            // Keep the native fixture's identity and all original actions. The
+            // authentication adapter accepts this local, declarative form.
+            // An explicitly empty menu has no usable form and, unlike a missing
+            // declaration, does not opt into the manual website fallback.
+            let emptyMenu = ProcessInfo.processInfo.arguments.contains("-ui-test-reader-no-login")
+            value["moreKeys"] = ["loginUi": emptyMenu ? "[]" : offlineLoginForm]
+        }
         return value.compactMapValues { $0 }
     }
 

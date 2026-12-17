@@ -493,12 +493,18 @@ final class ReaderStore: ObservableObject {
         switchBookSourceUseCase: SwitchBookSourceUseCase? = nil,
         commitPreparedSourceSwitchUseCase: any CommitPreparedSourceSwitchUseCaseProtocol
     ) {
-        let initialSnapshot: ChapterCatalogSnapshot
+        var initialSnapshot: ChapterCatalogSnapshot
         if let prepared = initialCatalogSnapshot, !prepared.chapters.isEmpty {
             initialSnapshot = prepared
         } else {
             initialSnapshot = ChapterCatalogSnapshot(chapters: chapters.isEmpty ? [chapter] : chapters)
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if chapter.sourceID == C15ReadingFlowFixture.alias,
+           ProcessInfo.processInfo.arguments.contains("-ui-test-reader-single-seed") {
+            initialSnapshot = ChapterCatalogSnapshot(chapters: [chapter])
+        }
+        #endif
         let initialChapters = initialSnapshot.chapters
         self.bookID = bookID
         self.bookTitle = bookTitle
@@ -943,6 +949,12 @@ final class ReaderStore: ObservableObject {
         chapters.count > 1 && chapters.contains { isReadableChapterCandidate($0) }
     }
 
+    var needsCatalogForBrowsing: Bool {
+        chapterListLoader != nil && (initialCatalogNeedsRefresh || !hasUsableCatalog)
+    }
+
+    var canRefreshCatalog: Bool { chapterListLoader != nil }
+
     var hasBlockingIssue: Bool {
         issue?.presentation == .blocking
     }
@@ -1126,6 +1138,10 @@ final class ReaderStore: ObservableObject {
             }
         } catch {
             guard isCurrentChapterLoad(loadGeneration) else { return }
+            if content == nil, needsCatalogForBrowsing {
+                // The usual background sync is only scheduled after a successful body load.
+                catalogNotice = "目录尚未加载完整，可点“打开目录”查看。"
+            }
             presentIssue(
                 error,
                 context: .initialLoad,
@@ -1363,7 +1379,9 @@ final class ReaderStore: ObservableObject {
         // Suspended while a switch commit runs, and stale for any book that is
         // no longer current. The gate below additionally serializes against
         // the commit: saves already in flight finish before the migration runs.
-        guard !progressSavesSuspended, snapshot.bookID == bookID else { return }
+        // A failed first open has no visible reading position. In particular,
+        // leaving the catalog or reader must not overwrite a saved page with 0.
+        guard content != nil, !progressSavesSuspended, snapshot.bookID == bookID else { return }
         progressSaveGate.enter()
         defer { progressSaveGate.leave() }
         let checkpointChapter = checkpointChapterID == snapshot.locator.chapterID ? nil : chapters.first {
@@ -1607,8 +1625,54 @@ final class ReaderStore: ObservableObject {
         }
     }
 
+    /// A chapter access error must not prevent looking up the table of contents.
+    /// Unlike a reading sync, browsing never selects a chapter, retries its body,
+    /// replaces the login/retry target or requires the old chapter to still exist.
+    @discardableResult
+    func browseCatalog(forceRefresh: Bool) async -> Bool {
+        guard !isRefreshingCatalog, !isLoading, !isSwitchingSource else { return false }
+        guard content == nil else { return await reloadCatalog() }
+        guard let chapterListLoader, forceRefresh || needsCatalogForBrowsing else {
+            return !chapters.isEmpty
+        }
+        let generation = chapterLoadGeneration
+        let expectedBook = bookID
+        let source = currentChapter.sourceID
+        isRefreshingCatalog = true
+        defer { isRefreshingCatalog = false }
+        catalogSyncTask?.cancel()
+        catalogSyncTask = nil
+        do {
+            let context = makeChapterListRefreshContext(reason: forceRefresh ? .explicitReload : .readerOpening)
+            let loaded = try await chapterListLoader(forceRefresh, context)
+            try Task.checkCancellation()
+            let snapshot = try await ChapterCatalogSnapshot.prepare(chapters: loaded)
+            guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source else { return false }
+            guard loaded.contains(where: { $0.sourceID == source && isReadableChapterCandidate($0) }),
+                  !ChapterListPlausibility.collapsesToSingleChapter(existing: chapters, incoming: loaded) else {
+                catalogNotice = "未获取到完整目录，已保留原列表。"
+                return false
+            }
+            let resolved = snapshot.resolvedChapterListURL(requestedURL: chapterListURL ?? "")
+            if !resolved.isEmpty { chapterListURL = resolved }
+            catalogSnapshot = snapshot
+            initialCatalogNeedsRefresh = false
+            lastCatalogRefreshAt = Date()
+            catalogNotice = nil
+            return true
+        } catch {
+            guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source,
+                  !(error is CancellationError) else { return false }
+            catalogNotice = "目录加载失败，已保留原列表：\(error.localizedDescription)"
+            return false
+        }
+    }
+
     @discardableResult
     func reloadCatalog() async -> Bool {
+        if content == nil, let issue, issue.context != .catalogLoad {
+            return await browseCatalog(forceRefresh: true)
+        }
         guard !isRefreshingCatalog else { return false }
         isRefreshingCatalog = true
         defer { isRefreshingCatalog = false }
@@ -2330,6 +2394,13 @@ final class ReaderStore: ObservableObject {
     @discardableResult
     func jumpToChapter(_ chapter: ChapterItem) async -> Bool {
         guard !chapter.isVolume else { return false }
+        if content == nil, hasBlockingIssue,
+           issue?.failedChapterID == chapter.id || issue?.failedChapterURL == chapter.url {
+            // Selecting the failed row manually is an explicit retry, not an
+            // automatic repeated page-turn request subject to suppression.
+            let offset = chaptersRepresentSameChapter(currentChapter, chapter) ? initialOffset : 0
+            return await transitionToChapter(chapter, offset: offset, context: .jumpChapter, retry: true)
+        }
         if currentChapter.id == chapter.id {
             guard content == nil || issue != nil else {
                 return true
@@ -2622,6 +2693,7 @@ final class ReaderStore: ObservableObject {
 
     func resumeAutomaticChapterWork() {
         automaticChapterWorkPaused = false
+        guard content != nil else { return }
         schedulePrefetchIfNeeded(around: pageWindowCenterChapterIndex)
         scheduleBackgroundCatalogSync(preferredChapterURL: currentChapter.url, preferredChapterTitle: currentChapter.title)
     }
@@ -3315,6 +3387,15 @@ final class ReaderStore: ObservableObject {
         maxRetryCount: Int = 2,
         retryInitialFailure: Bool = false
     ) async throws -> ChapterContentModel {
+        #if DEBUG && targetEnvironment(simulator)
+        if chapter.sourceID == C15ReadingFlowFixture.alias,
+           chapter.title == C15ReadingFlowFixture.secondChapterTitle,
+           ProcessInfo.processInfo.arguments.contains("-ui-test-reader-blocked-body") {
+            let message = retryInitialFailure ? "重试后仍需要阅读令牌，请先登录。" : "需要阅读令牌，请先登录。"
+            throw ReaderError.sourceAccessDenied(SourceAccessFailure(
+                kind: .authentication, statusCode: 401, message: message))
+        }
+        #endif
         var attempt = 0
         while true {
             do {
@@ -3465,8 +3546,12 @@ final class ReaderStore: ObservableObject {
             preservingPrefetchFor: retry ? nil : targetChapter
         )
         isLoading = true
-        errorMessage = nil
-        issue = nil
+        // Closing the catalog can cancel a jump. Keep the old blocking issue
+        // until the target actually loads, so cancellation never leaves a blank page.
+        if previousContent != nil || context != .jumpChapter {
+            errorMessage = nil
+            issue = nil
+        }
         defer {
             if chapterLoadGeneration == loadGeneration {
                 isLoading = false
@@ -3709,8 +3794,8 @@ final class ReaderStore: ObservableObject {
         if skipTargetChapter(after: failedChapter, context: context) != nil {
             actions.append(.skipFailedChapter)
         }
-        if catalogNotice != nil || hasUsableCatalog {
-            actions.append(.reloadCatalog)
+        if catalogNotice != nil || hasUsableCatalog || chapterListLoader != nil || !chapters.isEmpty {
+            if chapterListLoader != nil { actions.append(.reloadCatalog) }
             actions.append(.openCatalog)
         }
         if !hasFallbackContent && hasUsableCatalog {

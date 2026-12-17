@@ -12,7 +12,7 @@
 //  - 只负责“呈现与恢复资格”；会话本身仍由 LegadoAccessActionService 与
 //    CookieManager 持有，不在此处存任何永久有效的“已登录”布尔值。
 //
-//  呈现侧唯一入口是 SourceAuthenticationHost（挂在 RootView）；产品页只发
+//  呈现侧唯一入口是 SourceAuthenticationHost（每个独立导航层一个）；产品页只发
 //  request，不拥有 .sheet。恢复执行同样走 Host：调用方在 request 时登记一个
 //  AuthResumeIntent，Host 凭一次性令牌执行它。
 //
@@ -154,6 +154,16 @@ final class SourceAuthenticationCoordinator: ObservableObject {
 
     private let requestTTL: TimeInterval
     private var activeResumeToken: SourceAuthResumeToken?
+    private var editedRequestID: UUID?
+    private(set) var discoveryRefreshRequestID: UUID?
+    private(set) var discoveryResumeRequestID: UUID?
+
+    /// Cancelling after changing a source preference needs a refresh. Merely
+    /// opening and closing a form must not start another full discovery request.
+    func markSourceSettingsChanged(requestID: UUID) {
+        guard pending?.id == requestID else { return }
+        editedRequestID = requestID
+    }
     /// Set by the container; when nil (tests), auth events stay Console-free.
     private let appLogger: AppLogger?
 
@@ -229,6 +239,7 @@ final class SourceAuthenticationCoordinator: ObservableObject {
     /// 带身份的取消：ID 不符（旧 sheet 关晚了）直接忽略，保护新请求。
     func cancel(requestID: UUID) {
         guard let current = pending, current.id == requestID else { return }
+        discoveryRefreshRequestID = editedRequestID == requestID ? requestID : nil
         pending = nil
         requestReason = nil
         phase = .idle
@@ -297,6 +308,7 @@ final class SourceAuthenticationCoordinator: ObservableObject {
         }
         guard let action = current.intent?.action else {
             // 纯登录：消费掉请求，不恢复任何操作。
+            discoveryRefreshRequestID = requestID
             pending = nil
             requestReason = nil
             phase = .idle
@@ -309,6 +321,10 @@ final class SourceAuthenticationCoordinator: ObservableObject {
             bookID: current.intent?.context?.bookID,
             chapterID: current.intent?.context?.chapterID
         )
+        // Discover's resume handler already reloads the same entry. Do not let
+        // the closing observer immediately cancel and restart that reload.
+        discoveryRefreshRequestID = action.kind == .reloadDiscoverEntry ? nil : requestID
+        discoveryResumeRequestID = action.kind == .reloadDiscoverEntry ? requestID : nil
         pending = nil
         requestReason = nil
         appLogger?.log("auth complete: sourceID=\(current.source.alias)", category: .auth)

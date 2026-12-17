@@ -17,6 +17,9 @@ struct SourceDetailView: View {
     @State private var sharesScriptCache = false
     @State private var sharesReadingPreferences = false
     @State private var sharesCopyCache = false
+    @State private var showsLoginEntry = false
+    @State private var hasFunctionMenu = false
+    @State private var sourceComment: String?
 
     private var discoverEntries: [DiscoverKeywordItem] {
         viewModel.activeEntries.map(DiscoverKeywordItem.init(entry:))
@@ -85,6 +88,23 @@ struct SourceDetailView: View {
         .sheet(item: $feedRequest) { request in
             SourceFeedSheet(library: library, request: request)
         }
+        .task(id: viewModel.source.updatedAt) {
+            // Building an entry can evaluate a URL rule and wait on source storage.
+            // Do not perform it in body, or block loading the categories on it.
+            let stored = viewModel.source
+            let service = container.legadoAccessActionService
+            let metadata = await Task.detached(priority: .userInitiated) {
+                let source = LegadoExecutionSourceFactory.makeForAuthentication(from: stored)
+                let entry = service.hasLoginEntry(for: source) || LegadoAccessActionService.manualSiteLoginRequest(for: source) != nil
+                let menu = source.loginUi?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                let comment = source.bookSourceComment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return (entry, menu, comment)
+            }.value
+            guard !Task.isCancelled else { return }
+            showsLoginEntry = metadata.0
+            hasFunctionMenu = metadata.1
+            sourceComment = metadata.2.isEmpty ? nil : metadata.2
+        }
         .task {
             if let source = await container.xbsSourceRegistry.xbsSource(alias: viewModel.source.alias) {
                 sharingSource = source
@@ -152,6 +172,7 @@ struct SourceDetailView: View {
             let source = SourceSummary(viewModel.source)
             let feed = library.subscriptionFeeds.first { $0.members[source.alias] != nil }
             Button {
+                guard !authCoordinator.isPrompting, feedRequest == nil else { return }
                 feedRequest = .init(source: source, feeds: library.subscriptionFeeds, quick: false)
             } label: {
                 HStack {
@@ -164,8 +185,9 @@ struct SourceDetailView: View {
             .disabled(library.isImporting || library.isUpdatingSubscriptions)
             .accessibilityIdentifier("source.detail.feed")
 
-            if hasLoginEntry {
+            if showsLoginEntry {
                 Button {
+                    guard !authCoordinator.isPrompting, feedRequest == nil else { return }
                     // 恢复执行体随请求登记，由 SourceAuthenticationHost 凭一次性
                     // 令牌执行；本页不再拥有 .sheet。
                     let alias = viewModel.source.alias
@@ -316,22 +338,6 @@ struct SourceDetailView: View {
 
     private var sourceHealthTintColor: Color {
         SourceHealthLabel.tintColor(for: sourceHealthState)
-    }
-
-    private var hasLoginEntry: Bool {
-        let source = LegadoExecutionSourceFactory.makeForAuthentication(from: viewModel.source)
-        return container.legadoAccessActionService.hasLoginEntry(for: source) || LegadoAccessActionService.manualSiteLoginRequest(for: source) != nil
-    }
-
-    private var hasFunctionMenu: Bool {
-        let source = LegadoExecutionSourceFactory.make(from: viewModel.source.normalized)
-        return source.loginUi?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-    }
-
-    private var sourceComment: String? {
-        let source = LegadoExecutionSourceFactory.make(from: viewModel.source.normalized)
-        let comment = source.bookSourceComment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return comment.isEmpty ? nil : comment
     }
 
     private func makeDetailView(item: SearchBookItem) -> some View {

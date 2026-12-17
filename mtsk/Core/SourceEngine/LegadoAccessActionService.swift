@@ -1445,7 +1445,7 @@ struct LegadoAccessActionService {
             return []
         }
         return allSources.filter { candidate in
-            guard candidate.alias != source.alias,
+            guard !Task.isCancelled, candidate.alias != source.alias,
                   candidate.normalized.isEnabled,
                   isNativeXBS(candidate) else {
                 return false

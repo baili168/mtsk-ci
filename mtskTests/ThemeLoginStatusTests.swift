@@ -3,6 +3,36 @@ import XCTest
 
 final class ThemeLoginStatusTests: XCTestCase {
     @MainActor
+    func testLoginDismissalRefreshesChangedSettingsButDoesNotDuplicateDiscoverResume() throws {
+        let raw = #"{"bookSourceName":"test","bookSourceUrl":"https://login-navigation.invalid"}"#
+        let value = try LegadoSourceAdapter.decodeBookSource(fromRawJSON: raw)
+        let stored = StoredSource(alias: "test", rawJSON: raw, importedAt: Date(), updatedAt: Date(), source: value,
+                                  normalized: SourceNormalizer().normalize(alias: "test", source: value))
+        let auth = SourceAuthenticationCoordinator()
+        auth.requestLogin(source: stored, reason: "open")
+        let oldBinding = auth.bindingForSheet()
+        let first = try XCTUnwrap(auth.pending?.id)
+        oldBinding.wrappedValue = nil
+        XCTAssertNil(auth.discoveryRefreshRequestID)
+        auth.requestLogin(source: stored, reason: "settings")
+        let second = try XCTUnwrap(auth.pending?.id)
+        XCTAssertNotEqual(first, second)
+        oldBinding.wrappedValue = nil
+        XCTAssertEqual(auth.pending?.id, second)
+        auth.markSourceSettingsChanged(requestID: second)
+        auth.cancel(requestID: second)
+        XCTAssertEqual(auth.discoveryRefreshRequestID, second)
+        auth.requestLoginAndResume(source: stored, reason: "discover",
+            intent: AuthResumeIntent(context: nil, action: AuthResumeAction(kind: .reloadDiscoverEntry) { _ in .resumed }))
+        let third = try XCTUnwrap(auth.pending?.id)
+        auth.markSourceSettingsChanged(requestID: third)
+        XCTAssertNotNil(auth.completeAuthentication(requestID: third))
+        XCTAssertNil(auth.discoveryRefreshRequestID)
+        XCTAssertEqual(auth.discoveryResumeRequestID, third)
+        XCTAssertNil(auth.completeAuthentication(requestID: third))
+    }
+
+    @MainActor
     func testThemeChangesRetainVerifiedDisplayAcrossTemporaryFailures() async throws {
         let suite = "theme-status-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

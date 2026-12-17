@@ -4,16 +4,22 @@ import SwiftUI
 struct LegadoLoginUiV2Form: View {
     @StateObject private var session: LoginUiV2Session
     @State private var work: Task<Void, Never>?
+    private let keepWhileCovered: () -> Bool
+    private let onSettingsChange: () -> Void
     let onClosed: () -> Void
 
     init(
         source: LegadoBookSource,
         service: LegadoAccessActionService,
         isCurrent: @escaping () -> Bool = { true },
+        keepWhileCovered: @escaping () -> Bool = { false },
+        onSettingsChange: @escaping () -> Void = {},
         onClosed: @escaping () -> Void
     ) {
         _session = StateObject(wrappedValue: LoginUiV2Session(source: source, service: service, isCurrent: isCurrent))
         self.onClosed = onClosed
+        self.keepWhileCovered = keepWhileCovered
+        self.onSettingsChange = onSettingsChange
     }
 
     var body: some View {
@@ -37,18 +43,21 @@ struct LegadoLoginUiV2Form: View {
                 }
             }
             Section {
-                Button("清除登录状态", role: .destructive) { perform { await session.signOut() } }
+                Button("清除登录状态", role: .destructive) { perform { await session.signOut(); onSettingsChange() } }
                     .disabled(session.isBusy)
             } footer: {
                 Text("仅清除当前书源保存的登录资料和会话。")
             }
         }
         .appReadableListWidth()
-        .task { await session.start() }
+        .onAppear { perform { await session.start() } }
+        .onChange(of: session.stateJson) { _ in onSettingsChange() }
         .onChange(of: session.isClosed) { closed in
             if closed { onClosed() }
         }
         .onDisappear {
+            // A browser presented over the live form does not end the session.
+            guard !keepWhileCovered() else { return }
             work?.cancel()
             session.invalidate()
         }

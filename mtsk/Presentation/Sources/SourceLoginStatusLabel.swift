@@ -57,10 +57,16 @@ private struct SourceLoginBadge: View {
             guard authCoordinator.pending == nil, !Task.isCancelled else { return }
             let generation = memory.generation(for: sourceKey.alias)
             let service = container.legadoAccessActionService
-            let legado = LegadoExecutionSourceFactory.makeForAuthentication(from: source)
-            let hasStoredCredential = !service.storedLoginValues(for: legado).isEmpty
-                || service.hasStoredLoginCredential(for: legado)
-            guard hasStoredCredential else {
+            // Cookie/Keychain storage can be busy executing a source rule. A
+            // toolbar badge must never block its neighbouring settings/search.
+            let stored = source
+            let probe = await Task.detached(priority: .utility) { () -> LegadoBookSource? in
+                let model = LegadoExecutionSourceFactory.makeForAuthentication(from: stored)
+                guard !service.storedLoginValues(for: model).isEmpty || service.hasStoredLoginCredential(for: model) else { return nil }
+                return model
+            }.value
+            guard !Task.isCancelled, checkIdentity == identity, authCoordinator.pending == nil else { return }
+            guard let legado = probe else {
                 memory.set(.loggedOut, for: sourceKey, generation: generation)
                 return
             }

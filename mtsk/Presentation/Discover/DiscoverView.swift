@@ -21,7 +21,7 @@ struct DiscoverView<Detail: View>: View {
     @State private var expandedCategoryDimensions: Set<String> = []
     @State private var isControlsSheetPresented = false
     @State private var pendingExploreControl: ExploreControlSelection?
-    @State private var sourceSheetAlias: String?
+    @State private var sourceSheet: (id: UUID, alias: String)?
     @State private var settingsSourceAlias: String?
     /// 灯下发现页的缓存代次：下拉刷新、登录面板关闭后加一，让精选 / 分类 / 榜单重新取数。
     @State private var dengxiaReloadKey = 0
@@ -64,6 +64,8 @@ struct DiscoverView<Detail: View>: View {
                             detailFactory: detailFactory,
                             onSwitchSource: { viewModel.isSourceSheetPresented = true },
                             onOpenSourceSettings: { alias in
+                                guard !authCoordinator.isPrompting, !isControlsSheetPresented,
+                                      settingsSourceAlias == nil else { return }
                                 settingsSourceAlias = alias
                                 onOpenSourceSettings(alias)
                             },
@@ -115,14 +117,16 @@ struct DiscoverView<Detail: View>: View {
         .onChangeCompat(of: viewModel.selectedSource?.alias) { _ in
             expandedCategoryDimensions.removeAll()
         }
-        .onChangeCompat(of: authCoordinator.pending?.source.alias) { alias in
+        .onChangeCompat(of: authCoordinator.pending?.id) { _ in
             // 登录面板里的「书源设置」等按钮会改源变量；面板关闭后按新设置重新生成发现分类。
-            if alias != nil {
-                sourceSheetAlias = alias
-            } else if let closed = sourceSheetAlias {
-                sourceSheetAlias = nil
-                guard closed == viewModel.selectedSource?.alias else { return }
-                startLoad { await viewModel.refreshCurrentSource() }
+            if let request = authCoordinator.pending {
+                sourceSheet = (request.id, request.source.alias)
+            } else if let closed = sourceSheet {
+                sourceSheet = nil
+                guard closed.alias == viewModel.selectedSource?.alias else { return }
+                if authCoordinator.discoveryRefreshRequestID == closed.id {
+                    startLoad { await viewModel.refreshCurrentSource() }
+                } else if authCoordinator.discoveryResumeRequestID != closed.id { return }
                 dengxiaReloadKey += 1
             }
         }
@@ -848,6 +852,8 @@ enum DiscoverSourceLogin {
         viewModel: DiscoverViewModel,
         authCoordinator: SourceAuthenticationCoordinator
     ) {
+        guard !authCoordinator.isPrompting, !viewModel.isSourceSheetPresented,
+              viewModel.selectedSource?.alias == source.alias else { return }
         let sourceAlias = source.alias
         let entryID = viewModel.selectedEntry?.id
         authCoordinator.requestLoginAndResume(

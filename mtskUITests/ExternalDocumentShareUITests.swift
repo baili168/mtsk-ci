@@ -58,6 +58,19 @@ final class ExternalDocumentShareUITests: XCTestCase {
             "label CONTAINS %@ OR label CONTAINS %@ OR identifier CONTAINS %@", "红笺", "紅箋", "com.baili.yy")).firstMatch
         let more = elements.matching(NSPredicate(format: "label IN %@", ["更多", "更多…", "More", "More…"])).firstMatch
         if !destination.waitForExistence(timeout: 6) {
+            // On the clean 16.2 simulator the two app cells are the only
+            // installed document handler and More. XCTest masks BOTH labels.
+            // Still require the reader process to foreground and show this file.
+            let masked = sender.otherElements["ActivityListView"].descendants(matching: .cell)
+                .matching(NSPredicate(format: "label == %@", "XCElementSnapshotPrivilegedValuePlaceholder"))
+            if masked.count == 2, masked.element(boundBy: 0).isHittable {
+                let screenshot = XCTAttachment(screenshot: sender.screenshot())
+                screenshot.name = "System document destinations"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+                masked.element(boundBy: 0).tap()
+                return true
+            }
             // Slide only the system's app carousel, not the actions below it.
             let appIcon = elements.matching(NSPredicate(format: "label IN %@",
                 ["AirDrop", "隔空投送", "Messages", "信息", "Mail", "邮件"])).firstMatch

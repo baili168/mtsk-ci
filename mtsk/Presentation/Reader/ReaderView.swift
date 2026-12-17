@@ -19,6 +19,9 @@ struct ReaderView: View {
 
     var body: some View {
         ReaderScreen(viewModel: viewModel)
+            // On iOS 16 the reader lives inside a full-screen cover. The
+            // obscured root host cannot present another sheet above it.
+            .sourceAuthenticationScope()
     }
 }
 
@@ -315,6 +318,8 @@ private struct ReaderScreen: View {
     @State private var showsCacheFailures = false
     @State private var catalogJumpTask: Task<Void, Never>?
     @State private var catalogJumpTitle: String?
+    @State private var forceCatalogRefreshOnOpen = false
+    @State private var catalogFeedback: String?
     @State private var showsBookSearch = false
     @State private var lastPageTurnAcceleration: (page: Int, at: Date)?
     @State private var visibleChapterContext: ReaderVisibleChapterContext?
@@ -742,6 +747,7 @@ private struct ReaderScreen: View {
 
             if let cacheToast = uiStore.cacheToast {
                 toastOverlay(message: cacheToast)
+                    .allowsHitTesting(false)
                     .zIndex(40)
             }
 
@@ -3563,16 +3569,10 @@ private struct ReaderScreen: View {
             onSelectBookmark: { bookmark in
                 jumpToBookmark(bookmark)
             },
-            onRefresh: {
-                Task {
-                    if await viewModel.reloadCatalog() {
-                        await showToast(String(localized: "目录已刷新"))
-                    }
-                }
-            },
+            onRefresh: { Task { await refreshOpenCatalog(forceRefresh: true) } },
             onSwitchSource: nil,
             catalogSnapshot: displayCatalog ?? original,
-            showsRefreshButton: true,
+            showsRefreshButton: viewModel.canRefreshCatalog,
             conversionMode: effectiveFanjianMode,
             annotations: annotationController.annotations,
             showsAnnotations: true,
@@ -3606,7 +3606,20 @@ private struct ReaderScreen: View {
                 .padding(.vertical, AppSpacing.compact)
                 .background(InkPaper.pageCanvas)
                 .accessibilityIdentifier("reader.catalog.jump.loading")
+            } else if viewModel.isRefreshingCatalog {
+                ProgressView("正在加载目录…").padding(.vertical, 10)
+            } else if let catalogFeedback {
+                Text(catalogFeedback).font(.footnote).multilineTextAlignment(.center)
+                    .lineLimit(3).padding(10).frame(maxWidth: .infinity)
+                    .background(InkPaper.pageCanvas)
+                    .accessibilityIdentifier("reader.catalog.feedback")
             }
+        }
+        .task {
+            let force = forceCatalogRefreshOnOpen
+            forceCatalogRefreshOnOpen = false
+            guard force || (viewModel.content == nil && viewModel.needsCatalogForBrowsing) else { return }
+            await refreshOpenCatalog(forceRefresh: force)
         }
         .onDisappear(perform: cancelCatalogJump)
         .modifier(CatalogCacheMarks(
@@ -3706,9 +3719,28 @@ private struct ReaderScreen: View {
         jumpFromCatalogOverlay(chapter)
     }
 
+    @MainActor
+    private func refreshOpenCatalog(forceRefresh: Bool) async {
+        guard activePanel == .catalog, !viewModel.isRefreshingCatalog, !viewModel.isLoading else { return }
+        let transition = panelTransitionID
+        let generation = viewModel.currentGeneration
+        catalogFeedback = nil
+        let success = await viewModel.browseCatalog(forceRefresh: forceRefresh)
+        guard !Task.isCancelled, activePanel == .catalog, transition == panelTransitionID,
+              viewModel.currentGeneration == generation, !didRequestReaderExit else { return }
+        if !success {
+            catalogFeedback = viewModel.catalogNotice ?? "目录加载失败，请稍后重试。"
+        } else if forceRefresh, viewModel.content == nil {
+            catalogFeedback = "目录已刷新，可选择其他章节。"
+        } else if forceRefresh {
+            await showToast(String(localized: "目录已刷新"))
+        }
+    }
+
     private func jumpFromCatalogOverlay(_ chapter: ChapterItem) {
         guard !chapter.isVolume else { return }
         cancelCatalogJump()
+        catalogFeedback = nil
         handleUserPageNavigation()
         catalogJumpTitle = chapter.title
         catalogJumpTask = Task {
@@ -3724,7 +3756,7 @@ private struct ReaderScreen: View {
                 closeChrome()
             } else {
                 catalogSegmentSelection = 0
-                await showToast("《\(chapter.title)》暂时无法打开")
+                catalogFeedback = viewModel.issue?.message ?? "《\(chapter.title)》暂时无法打开"
             }
         }
     }
@@ -5086,8 +5118,10 @@ private struct ReaderScreen: View {
                 }
             }
         case .reloadCatalog:
-            Task {
-                _ = await viewModel.reloadCatalog()
+            if viewModel.content == nil {
+                openPanel(.catalog, forceCatalogRefresh: true)
+            } else {
+                Task { _ = await viewModel.reloadCatalog() }
             }
         case .skipFailedChapter:
             Task {
@@ -5681,12 +5715,14 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func openPanel(_ panel: ReaderPanel, returningToParent: Bool = false) {
+    private func openPanel(_ panel: ReaderPanel, returningToParent: Bool = false, forceCatalogRefresh: Bool = false) {
         autoReadSession.pause()
         showTutorialNudge = false
         panelTransitionID += 1
         if panel == .catalog {
             viewModel.cancelBackgroundChapterWork()
+            forceCatalogRefreshOnOpen = forceCatalogRefresh
+            catalogFeedback = nil
             catalogSegmentSelection = 0
             catalogSearchText = ""
         } else if panel == .sourceSwitch {
@@ -5949,7 +5985,7 @@ private struct ReaderScreen: View {
             brightnessTask.cancel()
         }
         logReaderEvent("task loadIfNeeded contentReady=\(viewModel.content != nil)")
-        if viewModel.content == nil {
+        if viewModel.content == nil, !viewModel.hasBlockingIssue {
             if viewModel.openingTrace == nil {
                 viewModel.openingTrace = ReaderOpeningTrace(logger: container.logger)
             }

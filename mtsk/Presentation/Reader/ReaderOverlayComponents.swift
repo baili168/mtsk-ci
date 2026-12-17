@@ -13,7 +13,9 @@ enum ReaderActionProminence {
     case plain
 }
 struct ReaderActionDescriptor: Identifiable {
-    let id = UUID()
+    // Recovery actions are deduplicated by ReaderStore. Do not replace a
+    // pressed button when battery, clock or loading state publishes a change.
+    var id: String { title }
     let title: String
     let systemImage: String?
     let role: ButtonRole?
@@ -820,14 +822,7 @@ private struct AnyPrimitiveButtonStyle: PrimitiveButtonStyle {
     }
 }
 
-/// 1:1 香色闺阁 ReadErrorView (反汇编自 ReadErrorView: 0x10006c70c)
-/// 居中布局：标题(_titleLb, 最多2行, adjustsFontSizeToFitWidth=true, 居中对齐, center y = height/2 - 120)
-/// 紧随3个垂直操作按键：
-/// 1. 重试 (tag 101, retry action, center y = height/2 - 60)
-/// 2. 换源 (tag 102, switch source action, center y = height/2)
-/// 3. 返回 (tag 103, close/back action, center y = height/2 + 60)
-/// 每个按键：宽 200pt, 高 40pt, 圆角 5pt (sd_roundedCornerImageWithRadius: 5.0), 间距 20pt
-/// 按键底色为香色经典按键橙色 RGB(252, 148, 38)
+/// Keep all recovery actions reachable even on short or landscape screens.
 struct XiangseReadErrorView: View {
     let title: String
     let onRetry: () -> Void
@@ -837,85 +832,48 @@ struct XiangseReadErrorView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            VStack(spacing: 0) {
-                Spacer()
-
-                // _titleLb: 2行居中自适应缩放标签
-                Text(title)
-                    .appChromeFont(size: 16, weight: .regular)
-                    .foregroundStyle(Color.primary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .frame(maxWidth: min(280, proxy.size.width - 48))
-                    .padding(.horizontal, AppSpacing.extraLarge)
-                    .padding(.bottom, AppSpacing.extraLarge)
-
-                // 3个垂直操作按键 (宽200, 高40, 圆角5, 间距20)
-                VStack(spacing: AppSpacing.large) {
-                    Button(action: onRetry) {
-                        Text("重试")
-                            .appChromeFont(size: 15, weight: .medium)
-                            .foregroundStyle(.white)
-                            .frame(width: 200, height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: AppRadius.button, style: .continuous)
-                                    .fill(XiangseStyle.buttonOrange)
-                            )
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityIdentifier("reader.error.retry")
-
-                    Button(action: onSwitchSource) {
-                        Text("换源")
-                            .appChromeFont(size: 15, weight: .medium)
-                            .foregroundStyle(.white)
-                            .frame(width: 200, height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: AppRadius.button, style: .continuous)
-                                    .fill(XiangseStyle.buttonOrange)
-                            )
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityIdentifier("reader.error.switch_source")
-
-                    Button(action: onBack) {
-                        Text("返回")
-                            .appChromeFont(size: 15, weight: .medium)
-                            .foregroundStyle(.white)
-                            .frame(width: 200, height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: AppRadius.button, style: .continuous)
-                                    .fill(XiangseStyle.buttonOrange)
-                            )
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityIdentifier("reader.error.back")
-
-                    ForEach(additionalActions) { action in
-                        Button(action: action.action) {
-                            Text(action.title)
-                                .appChromeFont(size: 15, weight: .medium)
-                                .foregroundStyle(Color.primary)
-                                .frame(width: 200, height: 40)
-                                .background(
-                                    RoundedRectangle(cornerRadius: AppRadius.button, style: .continuous)
-                                        .fill(Color(.secondarySystemBackground))
-                                )
-                        }
-                        .buttonStyle(AppPressableButtonStyle())
-                    }
-                }
-
-                Spacer()
-                Spacer()
+            ScrollView {
+                buttons.frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                Color(uiColor: .systemBackground).ignoresSafeArea()
-            )
+            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         }
         .transition(.opacity)
+    }
+
+    private var buttons: some View {
+        VStack(spacing: AppSpacing.standard) {
+            Text(title)
+                .appChromeFont(size: 16, weight: .regular)
+                .foregroundStyle(Color.primary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 280)
+                .accessibilityIdentifier("reader.error.message")
+                .padding(.horizontal, AppSpacing.extraLarge)
+            recoveryButton("重试", action: onRetry)
+                .accessibilityIdentifier("reader.error.retry")
+            recoveryButton("换源", action: onSwitchSource)
+                .accessibilityIdentifier("reader.error.switch_source")
+            recoveryButton("返回", action: onBack)
+                .accessibilityIdentifier("reader.error.back")
+            ForEach(additionalActions) { action in
+                recoveryButton(action.title, secondary: true, action: action.action)
+            }
+        }
+        .padding(.vertical, AppSpacing.extraLarge)
+    }
+
+    private func recoveryButton(_ title: String, secondary: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .appChromeFont(size: 15, weight: .medium)
+                .foregroundStyle(secondary ? Color.primary : Color.white)
+                .frame(width: 200).frame(minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: AppRadius.button, style: .continuous)
+                    .fill(secondary ? Color(uiColor: .secondarySystemBackground) : XiangseStyle.buttonOrange))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AppPressableButtonStyle())
     }
 }
 
