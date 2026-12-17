@@ -28,18 +28,22 @@ final class ExternalDocumentShareUITests: XCTestCase {
         func item(_ prefix: String) -> XCUIElement {
             files.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", prefix)).firstMatch
         }
+        func isShareSenderFolder() -> Bool {
+            files.descendants(matching: .any).matching(NSPredicate(format: "identifier CONTAINS %@", "Title: ShareSender")).firstMatch.exists
+                || files.buttons["ShareSender, 操作菜单"].firstMatch.exists
+        }
         files.launchInSimplifiedChinese()
         let welcome = labeled(["继续", "Continue"])
         if welcome.waitForExistence(timeout: 3), welcome.isHittable { welcome.tap() }
         let browse = files.tabBars.buttons.matching(NSPredicate(format: "label IN %@", ["Browse", "浏览"])).firstMatch
         if browse.waitForExistence(timeout: 5) { browse.tap() }
-        if !item("HJJson").exists && !item("ShareSender").exists {
+        if !item("HJJson").exists && !isShareSenderFolder() {
             let device = labeled(["On My iPhone", "我的 iPhone", "我的iPhone"])
             if !device.waitForExistence(timeout: 3), browse.exists { browse.tap() }
             XCTAssertTrue(device.waitForExistence(timeout: 12), files.debugDescription)
             device.tap()
         }
-        if !item("HJJson").exists {
+        if !item("HJJson").exists && !isShareSenderFolder() {
             let folder = item("ShareSender")
             XCTAssertTrue(folder.waitForExistence(timeout: 20), files.debugDescription)
             folder.tap()

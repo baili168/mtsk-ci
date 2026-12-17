@@ -21,7 +21,6 @@ struct SiteManagerReplicaView: View {
     @State private var isImportPresented = false
     @State private var showingSubscriptions = false
     @State private var feedRequest: SourceFeedRequest?
-    @State private var managingSource: SourceSummary?
     @State private var confirmUpdateAll = false
     @State private var checkingSubscriptions: Task<Void, Never>?
     @State private var importDraft = SourceImportDraft()
@@ -96,14 +95,6 @@ struct SiteManagerReplicaView: View {
             .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
             .sheet(isPresented: $isCheckSheetPresented) {
                 SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
-            }
-            .confirmationDialog(managingSource?.name ?? "书源操作", isPresented: Binding(
-                get: { managingSource != nil }, set: { if !$0 { managingSource = nil } }
-            ), titleVisibility: .visible, presenting: managingSource) { source in
-                Button(pinnedTopIDs.contains(source.id) ? "取消置顶" : "置顶") { toggleToTop(for: source) }
-                Button("更新来源") { openFeed(for: source, quick: false) }
-                Button("删除书源", role: .destructive) { requestDelete(sources: [source], title: "删除书源") }
-                Button("取消", role: .cancel) {}
             }
             .alert("更新全部订阅？", isPresented: $confirmUpdateAll) {
                 Button("取消", role: .cancel) {}
@@ -189,7 +180,9 @@ struct SiteManagerReplicaView: View {
                                     }
                                 }
                             },
-                            onManage: { managingSource = $0 },
+                            onManage: { openFeed(for: $0, quick: false) },
+                            onTogglePin: { toggleToTop(for: $0) },
+                            onDelete: { requestDelete(sources: [$0], title: "删除书源") },
                             onShare: { source in
                                 exportSources([source])
                             },

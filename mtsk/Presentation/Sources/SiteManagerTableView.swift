@@ -32,6 +32,8 @@ struct SiteManagerTableView: UIViewRepresentable {
     var onToggleEnabled: ((SourceSummary) -> Void)? = nil
     let onLongPress: (SourceSummary) -> Void
     let onManage: (SourceSummary) -> Void
+    let onTogglePin: (SourceSummary) -> Void
+    let onDelete: (SourceSummary) -> Void
     let onShare: (SourceSummary) -> Void
     let onUpdate: (SourceSummary) -> Void
     let onToggleSelection: (SourceSummary) -> Void
@@ -277,11 +279,20 @@ struct SiteManagerTableView: UIViewRepresentable {
             guard indexPath.section < parent.sections.count,
                   indexPath.row < parent.sections[indexPath.section].sources.count else { return nil }
             let source = parent.sections[indexPath.section].sources[indexPath.row]
-            let more = UIContextualAction(style: .normal, title: "更多") { [weak self] _, _, completion in
+            let isPinned = parent.pinnedTopIDs.contains(source.id)
+            let pin = UIContextualAction(style: .normal, title: isPinned ? "取消置顶" : "置顶") { [weak self] _, _, completion in
+                completion(true)
+                self?.parent.onTogglePin(source)
+            }
+            pin.backgroundColor = .systemIndigo
+            pin.image = UIImage(systemName: isPinned ? "pin.slash" : "pin.fill")
+
+            let manage = UIContextualAction(style: .normal, title: "管理") { [weak self] _, _, completion in
                 completion(true)
                 self?.parent.onManage(source)
             }
-            more.backgroundColor = .systemGray
+            manage.backgroundColor = .systemGray
+            manage.image = UIImage(systemName: "link")
 
             let shareAction = UIContextualAction(
                 style: .normal,
@@ -291,15 +302,27 @@ struct SiteManagerTableView: UIViewRepresentable {
                 completion(true)
             }
             shareAction.backgroundColor = AppRowActionColor.share
+            shareAction.image = UIImage(systemName: "square.and.arrow.up")
 
-            let actionTitle = parent.subscribedAliases.contains(source.alias) ? "更新" : "绑定"
+            let isSubscribed = parent.subscribedAliases.contains(source.alias)
+            let actionTitle = isSubscribed ? "更新" : "绑定"
             let update = UIContextualAction(style: .normal, title: actionTitle) { [weak self] _, _, completion in
                 completion(true)
                 self?.parent.onUpdate(source)
             }
             update.backgroundColor = UIColor(AppPalette.selectionAccent)
+            update.image = UIImage(systemName: isSubscribed ? "arrow.clockwise" : "link")
 
-            let config = UISwipeActionsConfiguration(actions: [more, shareAction, update])
+            let delete = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, completion in
+                completion(true)
+                self?.parent.onDelete(source)
+            }
+            delete.image = UIImage(systemName: "trash")
+
+            // The array's first action sits nearest the trailing edge. UIKit has
+            // no documented action-count cap; keep action titles short so
+            // all five distinct operations fit a standard phone-width row.
+            let config = UISwipeActionsConfiguration(actions: [delete, pin, manage, shareAction, update])
             config.performsFirstActionWithFullSwipe = false
             return config
         }

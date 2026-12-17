@@ -2,6 +2,58 @@ import XCTest
 
 @MainActor
 final class SourceFeedsUITests: XCTestCase {
+    func testSourceRowSwipeExposesFiveActionsAtOneLevel() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-source-feeds"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "source-swipe-actions-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+
+        func button(_ id: String) -> XCUIElement {
+            let element = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                element.exists && element.isEnabled && element.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 18), .completed, "\(id): \(app.debugDescription)")
+            return element
+        }
+
+        button("root.drawer.button").tap()
+        button("drawer.siteManager").tap()
+        button("source.import.button").tap()
+        let field = app.textViews["source.urlimport.field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 12), app.debugDescription)
+        field.tap()
+        field.typeText("https://feed.invalid/one")
+        button("source.urlimport.confirm.button").tap()
+        button("source.import.confirmSelected.button").tap()
+
+        let row = app.cells["source.manager.row.订阅甲"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20), app.debugDescription)
+        row.swipeLeft()
+        for title in ["更新", "分享", "管理", "删除"] {
+            XCTAssertTrue(button(title).exists, "左滑应直接显示‘\(title)’，不再需要点‘更多’")
+        }
+        let pin = app.buttons.matching(NSPredicate(format: "label IN %@", ["置顶", "取消置顶"])).firstMatch
+        XCTAssertTrue(pin.exists && pin.isHittable, "置顶及取消置顶应直接显示在同一层")
+        // The header's own menu remains; only the row-level "更多" shortcut is removed.
+        XCTAssertTrue(app.buttons["source.more.button"].exists)
+
+        // The management action still opens the existing update-address sheet,
+        // not the source detail or a rule editor.
+        button("管理").tap()
+        button("source.feed.close").tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 12), "Closing management must return to the same row")
+        row.swipeLeft()
+        let delete = button("删除")
+        delete.tap()
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 12), "Delete still requires explicit confirmation")
+        confirmation.buttons["取消"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 12), "Cancelling must preserve the installed source")
+    }
+
     func testBothTabsUseSameImportAndCancelKeepsSelectedTab() {
         continueAfterFailure = false
         let app = XCUIApplication()

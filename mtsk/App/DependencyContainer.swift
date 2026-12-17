@@ -345,7 +345,7 @@ final class DependencyContainer: ObservableObject {
 
     /// 单文件 JS 书源（mainJs）的分流：有 mainJs 的源走 JS 引擎，其余原样交给 sourceActionRunner。
     /// 原生香色源在准入闸门内再分一次流（`XBSSourceActionRunner`，开关见 `XBSKernelRollout`）。
-    /// 书源检测、回放、调试服务器直接用它；用户路径在它外面再套“登录失效”观察。
+    /// 书源检测、回放直接用它；用户路径在它外面再套“登录失效”观察。
     ///
     /// 引擎的期限比规则脚本长得多：JS 源的 search / getChapters 等函数里自己发网络请求，
     /// 整个函数都在脚本内执行。各用例有自己的整体超时，取消也会一路传到这里。
@@ -377,7 +377,7 @@ final class DependencyContainer: ObservableObject {
     }()
 
     /// 用户触发的搜索 / 发现 / 详情 / 目录 / 正文：请求被拒绝时标记“登录失效”。
-    /// 书源检测、回放与调试服务器用 jsSourceAwareRunner，不计入。
+    /// 书源检测与回放用 jsSourceAwareRunner，不计入。
     lazy var userFacingSourceActionRunner: SourceActionRunning = {
         SourceLoginRejectionObservingRunner(base: jsSourceAwareRunner, rejections: sourceLoginRejections)
     }()
@@ -588,15 +588,6 @@ final class DependencyContainer: ObservableObject {
     lazy var replaySourceWorkflowUseCase: ReplaySourceWorkflowUseCase = {
         ReplaySourceWorkflowUseCase(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner
-        )
-    }()
-
-    lazy var legadoSourceDebugServer: LegadoSourceDebugServer = {
-        LegadoSourceDebugServer(
-            port: 1123,
-            logger: logger,
-            repository: sourceRepository,
             runner: jsSourceAwareRunner
         )
     }()

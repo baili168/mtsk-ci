@@ -488,8 +488,6 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
     case searchSettings
     case bookshelfSettings
     case comicReaderSettings
-    case rssSubscriptions
-    case sourceDebugger
     case cacheManagement
     case cloudBackup
     case about
@@ -508,10 +506,6 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
             return String(localized: "书架界面设置")
         case .comicReaderSettings:
             return String(localized: "漫画阅读界面设置")
-        case .rssSubscriptions:
-            return String(localized: "RSS 订阅")
-        case .sourceDebugger:
-            return String(localized: "书源调试器")
         case .cacheManagement:
             return String(localized: "缓存管理")
         case .cloudBackup:
@@ -533,10 +527,6 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
             return String(localized: "排序、更新策略与启动续读")
         case .comicReaderSettings:
             return String(localized: "预留漫画阅读器设置入口")
-        case .rssSubscriptions:
-            return String(localized: "RSS/ATOM/RDF 订阅读取与预览")
-        case .sourceDebugger:
-            return String(localized: "按搜索、详情、目录、正文四步回放书源")
         case .cacheManagement:
             return String(localized: "正文缓存、封面缓存与搜索历史")
         case .cloudBackup:
@@ -558,10 +548,6 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
             return "books.vertical"
         case .comicReaderSettings:
             return "photo.on.rectangle"
-        case .rssSubscriptions:
-            return "dot.radiowaves.left.and.right"
-        case .sourceDebugger:
-            return "ladybug"
         case .cacheManagement:
             return "externaldrive.badge.timemachine"
         case .cloudBackup:
@@ -837,8 +823,6 @@ final class MeViewModel: ObservableObject {
         .searchSettings,
         .bookshelfSettings,
         .comicReaderSettings,
-        .rssSubscriptions,
-        .sourceDebugger
     ]
 
     let secondaryDestinations: [MeDestination] = [
@@ -1095,33 +1079,6 @@ final class MeViewModel: ObservableObject {
         userDefaults.set(now, forKey: BackupConstants.lastBackupAtKey)
         lastBackupAt = now
         actionMessage = String(localized: "备份文件已导出，可保存到 iCloud Drive 或本地文件夹。")
-    }
-
-    func exportBookshelfIndexData() async throws -> BackupExportArtifact {
-        try await PremiumBackupAccess.requireExport(using: premiumGate)
-        let entries = try await progressRepository.fetchBookshelf(limit: 10_000)
-            .sorted { $0.updatedAt > $1.updatedAt }
-        var lines = [String(localized: "书架导出"), String(localized: "生成时间：\(Date().formatted(date: .abbreviated, time: .shortened))"), ""]
-        for (index, entry) in entries.enumerated() {
-            lines.append("\(index + 1). \(entry.bookTitle)")
-            let author = entry.author.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !author.isEmpty {
-                lines.append(String(localized: "作者：\(author)"))
-            }
-            lines.append(String(localized: "当前章节：\(entry.chapterTitle)"))
-            lines.append(String(localized: "章节地址：\(entry.chapterURL)"))
-            lines.append(String(localized: "书籍ID：\(entry.bookID)"))
-            lines.append(String(localized: "更新时间：\(entry.updatedAt.formatted(date: .abbreviated, time: .shortened))"))
-            lines.append("")
-        }
-        let formatter = DateFormatter()
-        formatter.dateFormat = BackupConstants.dateFormat
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        try await PremiumBackupAccess.requireExport(using: premiumGate)
-        return BackupExportArtifact(
-            data: Data(lines.joined(separator: "\n").utf8),
-            suggestedFilename: "mtsk-bookshelf-\(formatter.string(from: Date())).txt"
-        )
     }
 
     func loadBookshelfExportItems() async {

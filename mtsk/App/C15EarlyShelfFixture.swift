@@ -29,11 +29,14 @@ enum C15EarlyShelfFixture {
     }
 
     static var sourceJSON: String {
+        let categoryURL = dataURL(mediaType: "text/html", body: "<ul><li><a href=\"\(detailURL)\">\(title)</a><span>\(author)</span></li></ul>")
         let source: [String: Any] = [
             "sourceName": sourceName,
             "sourceUrl": sourceURL,
             "sourceType": "text",
             "enable": 1,
+            "enabledExplore": true,
+            "exploreUrl": "分类::\(categoryURL)",
             "weight": "110",
             "bookWorld": [
                 "category": [

@@ -150,6 +150,9 @@ enum AppRoute: Hashable, Codable, Sendable {
 
     private static func decodeMeDestination(_ rawValue: String?) -> MeDestination? {
         guard let rawValue else { return nil }
+        // A legacy navigation snapshot may still point at the removed RSS
+        // manager. Treat it like an absent destination and restore Settings.
+        guard rawValue != "rssSubscriptions" else { return nil }
         return MeDestination(rawValue: rawValue)
     }
 

@@ -5946,28 +5946,6 @@
         }
       }
     },
-    "书源调试器" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Source Debugger"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "书源调试器"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "書源除錯器"
-          }
-        }
-      }
-    },
     "书签" : {
       "localizations" : {
         "en" : {
@@ -19616,28 +19594,6 @@
         }
       }
     },
-    "按搜索、详情、目录、正文四步回放书源" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replay a source in four steps: search, details, contents and text"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按搜索、详情、目录、正文四步回放书源"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按搜尋、詳情、目錄、正文四步回放書源"
-          }
-        }
-      }
-    },
     "按整行识别章节标题，支持自定义正则表达式。先预览匹配结果，再应用。" : {
       "localizations" : {
         "en" : {
@@ -20933,28 +20889,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "支援 JSON / XBS 書源和 Legado 單檔案 JS 書源。"
-          }
-        }
-      }
-    },
-    "支持 legado Web 前端 /bookSourceDebug 协议：发送 {\"tag\":\"书源URL\",\"key\":\"调试关键词或URL\"}" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supports the Legado web /bookSourceDebug protocol: send {\"tag\":\"source URL\",\"key\":\"debug keyword or URL\"}"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "支持 legado Web 前端 /bookSourceDebug 协议：发送 {\"tag\":\"书源URL\",\"key\":\"调试关键词或URL\"}"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "支援 legado Web 前端 /bookSourceDebug 協議：傳送 {\"tag\":\"書源URL\",\"key\":\"除錯關鍵詞或URL\"}"
           }
         }
       }
@@ -34602,28 +34536,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "警告：%@"
-          }
-        }
-      }
-    },
-    "调试当前书源" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Debug this source"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "调试当前书源"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "偵錯目前書源"
           }
         }
       }

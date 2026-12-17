@@ -67,17 +67,6 @@ struct SourceDetailLoader: View {
                         .accessibilityIdentifier("source.detail.back.button")
                 }
             }
-            if let model {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        SourceDebuggerSettingsPage(container: container, sourceAlias: model.source.alias)
-                    } label: {
-                        Image(systemName: "ladybug")
-                    }
-                    .accessibilityLabel("调试当前书源")
-                    .accessibilityIdentifier("source.detail.debugger")
-                }
-            }
         }
         .task(id: alias) {
             await library.reloadSubscriptions()

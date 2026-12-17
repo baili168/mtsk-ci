@@ -60,14 +60,13 @@ final class SourceDetailNavigationUITests: XCTestCase {
         tap("drawer.siteManager")
         let manager = app.buttons["source.manager.back.button"].firstMatch
         let back = app.buttons["source.detail.back.button"].firstMatch
-        let debugger = app.buttons["source.detail.debugger"].firstMatch
         for (index, alias) in ["c15-reading-flow", "c15-multi-search-1", "c15-reading-flow"].enumerated() {
             let row = app.cells["source.manager.row.\(alias)"].firstMatch
             ready(row, alias)
             // Stay clear of the enable switch at the trailing edge.
             row.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.5)).tap()
             ready(back, "Return control must be available inside the detail")
-            ready(debugger, "Source detail must finish loading")
+            XCTAssertFalse(app.buttons["source.detail.debugger"].exists, "Source debugger was removed from source detail")
             if index == 1 {
                 let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.55))
                 let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.55))
