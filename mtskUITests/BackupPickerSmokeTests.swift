@@ -63,8 +63,15 @@ final class BackupPickerSmokeTests: XCTestCase {
         }
         openExternalCopy()
         tap("local.backup.cancelRestore")
-        XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForNonExistence(timeout: 8))
-        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        // UIKit can retain a stale AX snapshot of the old preview during a
+        // transition. Require a usable list and no actionable confirmation.
+        let listReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let select = app.buttons["local.backup.import"].firstMatch
+            let confirm = app.buttons["local.backup.confirm"].firstMatch
+            return empty.exists && select.exists && select.isEnabled && select.isHittable &&
+                (!confirm.exists || !confirm.isHittable)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [listReady], timeout: 20), .completed, app.debugDescription)
         openExternalCopy()
         tap("local.backup.confirm")
         XCTAssertTrue(app.buttons["local.backup.confirm"].waitForNonExistence(timeout: 30))

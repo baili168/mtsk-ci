@@ -35,8 +35,22 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         tapReaderToolbarItem("reader.catalog.button", x: 53, in: app)
         XCTAssertTrue(app.buttons["catalog.segment.bookmarks"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
-        let last = app.cells["chapter.row.4"].firstMatch
-        tap(last)
+        // The covered catalog also has B's latest row after the handoff. iOS 16
+        // exposes both UIKit tables even when the outer SwiftUI view is hidden.
+        let last = app.descendants(matching: .any).matching(identifier: "chapter.row.4")
+        func foregroundLastChapter() -> XCUIElement? {
+            last.allElementsBoundByIndex.first { $0.isEnabled && $0.isHittable && $0.label.contains("第四章 新篇") }
+        }
+        func waitForLastChapter() -> XCUIElement? {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in foregroundLastChapter() != nil }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 25) == .completed else {
+                XCTFail("Expected B's last chapter in the foreground: \(app.debugDescription)")
+                return nil
+            }
+            return foregroundLastChapter()
+        }
+        guard let latest = waitForLastChapter() else { return }
+        latest.tap()
         waitForBody("C15 独有末章正文", in: app)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["reader.back.button"].firstMatch.waitForExistence(timeout: 12))
@@ -44,7 +58,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         XCTAssertEqual(window.frame.size, CGSize(width: 390, height: 844))
         window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 28, dy: 69)).tap()
         XCTAssertTrue(app.descendants(matching: .any)["reader.canvas.left"].firstMatch.waitForNonExistence(timeout: 15))
-        XCTAssertTrue(last.waitForExistence(timeout: 15), "The original catalog must adopt B's extra chapter")
+        XCTAssertNotNil(waitForLastChapter(), "The original catalog must adopt B's extra chapter")
         tap(app.buttons["chapter.list.back.button"].firstMatch)
         func verifyDetail() {
             let progress = app.descendants(matching: .any)["detail.readingProgress"].firstMatch
