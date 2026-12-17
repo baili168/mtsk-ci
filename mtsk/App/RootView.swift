@@ -1995,11 +1995,9 @@ struct RootView: View {
 
     private func loadDiscoverUITestFixture() async {
         let fixture: String
-        #if DEBUG
         if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument) {
             fixture = C15EarlyShelfFixture.sourceJSON
         } else {
-        #endif
         fixture = """
         {
           "ui-test-discover": {
@@ -2077,9 +2075,7 @@ struct RootView: View {
           }
         }
         """
-        #if DEBUG
         }
-        #endif
 
         do {
             let rawJSON: String

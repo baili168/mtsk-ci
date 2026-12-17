@@ -104,4 +104,11 @@ enum C15EarlyShelfFixture {
         """#
     }
 }
+#else
+/// RootView keeps its test-fixture selector compilable in non-debug archives;
+/// all source data and generated pages stay out of production builds.
+enum C15EarlyShelfFixture {
+    static let argument = "-ui-test-discover-early-shelf"
+    static let sourceJSON = "{}"
+}
 #endif
