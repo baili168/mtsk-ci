@@ -817,21 +817,23 @@ struct RootView: View {
         }
         .onChangeCompat(of: discoverViewModel.isSourceSheetPresented) { isPresented in
             guard isPresented else { return }
+            guard canOpenDiscoverAction else {
+                discoverViewModel.isSourceSheetPresented = false
+                return
+            }
             pendingDiscoverSourceAlias = discoverViewModel.selectedSource?.alias
             navigationCoordinator.present(.discoverSourcePicker)
         }
         .onChangeCompat(of: navigationCoordinator.route) { _ in
             rootNavigationPathSnapshot = navigationCoordinator.encodedPathSnapshot()
         }
-        .background(SharedSourceWindowAnchor(presenter: sharedSources).frame(width: 0, height: 0))
-        .onOpenURL { url in
-            handleOpenURL(url)
-        }
         .onChangeCompat(of: scenePhase) { phase in
             guard phase == .active else { return }
+            sharedSources.enable()
             processExternalSourceFilesIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            sharedSources.enable()
             processExternalSourceFilesIfNeeded()
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -964,6 +966,11 @@ struct RootView: View {
             }
             #endif
         }
+        // Receive documents outside navigation, sheets and the reader's appearance
+        // host. A cold handoff must not wait for shelf loading or data repairs.
+        .background(SharedSourceWindowAnchor(presenter: sharedSources).frame(width: 1, height: 1).allowsHitTesting(false))
+        .onAppear { sharedSources.enable() }
+        .onOpenURL { handleOpenURL($0) }
     }
 
     private func homeRootPage(screenSize: CGSize, menuWidth: CGFloat, bottomSafeAreaInset: CGFloat) -> some View {
@@ -1052,8 +1059,8 @@ struct RootView: View {
                         DiscoverView(
                             viewModel: discoverViewModel,
                             bottomSafeAreaInset: bottomSafeAreaInset,
-                            onManageSources: { navigationCoordinator.present(.siteManager) },
-                            onOpenSourceSettings: { navigationCoordinator.present(.sourceDetail(alias: $0)) },
+                            onManageSources: { if canOpenDiscoverAction { navigationCoordinator.present(.siteManager) } },
+                            onOpenSourceSettings: { if canOpenDiscoverAction { navigationCoordinator.present(.sourceDetail(alias: $0)) } },
                             onSearch: { query, sourceID in presentSearch(query: query, sourceID: sourceID) },
                             detailFactory: { makeBookDetailView($0) }
                         )
@@ -1621,6 +1628,14 @@ struct RootView: View {
         if url.isFileURL {
             guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
             let access = url.startAccessingSecurityScopedResource()
+            if SharedSourceDocument.accepts(url) {
+                let skinStore = self.skinStore, voicePackCoordinator = self.voicePackCoordinator
+                sharedSources.receive(url, didAccess: access, library: sourceLibraryViewModel) { document, kind in
+                    if kind == .appTheme { await skinStore.readImport(from: document) }
+                    else if kind == .voicePack { await voicePackCoordinator.importFromFileURL(document) }
+                }
+                return
+            }
             #if SELF_SIGNED_FULL_ACCESS
             if [LocalBackupArchive.fileExtension, "mtskbackup"].contains(url.pathExtension.lowercased()) {
                 sharedSources.enqueueBackup(url, didAccess: access)
@@ -1630,10 +1645,6 @@ struct RootView: View {
             guard let kind = ExternalFileImportKind(fileURL: url) else {
                 if access { url.stopAccessingSecurityScopedResource() }
                 appState.showToast(String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。"))
-                return
-            }
-            if kind == .source {
-                sharedSources.enqueue(file: url, didAccess: access, library: sourceLibraryViewModel)
                 return
             }
             externalSourceFiles.append((url, access, kind))
@@ -1669,7 +1680,7 @@ struct RootView: View {
         case "search":
             let query = queryValue(for: ["q", "query", "keyWord", "keyword"])
             let scopeID = queryValue(for: ["source", "sourceID", "scopeID", "scope"])
-            presentSearch(query: query, sourceID: scopeID)
+            presentSearch(query: query, sourceID: scopeID, external: true)
         case "book", "bookdetail", "detail":
             if let sourceID = queryValue(for: ["source", "sourceID"]),
                let detailURL = queryValue(for: ["detailUrl", "url", "detailURL"]) {
@@ -2185,7 +2196,14 @@ struct RootView: View {
         #endif
     }
 
-    private func presentSearch(query: String? = nil, sourceID: String? = nil) {
+    private var canOpenDiscoverAction: Bool {
+        !container.sourceAuthCoordinator.isPrompting && navigationCoordinator.route == nil
+    }
+
+    private func presentSearch(query: String? = nil, sourceID: String? = nil, external: Bool = false) {
+        // A second tap during presentation must not reset an active search or
+        // tear down discovery underneath a pending login. Keep deep links intact.
+        guard external || canOpenDiscoverAction else { return }
         discoverViewModel.cancelActiveLoads()
         let effectiveSourceID: String?
         if let sourceID, !sourceID.isEmpty {

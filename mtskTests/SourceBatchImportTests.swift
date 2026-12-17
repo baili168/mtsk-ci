@@ -73,6 +73,24 @@ final class SourceBatchImportTests: XCTestCase {
         func trigger() { cancel() }
     }
 
+    @MainActor func testSharedDocumentSurvivesProviderRemovalBeforePreview() async throws {
+        let input = FileManager.default.temporaryDirectory.appendingPathComponent("示例(API) \(UUID()).XBS")
+        let bytes = XBSEncoder.encode(Data(#"{"示例":{"sourceName":"示例","sourceUrl":"https://example.invalid","searchBook":{}}}"#.utf8))
+        try bytes.write(to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
+        let pending = SharedSourceDocument(input, didAccess: false) { _, _ in XCTFail("Wrong document type") }
+        let copy = try await pending.sourceURL()
+        let local = try XCTUnwrap(copy)
+        XCTAssertNotEqual(input, local)
+        XCTAssertEqual(local.pathExtension, "xbs")
+        try FileManager.default.removeItem(at: input)
+        let importer = importer(Repository())
+        let batch = try await SourceBatchImport.prepare(files: [local], using: importer,
+            readFile: { try Data(contentsOf: $0) }, progress: { _ in })
+        XCTAssertEqual(batch.preview.items.map(\.sourceName), ["示例"])
+        withExtendedLifetime(pending) { XCTAssertTrue(FileManager.default.fileExists(atPath: local.path)) }
+    }
+
     @MainActor func testArrayNamesWithGeneratedSuffixesNeverOverwriteInputRows() async throws {
         for names in [["甲", "甲#2", "甲"], ["甲", "甲", "甲#2"], ["甲#2", "甲", "甲"]] {
             let repository = Repository()

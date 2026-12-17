@@ -12,7 +12,7 @@ enum SourceImportFileTypes {
 
 /// Classifies external file opens before they enter the source, publication or appearance importer.
 /// Content validation remains the responsibility of the selected importer.
-enum ExternalFileImportKind: Equatable {
+enum ExternalFileImportKind: Equatable, Sendable {
     case source
     case publication
     case appearance

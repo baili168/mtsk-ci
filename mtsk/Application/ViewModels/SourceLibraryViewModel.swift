@@ -686,6 +686,11 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
+    func reportUnreadableSharedFiles(_ count: Int) {
+        let message = "\(count) 个共享文件无法读取。请先存到“我的 iPhone”，再从书源管理选择文件。"
+        if importPreview == nil { presentFailure(message) } else { importWarnings.append(message) }
+    }
+
     func previewFileImport(at urls: [URL]) async {
         guard !urls.isEmpty else { return }
         await prepareBatch { progress in

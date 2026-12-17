@@ -12,10 +12,7 @@ if [[ ! -f mtsk.xcodeproj/project.pbxproj ]]; then
   exit 2
 fi
 case "$MODE" in
-  unit)
-    SCOPE=(-only-testing:mtskTests)
-    ;;
-  diagnostics)
+  diagnostics|tests|all)
     # Pin a public mixed-format subscription in the test target only. Never use
     # a personal backup, ship the fixture in the app, or evaluate source scripts.
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -24,6 +21,13 @@ case "$MODE" in
       curl -fsSL --max-time 30 --retry 2 'https://raw.githubusercontent.com/baili168/mtsk-open-source/96bdf5e62b3ddd62062cdfda65647938134856e7/subscription.json' -o "$fixture"
       echo "6ee51b7dba7f701bfd2b68eab7dccaffc523bcbb64f60ef7f055860507747fb0  $fixture" | shasum -a 256 -c -
     fi
+    ;;
+esac
+case "$MODE" in
+  unit)
+    SCOPE=(-only-testing:mtskTests)
+    ;;
+  diagnostics)
     SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests
            -only-testing:mtskTests/PortableRestoreTests -only-testing:mtskTests/LocalBackupArchiveTests
            -only-testing:mtskTests/BackupIdentityTests -only-testing:mtskTests/StrictSourceBackupTests
@@ -37,7 +41,7 @@ case "$MODE" in
            -only-testing:mtskTests/SourceMutationIsolationTests -only-testing:mtskTests/FeedBindingTests
            -only-testing:mtskTests/FeedUpdateTests -only-testing:mtskUITests/SourceFeedsUITests
            -only-testing:mtskUITests/SourceImportSmokeTests -only-testing:mtskUITests/SourceDetailNavigationUITests
-           -only-testing:mtskUITests/HomeShareJSONUITests
+           -only-testing:mtskUITests/HomeShareJSONUITests -only-testing:mtskUITests/ExternalDocumentShareUITests
            -only-testing:mtskTests/VideoPlaybackTests -only-testing:mtskTests/MediaDetailCatalogTests
            -only-testing:mtskUITests/VideoCatalogUITests)
     ;;
@@ -256,6 +260,7 @@ PY
   done
 elif [[ "$MODE" == diagnostics ]]; then
   reboot_simulator "after build-for-testing, before diagnostics"
+  bash tools/ShareSender/install.sh "$SIMULATOR"
   run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}"
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     grep -Eq 'testPublicFeedOnRestoredLibraryKeepsEnabledRowsAndRespectsNewDefaults.*passed' build/import.log || exit 65
@@ -264,6 +269,10 @@ elif [[ "$MODE" == diagnostics ]]; then
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
   done
 else
+  if [[ "$MODE" == tests || "$MODE" == all || "$MODE" == ui ]]; then
+    reboot_simulator "after build-for-testing, before all suites"
+    bash tools/ShareSender/install.sh "$SIMULATOR"
+  fi
   run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}" \
     -retry-tests-on-failure -test-iterations 2
 fi
