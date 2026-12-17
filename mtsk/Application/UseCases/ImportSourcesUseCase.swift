@@ -413,7 +413,9 @@ private struct SourceImportWorker: Sendable {
     private func appendPreview(_ candidates: [Candidate], refreshing: SourceSubscription?, items: inout [SourceImportPreview.Item],
                                skipped: inout [SourceImportPreview.Skipped]) async throws {
         var lookup: SourceImportPreviewLookup?
-        if candidates.count > 1, let reader = repository as? SourceImportPreviewReading {
+        // Use the same strict alias/URL keys for single rows and the last partial
+        // window. A generic fetch by URL could return a native source at that site.
+        if !candidates.isEmpty, let reader = repository as? SourceImportPreviewReading {
             var keys = Set<SourceImportPreviewLookup.Key>()
             for candidate in candidates {
                 let url = candidate.source.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -453,7 +455,8 @@ private struct SourceImportWorker: Sendable {
                 items.append(.init(id: "\(items.count + 1)|\(identity.alias)|\(source.sourceUrl)", alias: identity.alias,
                     sourceName: source.sourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? identity.alias : source.sourceName,
                     sourceUrl: source.sourceUrl, status: status, inputAlias: candidate.alias,
-                    format: candidate.native ? .xiangse : SourceFormat(ruleEngine: nil, mainJs: source.legadoSource?.mainJs)))
+                    format: candidate.native ? .xiangse : SourceFormat(ruleEngine: nil, mainJs: source.legadoSource?.mainJs),
+                    effectiveEnabled: (identity.existing?.source.enable ?? source.enable) != 0))
             } catch is CancellationError { throw CancellationError() }
             catch { skipped.append(.init(alias: candidate.alias, reason: importFailureMessage(error))) }
         }
@@ -510,6 +513,10 @@ private struct SourceImportWorker: Sendable {
     private func find(_ key: SourceImportPreviewLookup.Key, in lookup: SourceImportPreviewLookup?) async throws -> StoredSource? {
         try Task.checkCancellation()
         if let lookup, lookup.keys.contains(key) { return lookup.hits[key] }
+        // A generated suffix (e.g. 同名#2) may not have been in the first window.
+        if lookup != nil, let reader = repository as? SourceImportPreviewReading {
+            return try await reader.lookupForImportPreview([key]).hits[key]
+        }
         switch key {
         case .url(let url): return try await repository.fetchSource(bookSourceUrl: url)
         case .alias(let alias): return try await repository.fetchSource(alias: alias)
@@ -522,12 +529,12 @@ private struct SourceImportWorker: Sendable {
         xbsIdentity: String? = nil,
         lookup: SourceImportPreviewLookup? = nil
     ) async throws -> ImportIdentityResolution {
-        if let name = xbsIdentity?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            return try await resolveXBSImportIdentity(name: name, lookup: lookup)
-        }
         let trimmedURL = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name = xbsIdentity?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            return try await resolveXBSImportIdentity(name: name.isEmpty ? trimmedURL : name, lookup: lookup)
+        }
         // 按网址认身份只在 Legado 源之间成立；同网址的香色源是另一本书源，不能被当成「已有」覆盖。
-        if let existingByURL = try await find(.url(trimmedURL), in: lookup),
+        if !trimmedURL.isEmpty, let existingByURL = try await find(.url(trimmedURL), in: lookup),
            !SourceRuntimeEngine.isNativeXiangse(existingByURL.normalized.ruleEngine) {
             return ImportIdentityResolution(alias: existingByURL.alias, existing: existingByURL)
         }

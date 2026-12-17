@@ -16,6 +16,14 @@ case "$MODE" in
     SCOPE=(-only-testing:mtskTests)
     ;;
   diagnostics)
+    # Pin a public mixed-format subscription in the test target only. Never use
+    # a personal backup, ship the fixture in the app, or evaluate source scripts.
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+      fixture="mtskTests/Build38PublicFeed.json"
+      [[ ! -e "$fixture" ]] || exit 1
+      curl -fsSL --max-time 30 --retry 2 'https://raw.githubusercontent.com/baili168/mtsk-open-source/96bdf5e62b3ddd62062cdfda65647938134856e7/subscription.json' -o "$fixture"
+      echo "6ee51b7dba7f701bfd2b68eab7dccaffc523bcbb64f60ef7f055860507747fb0  $fixture" | shasum -a 256 -c -
+    fi
     SCOPE=(-only-testing:mtskTests/DiagnosticExportTests -only-testing:mtskUITests/AboutDiagnosticsUITests
            -only-testing:mtskTests/PortableRestoreTests -only-testing:mtskTests/LocalBackupArchiveTests
            -only-testing:mtskTests/BackupIdentityTests -only-testing:mtskTests/StrictSourceBackupTests
@@ -249,6 +257,9 @@ PY
 elif [[ "$MODE" == diagnostics ]]; then
   reboot_simulator "after build-for-testing, before diagnostics"
   run_tests_without_building build/import.xcresult build/import.log "${SCOPE[@]}"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    grep -Eq 'testPublicFeedOnRestoredLibraryKeepsEnabledRowsAndRespectsNewDefaults.*passed' build/import.log || exit 65
+  fi
   for suite in "${SCOPE[@]}"; do
     grep -Fq "Test Suite '${suite##*/}' passed" build/import.log || { echo "Missing passing suite: $suite" >&2; exit 65; }
   done

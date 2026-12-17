@@ -154,7 +154,8 @@ struct SourceBatchImport {
                     aliases[key] = item.selectionAlias
                     if inputs.count == 1 { continue }
                     items.append(.init(id: prefix + item.id, alias: item.alias, sourceName: item.sourceName,
-                                       sourceUrl: item.sourceUrl, status: item.status, inputAlias: key, format: item.format))
+                                       sourceUrl: item.sourceUrl, status: item.status, inputAlias: key, format: item.format,
+                                       effectiveEnabled: item.effectiveEnabled))
                 }
                 batch.documents.append(Document(label: input.label, json: json,
                                                  inputAddress: url.isFileURL ? nil : url.absoluteString,
@@ -228,6 +229,33 @@ struct SourceBatchImport {
         let blocked = changes.isEmpty ? nil : "\(changes.count) 个书源已有其他更新来源。请取消勾选，或从书源左滑菜单修改更新地址。"
         let consent = removals.isEmpty ? nil : "\(removals.count) 个书源将被覆盖并解除原更新关联。确定继续导入吗？"
         return (blocked, consent)
+    }
+
+    /// Keep the reviewed document, but restrict both selection and commit to
+    /// missing identities. The regular check/update paths never call this.
+    func additions(for feed: SourceSubscription) throws -> Self {
+        guard documents.count == 1, let input = documents.first,
+              case .subscribe(let address) = input.subscription, address == feed.address,
+              preview.replacementRules == nil else { throw ReaderError.invalidSource(subscriptionFailure) }
+        let newItems = preview.items.filter { $0.status == .new && feed.members[$0.alias] == nil }
+        let counts = Dictionary(grouping: newItems.filter { $0.format != .xiangse && !$0.sourceUrl.isEmpty },
+                                by: { $0.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let eligible = newItems.filter { item in
+            item.format == .xiangse || item.sourceUrl.isEmpty || counts[item.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)]?.count == 1
+        }
+        let keys = Set(eligible.map(\.selectionAlias))
+        var result = Self()
+        result.preview = SourceImportPreview(items: eligible, skipped: preview.skipped)
+        result.documents = [Document(label: input.label, json: input.json, inputAddress: address,
+            subscription: .addMissing(feed), aliases: input.aliases.filter { keys.contains($0.key) })]
+        if eligible.count != newItems.count { result.warnings.append("已跳过身份重复的书源。") }
+        if !preview.skipped.isEmpty { result.warnings.append("有 \(preview.skipped.count) 个书源未通过校验。") }
+        return result
+    }
+
+    var additionsTarget: SourceSubscription? {
+        guard documents.count == 1, case .addMissing(let feed) = documents[0].subscription else { return nil }
+        return feed
     }
 
     /// A binding operation is deliberately stricter than refreshing an existing

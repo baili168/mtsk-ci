@@ -40,6 +40,70 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["root.drawer.button"].firstMatch.waitForExistence(timeout: 12))
     }
 
+    func testImportDisabledPreviewRenameAddMissingAndEnableOneMember() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-source-feeds"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "feed-name-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+        func wait(_ condition: @escaping () -> Bool, _ reason: String) {
+            let check = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+            if XCTWaiter.wait(for: [check], timeout: 16) != .completed { XCTFail("\(reason): \(app.debugDescription)") }
+        }
+        func tap(_ id: String) {
+            let element = app.buttons[id].firstMatch
+            wait({ element.exists && element.isEnabled && element.isHittable }, id)
+            element.tap()
+        }
+        tap("root.drawer.button")
+        tap("drawer.siteManager")
+        tap("source.import.button")
+        let field = app.textViews["source.urlimport.field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 12))
+        field.tap()
+        field.typeText("https://feed.invalid/mixed")
+        tap("source.urlimport.confirm.button")
+        let count = app.staticTexts["source.import.preview.disabledCount"].firstMatch
+        wait({ count.exists && count.label.contains("1 个关闭") }, "导入预览应显示关闭数")
+        let item = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "乙样例")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 10), app.debugDescription)
+        item.tap()
+        wait({ count.label.contains("0 个关闭") }, "取消勾选应重算关闭数")
+        tap("source.import.confirmSelected.button")
+        XCTAssertTrue(app.cells["source.manager.row.甲样例"].firstMatch.waitForExistence(timeout: 15))
+        tap("书源订阅")
+        tap("source.subscription.open")
+        tap("source.feed.name.edit")
+        let input = app.textFields["source.feed.name.field"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("My Feed")
+        let done = app.buttons["source.feed.keyboardDone"].firstMatch
+        if done.exists && done.isHittable { tap("source.feed.keyboardDone") }
+        tap("source.feed.name.save")
+        let title = app.staticTexts["source.feed.name.title"].firstMatch
+        wait({ title.exists && title.label == "My Feed" }, "保存订阅名")
+        tap("source.feed.close")
+        tap("source.subscription.open")
+        wait({ title.exists && title.label == "My Feed" }, "重新进入名称不变")
+        let more = app.buttons["source.feed.additions"].firstMatch
+        if !more.exists || !more.isHittable { app.swipeUp() }
+        tap("source.feed.additions")
+        wait({ count.exists && count.label.contains("1 个关闭") }, "补源预览应保留发布方关闭设置")
+        XCTAssertTrue(app.staticTexts["source.import.preview.summary"].firstMatch.label.contains("共 1 个书源"))
+        tap("source.import.confirmSelected.button")
+        tap("乙样例")
+        let toggle = app.switches["source.feed.member.enabled"].firstMatch
+        wait({ toggle.exists && toggle.value as? String == "0" }, "补充项应默认关闭")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        wait({ toggle.isEnabled && toggle.value as? String == "1" }, "手动开启只影响该成员")
+        tap("source.feed.back")
+        tap("source.feed.name.edit")
+        tap("source.feed.name.reset")
+        wait({ title.exists && title.label == "feed.invalid" }, "恢复多源订阅自动名")
+    }
+
     func testSubscriptionSwitchDoesNotDisableSourcesAndSwipeCheckIsStillAvailable() {
         continueAfterFailure = false
         let app = XCUIApplication()

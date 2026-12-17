@@ -328,9 +328,7 @@ struct SourceImportPreviewSheet: View {
     let onCancel: () -> Void
     let onImport: (Set<String>) -> Void
 
-    // The common case (all selected) requires no identifier set, even for very large lists.
-    @State private var selectByDefault = true
-    @State private var exceptions: Set<String> = []
+    @State private var selection = SourceImportPreview.Selection()
 
     init(
         preview: SourceImportPreview,
@@ -346,12 +344,12 @@ struct SourceImportPreviewSheet: View {
         self.onImport = onImport
     }
 
-    private func isSelected(_ id: String) -> Bool { selectByDefault != exceptions.contains(id) }
-    private var selectedCount: Int { selectByDefault ? preview.items.count - exceptions.count : exceptions.count }
+    private var selectedCount: Int { selection.count(in: preview) }
+    private var disabledCount: Int { selection.disabledCount(in: preview) }
     private var isAllSelected: Bool { selectedCount == preview.items.count }
 
     private var selectedAliases: Set<String> {
-        Set(preview.items.lazy.filter { isSelected($0.id) }.map(\.selectionAlias))
+        Set(preview.items.lazy.filter { selection.contains($0) }.map(\.selectionAlias))
     }
 
     /// 两种以上格式时才列：「香色 753 · 阅读 86」。
@@ -386,6 +384,11 @@ struct SourceImportPreviewSheet: View {
                         .accessibilityIdentifier("source.import.preview.summary")
                         .appFont(size: 15, weight: .semibold)
                         .foregroundStyle(Color.primary)
+                    Text("勾选只表示导入，不代表启用。新增按文件默认状态，已有书源保留本机开关。")
+                        .appFont(size: 13)
+                        .foregroundStyle(Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("source.import.preview.enableHint")
                     if let subscriptionHint {
                         Text(subscriptionHint)
                             .appFont(size: 13)
@@ -419,9 +422,9 @@ struct SourceImportPreviewSheet: View {
                     ForEach(preview.items) { item in
                         SourceImportPreviewRow(
                             item: item,
-                            isSelected: isSelected(item.id)
+                            isSelected: selection.contains(item)
                         ) {
-                            toggle(item.id)
+                            selection.toggle(item)
                         }
                     }
                 }
@@ -432,10 +435,13 @@ struct SourceImportPreviewSheet: View {
                         Text("已选 \(selectedCount) 个")
                             .appFont(size: 13, weight: .semibold)
                             .foregroundStyle(Color.secondary)
+                        Text("其中 \(disabledCount) 个关闭")
+                            .appFont(size: 13)
+                            .foregroundStyle(disabledCount > 0 ? Color.orange : Color.secondary)
+                            .accessibilityIdentifier("source.import.preview.disabledCount")
                         Spacer()
                         Button(isAllSelected ? "取消全选" : "全选") {
-                            selectByDefault = !isAllSelected
-                            exceptions.removeAll()
+                            selection.selectAll(!isAllSelected)
                         }
                         .appFont(size: 13, weight: .semibold)
                         .foregroundStyle(XiangseStyle.accent)
@@ -478,16 +484,17 @@ struct SourceImportPreviewSheet: View {
             .tint(XiangseStyle.accent)
         }
     }
-
-    private func toggle(_ itemID: String) {
-        if !exceptions.insert(itemID).inserted { exceptions.remove(itemID) }
-    }
 }
 
 struct SourceImportPreviewRow: View {
     let item: SourceImportPreview.Item
     let isSelected: Bool
     let onToggle: () -> Void
+
+    private var enableLabel: String {
+        if item.status == .new { return item.effectiveEnabled ? "默认开启" : "默认关闭" }
+        return item.effectiveEnabled ? "保留本机开启" : "保留本机关闭"
+    }
 
     var body: some View {
         Button(action: onToggle) {
@@ -509,14 +516,17 @@ struct SourceImportPreviewRow: View {
                             .appFont(size: 15, weight: .semibold)
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(enableLabel)
+                            .appFont(size: 12, weight: .medium)
+                            .foregroundStyle(item.effectiveEnabled ? Color.secondary : Color.orange)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     Text(item.sourceUrl.isEmpty ? item.alias : item.sourceUrl)
                         .appFont(size: 12)
                         .foregroundStyle(Color.secondary)
                         .lineLimit(1)
                 }
-
-                Spacer(minLength: 0)
             }
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)

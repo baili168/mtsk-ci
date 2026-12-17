@@ -168,9 +168,13 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
             enableValue = storedSource.source.enable == 0 ? 0 : 1
         }
 
+        // An additions preview only authorizes INSERT. A concurrent importer may
+        // have claimed the alias or URL after identity resolution on another connection.
+        let insert: String
+        if case .addMissing = subscription { insert = "INSERT" } else { insert = "INSERT OR REPLACE" }
         statements.append(SQLiteStatement(
             """
-            INSERT OR REPLACE INTO sources (
+            \(insert) INTO sources (
                 id, alias, book_source_url, source_group, source_name, source_url, enable, weight,
                 custom_order, raw_json, normalized_json, created_at, updated_at, list_metadata
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
@@ -568,6 +572,9 @@ extension SQLiteSourceRepository: SourceImportCommitting {
                 return .skipped
             }
             let nativeKey = isNativeXBS ? preferredAlias : ""
+            if case .addMissing = subscription, identity.existing != nil {
+                throw ReaderError.invalidSource("书源已存在，未覆盖本机规则。请刷新后重试。")
+            }
             var incoming = source
             var raw = rawJSON
             if case .refresh(let feed) = subscription {

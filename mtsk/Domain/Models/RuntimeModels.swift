@@ -1296,7 +1296,37 @@ struct SourceImportPreview: Hashable, Sendable {
         let status: Status
         var inputAlias: String? = nil
         var format: SourceFormat = .legado
+        /// The file decides only for a new identity. Re-imports keep the database
+        /// switch (which may no longer match the stored rule's original JSON).
+        var effectiveEnabled: Bool = true
         var selectionAlias: String { inputAlias ?? alias }
+    }
+
+    /// Count selection exceptions rather than scanning all rows on each tap.
+    struct Selection {
+        private var selectByDefault = true
+        private var exceptions: Set<String> = []
+        private var disabledExceptions = 0
+
+        init() {}
+
+        func contains(_ item: Item) -> Bool { selectByDefault != exceptions.contains(item.id) }
+        func count(in preview: SourceImportPreview) -> Int {
+            selectByDefault ? preview.items.count - exceptions.count : exceptions.count
+        }
+        func disabledCount(in preview: SourceImportPreview) -> Int {
+            selectByDefault ? preview.disabledCount - disabledExceptions : disabledExceptions
+        }
+        mutating func toggle(_ item: Item) {
+            let inserted = exceptions.insert(item.id).inserted
+            if !inserted { exceptions.remove(item.id) }
+            if !item.effectiveEnabled { disabledExceptions += inserted ? 1 : -1 }
+        }
+        mutating func selectAll(_ value: Bool) {
+            selectByDefault = value
+            exceptions.removeAll()
+            disabledExceptions = 0
+        }
     }
 
     /// 解析时被跳过、不会出现在列表里的书源，以及原因（例如 Release 构建不收 http 地址）。
@@ -1311,6 +1341,7 @@ struct SourceImportPreview: Hashable, Sendable {
     private let formats: [SourceFormat: Int]
     let newCount: Int
     let updateCount: Int
+    let disabledCount: Int
     var unchangedCount: Int { items.count - newCount - updateCount }
 
     init(items: [Item], skipped: [Skipped] = [], replacementRules: ReaderFilterRuleCodec.ImportPreview? = nil) {
@@ -1318,9 +1349,10 @@ struct SourceImportPreview: Hashable, Sendable {
         self.skipped = skipped
         self.replacementRules = replacementRules
         var counts: [SourceFormat: Int] = [:]
-        var added = 0, updated = 0
+        var added = 0, updated = 0, disabled = 0
         for item in items {
             counts[item.format, default: 0] += 1
+            if !item.effectiveEnabled { disabled += 1 }
             switch item.status {
             case .new: added += 1
             case .update: updated += 1
@@ -1330,6 +1362,7 @@ struct SourceImportPreview: Hashable, Sendable {
         formats = counts
         newCount = added
         updateCount = updated
+        disabledCount = disabled
     }
 
     func count(of format: SourceFormat) -> Int { formats[format, default: 0] }

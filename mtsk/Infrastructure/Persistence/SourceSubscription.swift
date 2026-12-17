@@ -5,6 +5,8 @@ import Foundation
 struct SourceSubscription: Identifiable, Sendable {
     let address: String
     let firstName: String
+    fileprivate(set) var customName: String?
+    fileprivate var representsMember = false
     var members: [String: String] // stored alias -> native input key, empty for URL-based identity
 
     let id: UUID
@@ -49,12 +51,50 @@ struct SourceSubscription: Identifiable, Sendable {
         let snapshot = bindings[alias]
         var copy = SourceSubscription(address: address, firstName: snapshot?.name ?? firstName,
                                       members: [alias: key], id: id, feedID: feedID, isEnabled: isEnabled)
+        // A one-member subscription and that member's settings share the same
+        // status scope, but the settings must still show the actual source name.
+        copy.representsMember = true
         copy.bindings[alias] = snapshot
         copy.isScoped = isScoped || members.count > 1
         copy.status = copy.isScoped ? (snapshot?.status ?? CheckStatus()) : status
         return copy
     }
     var host: String { URLComponents(string: address)?.host ?? "书源订阅" }
+
+    var displayTitle: String { customName ?? automaticTitle }
+
+    /// Never use a signed URL, query item or arbitrary filename as a display name.
+    /// A GitHub collection keeps its name even if only one member is installed.
+    var automaticTitle: String {
+        if representsMember { return firstName }
+        if let url = URLComponents(string: address), url.host?.lowercased() == "raw.githubusercontent.com" {
+            let parts = url.percentEncodedPath.split(separator: "/")
+            if parts.count >= 4 {
+                let owner = parts[0], repository = parts[1]
+                if url.scheme?.lowercased() == "https", url.port == nil,
+                   owner.lowercased() == "baili168", repository.lowercased() == "mtsk-open-source",
+                   ["book-sources/subscription.json", "refs/heads/book-sources/subscription.json"]
+                    .contains(parts.dropFirst(2).joined(separator: "/")) {
+                    return "红笺书源订阅"
+                }
+                let safe = [owner, repository].allSatisfy { part in
+                    part.count <= 100 && part != "." && part != ".." && part.allSatisfy {
+                        $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0))
+                    }
+                }
+                if safe { return "\(owner) / \(repository)" }
+            }
+        }
+        let trimmed = firstName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return members.count == 1 && !trimmed.isEmpty ? trimmed : host
+    }
+
+    static func validCustomName(_ input: String) -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 64, name.utf8.count <= 512,
+              name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        return name
+    }
 
     static func address(for text: String) -> String? {
         guard !text.contains(where: \.isWhitespace), var parts = URLComponents(string: text),
@@ -77,11 +117,12 @@ struct SourceSubscription: Identifiable, Sendable {
 enum SourceSubscriptionImport: Sendable {
     case subscribe(String)
     case refresh(SourceSubscription)
+    case addMissing(SourceSubscription)
 
     var address: String {
         switch self {
         case .subscribe(let address): return address
-        case .refresh(let subscription): return subscription.address
+        case .refresh(let subscription), .addMissing(let subscription): return subscription.address
         }
     }
 }
@@ -97,6 +138,9 @@ extension Database {
             if !columns.contains(where: { $0.string("name") == "enabled" }) {
                 try execute("ALTER TABLE source_feeds ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
             }
+            if try !query("PRAGMA table_info(source_feed_files)").contains(where: { $0.string("name") == "custom_name" }) {
+                try execute("ALTER TABLE source_feed_files ADD COLUMN custom_name TEXT")
+            }
             return
         }
         if try query("PRAGMA table_info(source_subscriptions)").contains(where: { $0.string("name") == "address" }) {
@@ -111,7 +155,7 @@ extension Database {
         try execute("""
             CREATE TABLE source_feed_files (
                 id TEXT PRIMARY KEY NOT NULL, feed_id TEXT NOT NULL REFERENCES source_feeds(id) ON DELETE CASCADE,
-                remote_key TEXT NOT NULL, address TEXT NOT NULL,
+                remote_key TEXT NOT NULL, address TEXT NOT NULL, custom_name TEXT,
                 checked_at REAL, updated_at REAL, last_error TEXT, available INTEGER,
                 UNIQUE(feed_id, remote_key)
             )
@@ -134,7 +178,7 @@ extension Database {
             // resurrect its old state if the same address is added again later.
             try db.pruneDirectSubscriptions()
             return try db.query("""
-                SELECT s.alias, s.source_name, f.id, f.feed_id, f.address, p.enabled, b.native_key, b.revision,
+                SELECT s.alias, s.source_name, f.id, f.feed_id, f.address, f.custom_name, p.enabled, b.native_key, b.revision,
                        f.checked_at, f.updated_at, f.last_error, f.available,
                        b.checked_at AS b_checked_at, b.updated_at AS b_updated_at,
                        b.last_error AS b_last_error, b.available AS b_available
@@ -158,6 +202,7 @@ extension Database {
             if feeds.last?.id != id {
                 var item = SourceSubscription(address: row.string("address"), firstName: name, members: [:], id: id,
                                               feedID: feedID, isEnabled: row.integer("enabled") != 0)
+                item.customName = row.optionalString("custom_name")
                 item.status = status("")
                 feeds.append(item)
             }
@@ -166,6 +211,25 @@ extension Database {
             feeds[index].bindings[alias] = .init(name: name, revision: row.string("revision"), status: status("b_"))
         }
         return feeds
+    }
+
+    /// Display metadata belongs to one list row. Do not rotate the check/commit
+    /// tokens: a rename cannot change which rules a checked update will apply.
+    func renameSourceSubscription(_ feed: SourceSubscription, name: String?) throws {
+        let custom = name.flatMap(SourceSubscription.validCustomName)
+        guard !feed.representsMember, name == nil || custom != nil else {
+            throw ReaderError.invalidSource("请在订阅详情中输入 1 至 64 个字符的名称。")
+        }
+        try withTransaction { db in
+            try db.requireMembers(feed)
+            let id = SQLiteValue.text(feed.id.uuidString)
+            guard try !db.query("SELECT 1 FROM source_feed_files WHERE id = ? AND custom_name IS ?",
+                                bindings: [id, feed.customName.map(SQLiteValue.text) ?? .null]).isEmpty else {
+                throw Self.staleSubscription
+            }
+            try db.execute("UPDATE source_feed_files SET custom_name = ? WHERE id = ?",
+                           bindings: [custom.map(SQLiteValue.text) ?? .null, id])
+        }
     }
 
     func setSourceSubscriptionEnabled(_ feed: SourceSubscription, enabled: Bool) throws {
@@ -369,6 +433,19 @@ extension Database {
                    prior.string("file_id") != fileID || prior.string("native_key") != nativeKey {
                     throw ReaderError.invalidSource("该书源已有其他更新来源，请使用更换更新地址。")
                 }
+            case .addMissing(let feed):
+                // This path must never recreate a deleted subscription, replace a
+                // source added after preview, or adopt another feed's bindings.
+                fileID = feed.id.uuidString
+                revision = UUID().uuidString
+                guard existing == nil, !statements.isEmpty, !feed.isScoped,
+                      try !db.query("""
+                        SELECT 1 FROM source_feed_files f JOIN source_subscriptions b ON b.file_id = f.id
+                        WHERE f.id = ? AND f.feed_id = ? AND f.address = ? LIMIT 1
+                        """, bindings: [.text(fileID), .text(feed.feedID.uuidString), .text(feed.address)]).isEmpty else {
+                    throw Self.staleSubscription
+                }
+                try db.invalidateFileCheck(fileID)
             case .refresh(let subscription):
                 // Deletion, unsubscribe, another import or local edit may have raced the download.
                 // Check inside the transaction, before cache invalidation and REPLACE.

@@ -42,6 +42,57 @@ final class FeedUpdateTests: XCTestCase {
             subscriptionDownload: { url in try await fixture.download(url) })
     }
 
+    @MainActor func testAdditionsOnlyInsertSelectedNewMembersAndUseReviewedBytes() async throws {
+        let fixture = Fixture()
+        let vm = model(fixture)
+        await vm.importFromURL(address, subscribeAll: true)
+        await vm.confirmImportPreview(selectedAliases: ["甲"])
+        let original = try XCTUnwrap(vm.subscriptionFeeds.first)
+        await vm.setSubscriptionEnabled(original, enabled: false)
+        let paused = try XCTUnwrap(vm.subscriptionFeeds.first)
+        fixture.rows = [("不应替换甲", "a"), ("乙", "b"), ("丙", "c")]
+        let proposal = try await vm.previewAdditions(to: paused)
+        XCTAssertNil(vm.importPreview)
+        XCTAssertEqual(Set(proposal.preview.items.map(\.sourceName)), ["乙", "丙"])
+        XCTAssertEqual(vm.sources.map(\.name), ["甲"])
+        fixture.rows = [("下载后已变化", "b")]
+        let report = try await vm.addMissingSources(proposal, selected: ["乙"])
+        XCTAssertEqual(report.importedCount, 1)
+        XCTAssertEqual(report.updatedCount, 0)
+        XCTAssertEqual(fixture.requests, 2)
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "乙"])
+        let updated = try XCTUnwrap(vm.subscriptionFeeds.first)
+        XCTAssertEqual(updated.id, original.id)
+        XCTAssertFalse(updated.isEnabled)
+        XCTAssertEqual(Set(updated.members.keys), ["甲", "乙"])
+        do {
+            _ = try await vm.addMissingSources(proposal, selected: ["丙"])
+            XCTFail("Changed feed must require a fresh preview")
+        } catch { }
+    }
+
+    @MainActor func testAdditionCannotOverwriteNewLocalIdentityOrResurrectDeletedFeed() async throws {
+        let fixture = Fixture()
+        let vm = model(fixture)
+        await vm.importFromURL(address, subscribeAll: true)
+        await vm.confirmImportPreview(selectedAliases: ["甲"])
+        let feed = try XCTUnwrap(vm.subscriptionFeeds.first)
+        let proposal = try await vm.previewAdditions(to: feed)
+        fixture.rows = [("本机另行安装", "b")]
+        await vm.importFromURL(replacement, subscribeAll: false)
+        await vm.confirmImportPreview(selectedAliases: ["本机另行安装"])
+        let result = try await vm.addMissingSources(proposal, selected: ["乙"])
+        XCTAssertEqual(result.failedCount, 1)
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "本机另行安装"])
+        XCTAssertEqual(vm.subscriptionFeeds.first?.members.count, 1)
+        try await vm.unsubscribe(feed)
+        do {
+            _ = try await vm.addMissingSources(proposal, selected: ["乙"])
+            XCTFail("A removed subscription must not be recreated")
+        } catch { }
+        XCTAssertTrue(vm.subscriptionFeeds.isEmpty)
+    }
+
     @MainActor func testDisabledFeedSkipsBothBulkPathsButManualCheckAndUpdateStillWork() async throws {
         let fixture = Fixture()
         let vm = model(fixture)

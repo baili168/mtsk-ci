@@ -43,6 +43,69 @@ final class FeedBindingTests: XCTestCase {
         catch { XCTFail("Unexpected error: \(error)", file: file, line: line) }
     }
 
+    func testAutomaticNamesShowPublisherOrHostWithoutSignedPathOrFirstMember() {
+        let root = "https://raw.githubusercontent.com/baili168/mtsk-open-source/"
+        func title(_ address: String, count: Int = 2, firstName: String = "首个成员") -> String {
+            let members = count == 1 ? ["A":""] : ["A":"", "B":""]
+            return SourceSubscription(address: address, firstName: firstName, members: members).displayTitle
+        }
+        for path in ["book-sources/subscription.json", "refs/heads/book-sources/subscription.json?token=secret"] {
+            XCTAssertEqual(title(root + path), "红笺书源订阅")
+            XCTAssertEqual(title(root + path, count: 1), "红笺书源订阅")
+        }
+        XCTAssertEqual(title(root + "other/subscription.json"), "baili168 / mtsk-open-source")
+        XCTAssertEqual(title("https://raw.githubusercontent.com/team-A/library_1/main/hidden.json?auth=X"), "team-A / library_1")
+        XCTAssertEqual(title("https://raw.githubusercontent.com/user%2Fkey/project/main/file.json"), "raw.githubusercontent.com")
+        XCTAssertEqual(title("https://example.org/secret/list?token=private"), "example.org")
+        XCTAssertEqual(title("https://example.org/other?token=private", firstName: "其他成员"), "example.org")
+        XCTAssertEqual(title(first, count: 1), "首个成员")
+        XCTAssertEqual(title(first, count: 1, firstName: "  "), "updates.example")
+    }
+
+    func testRenamePersistsAcrossRestartAndMoveWithoutChangingChecksOrMemberIdentity() async throws {
+        let file = "binding-rename-\(UUID().uuidString).sqlite"
+        let db = try store(file: file)
+        try await seed(db)
+        let official = "https://raw.githubusercontent.com/baili168/mtsk-open-source/book-sources/subscription.json?sig=ab%2Bcd"
+        try await db.rebindSourceSubscription(nil, to: official, members: ["A":"", "B":""])
+        let initial = try await feed(db, official)
+        try await db.setSourceSubscriptionEnabled(initial, enabled: false)
+        let paused = try await feed(db, official)
+        try await db.recordSubscriptionCheck(paused, available: 1, updated: false, error: nil)
+        let checked = try await feed(db, official)
+        try await db.renameSourceSubscription(checked, name: "  我的收藏  ")
+        await expectRejection { try await db.renameSourceSubscription(checked, name: "过期窗口") }
+        let reopened = Database(filename: file)
+        let renamed = try await feed(reopened, official)
+        XCTAssertEqual(renamed.displayTitle, "我的收藏")
+        XCTAssertEqual(renamed.automaticTitle, "红笺书源订阅")
+        XCTAssertEqual(renamed.id, checked.id)
+        XCTAssertEqual(renamed.feedID, checked.feedID)
+        XCTAssertEqual(renamed.address, official)
+        XCTAssertEqual(renamed.members, checked.members)
+        XCTAssertFalse(renamed.isEnabled)
+        XCTAssertEqual(renamed.lastCheckedAt, checked.lastCheckedAt)
+        XCTAssertEqual(renamed.availableUpdates, 1)
+        let member = try XCTUnwrap(renamed.scoped(to: "B"))
+        XCTAssertEqual(member.displayTitle, "源B")
+        await expectRejection { try await reopened.renameSourceSubscription(member, name: "不改整组") }
+        for invalid in ["   ", "换\n行", String(repeating: "名", count: 65)] {
+            await expectRejection { try await reopened.renameSourceSubscription(renamed, name: invalid) }
+        }
+        // Display edits neither invalidate the checked rules nor rename installed sources.
+        try await db.recordSubscriptionCheck(checked, available: 0, updated: false, error: nil)
+        let ready = try await feed(db, official)
+        try await db.rebindSourceSubscription(ready, to: second, members: ready.members)
+        let moved = try await feed(reopened, second)
+        XCTAssertEqual(moved.displayTitle, "我的收藏")
+        try await reopened.renameSourceSubscription(moved, name: nil)
+        let reset = try await feed(db, second)
+        XCTAssertNil(reset.customName)
+        XCTAssertEqual(reset.displayTitle, "updates.example")
+        let unchanged = try await db.query("SELECT id FROM sources WHERE enable=0 AND source_name='源'||alias AND updated_at=2")
+        XCTAssertEqual(unchanged.count, 3)
+    }
+
     func testBuild36FeedsDefaultToEnabledAndPersistToggleWithoutTouchingSourcesOrCache() async throws {
         let file = "binding-migration-\(UUID().uuidString).sqlite"
         let db = try store(file: file)
@@ -68,12 +131,17 @@ final class FeedBindingTests: XCTestCase {
         try await db.execute("INSERT INTO chapter_list_cache(id,source_id,chapter_list_url,chapters_json,fetched_at) VALUES ('l','A','2','[]',1)")
         let migrated = try await feed(db, first)
         XCTAssertTrue(migrated.isEnabled)
+        XCTAssertNil(migrated.customName)
+        XCTAssertEqual(migrated.displayTitle, "源A")
+        try await db.renameSourceSubscription(migrated, name: "迁移后改名")
         XCTAssertEqual(migrated.id, fileID)
         XCTAssertEqual(migrated.feedID, feedID)
         try await db.setSourceSubscriptionEnabled(migrated, enabled: false)
         let reopened = Database(filename: file)
         let paused = try await feed(reopened, first)
         XCTAssertFalse(paused.isEnabled)
+        XCTAssertEqual(paused.displayTitle, "迁移后改名")
+        XCTAssertEqual(paused.scoped(to: "A")?.displayTitle, "源A")
         XCTAssertEqual(paused.members, ["A":""])
         XCTAssertEqual(paused.availableUpdates, 1)
         XCTAssertEqual(paused.lastCheckedAt, Date(timeIntervalSince1970: 25))
@@ -270,6 +338,10 @@ final class FeedBindingTests: XCTestCase {
         XCTAssertEqual(entries.count, 2)
         XCTAssertEqual(Set(entries.map(\.feedID)), [root.feedID])
         XCTAssertEqual(Set(entries.map(\.id)).count, 2)
+        try await db.renameSourceSubscription(root, name: "只改第一项")
+        let sibling = try await feed(db, second)
+        XCTAssertNil(sibling.customName)
+        XCTAssertEqual(sibling.displayTitle, "源B")
         try await db.removeSourceSubscription(root)
         let remaining = try await db.sourceSubscriptions()
         XCTAssertEqual(remaining.map(\.address), [second])

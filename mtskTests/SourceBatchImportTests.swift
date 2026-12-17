@@ -206,6 +206,82 @@ final class SourceBatchImportTests: XCTestCase {
         XCTAssertEqual(stored.map(\.alias), ["alias-2"])
     }
 
+    @MainActor func testPublisherDefaultsAndSelectedDisabledCountAcrossDocuments() async throws {
+        let repository = Repository()
+        let useCase = importer(repository)
+        let links = "https://feed.example/first.json\nhttps://feed.example/second.json"
+        let batch = try await SourceBatchImport.prepare(links, using: useCase, download: { url in
+            let first = url.lastPathComponent == "first.json"
+            let rows: [[String: Any]] = (1...3).map { index in
+                ["bookSourceName": "同名\(index)", "bookSourceUrl": "https://books.example/\(first ? 1 : 2)/\(index)",
+                 "enabled": index == 3]
+            }
+            return (try JSONSerialization.data(withJSONObject: rows), try Self.response(url))
+        }, progress: { _ in })
+        let preview = batch.preview
+        XCTAssertEqual(preview.newCount, 6)
+        XCTAssertEqual(preview.disabledCount, 4)
+        let off = try XCTUnwrap(preview.items.first { !$0.effectiveEnabled })
+        let on = try XCTUnwrap(preview.items.first { $0.effectiveEnabled })
+        var selection = SourceImportPreview.Selection()
+        XCTAssertEqual(selection.disabledCount(in: preview), 4)
+        selection.toggle(off)
+        selection.toggle(on)
+        XCTAssertEqual(selection.count(in: preview), 4)
+        XCTAssertEqual(selection.disabledCount(in: preview), 3)
+        selection.selectAll(false)
+        XCTAssertEqual(selection.disabledCount(in: preview), 0)
+        selection.toggle(on)
+        selection.toggle(off)
+        XCTAssertEqual(selection.count(in: preview), 2)
+        XCTAssertEqual(selection.disabledCount(in: preview), 1)
+        let keys = Set(preview.items.filter { selection.contains($0) }.map(\.selectionAlias))
+        let report = try await batch.confirm(keys, using: useCase)
+        XCTAssertEqual(report.importedCount, 2)
+        let saved = try await repository.fetchAll()
+        XCTAssertEqual(saved.filter { !$0.normalized.isEnabled }.map { $0.source.sourceUrl }, [off.sourceUrl])
+        selection.selectAll(true)
+        XCTAssertEqual(selection.disabledCount(in: preview), 4)
+    }
+
+    @MainActor func testPreviewUsesSQLiteSwitchByNativeKeyOrReadingURLNotDisplayName() async throws {
+        let filename = "preview-switch-\(UUID().uuidString).sqlite"
+        let directory = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("mtsk", isDirectory: true)
+        defer {
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(at: directory.appendingPathComponent(filename + suffix)) }
+        }
+        let repository = SQLiteSourceRepository(database: Database(filename: filename))
+        let useCase = importer(repository)
+        let source = Data(#"{"同名":{"bookSourceName":"同名","bookSourceUrl":"https://same.example","enabled":false}}"#.utf8)
+        let native = Data(#"{"同名":{"sourceName":"香色","sourceUrl":"https://same.example","enable":1,"searchBook":{}}}"#.utf8)
+        _ = try await useCase.execute(rawData: source, fileExtension: "json")
+        _ = try await useCase.execute(rawData: native, fileExtension: "json")
+        try await repository.setSourceEnabled("同名", enabled: true)
+        try await repository.setSourceEnabled("同名#2", enabled: false)
+        let nativeUpdate = Data(#"{"同名":{"sourceName":"新香色","sourceUrl":"https://changed.example","enable":1,"searchBook":{}},"新增香色":{"sourceName":"新香色","sourceUrl":"https://changed.example","enable":0,"searchBook":{}}}"#.utf8)
+        let readingUpdate = Data(#"[{"bookSourceName":"改名","bookSourceUrl":"https://same.example","enabled":false},{"bookSourceName":"同名","bookSourceUrl":"https://another.example","enabled":false}]"#.utf8)
+        let batch = try await SourceBatchImport.prepare("https://feed.example/one.json\nhttps://feed.example/two.json", using: useCase,
+            download: { url in (url.lastPathComponent == "one.json" ? nativeUpdate : readingUpdate, try Self.response(url)) },
+            progress: { _ in })
+        let preview = batch.preview
+        XCTAssertEqual(preview.items.count, 4)
+        XCTAssertEqual(preview.newCount, 2)
+        XCTAssertEqual(preview.disabledCount, 3)
+        XCTAssertEqual(preview.items.filter(\.effectiveEnabled).map(\.alias), ["同名"])
+        XCTAssertEqual(preview.items.first { $0.alias == "同名#2" }?.status, .update)
+        XCTAssertEqual(preview.items.first { $0.alias == "同名#3" }?.status, .new)
+        let result = try await batch.confirm(Set(preview.items.map(\.selectionAlias)), using: useCase)
+        XCTAssertEqual(result.failedCount, 0)
+        let stored = try await repository.fetchAllForBackup()
+        XCTAssertEqual(stored.count, 4)
+        for item in preview.items {
+            let saved = try XCTUnwrap(stored.first { $0.alias == item.alias })
+            XCTAssertEqual(saved.source.enable != 0, item.effectiveEnabled)
+            XCTAssertEqual(saved.normalized.isEnabled, item.effectiveEnabled)
+        }
+    }
+
     private static func response(_ url: URL, _ code: Int = 200) throws -> HTTPURLResponse {
         try XCTUnwrap(HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil))
     }

@@ -28,8 +28,6 @@ struct SourceFeedRequest: Identifiable {
 }
 
 private extension SourceSubscription {
-    var displayTitle: String { members.count > 1 ? "\(firstName) 等 \(members.count) 个书源" : firstName }
-
     var listGroup: FeedGroup {
         if lastError != nil { return .failed }
         guard let availableUpdates else { return .unchecked }
@@ -76,7 +74,7 @@ struct SourceFeedList: View {
                     .disabled(busy)
                     .frame(maxWidth: .infinity, minHeight: 300)
             } else {
-                SiteManagerFilters(query: $query, placeholder: "搜索书源名称或订阅域名", selection: $filter,
+                SiteManagerFilters(query: $query, placeholder: "搜索订阅、书源或域名", selection: $filter,
                                    options: FeedFilter.allCases.map { ($0, $0.rawValue) },
                                    identifier: "source.feeds.filter") { EmptyView() }
                 let groups = groupedFeeds
@@ -131,7 +129,8 @@ struct SourceFeedList: View {
         var groups: [FeedGroup: [SourceSubscription]] = [:]
         for feed in library.subscriptionFeeds where filter.includes(feed) {
             guard needle.isEmpty || feed.host.localizedCaseInsensitiveContains(needle)
-                || feed.firstName.localizedCaseInsensitiveContains(needle)
+                || feed.displayTitle.localizedCaseInsensitiveContains(needle)
+                || (feed.customName != nil && feed.automaticTitle.localizedCaseInsensitiveContains(needle))
                 || !aliases.isDisjoint(with: feed.members.keys) else { continue }
             groups[feed.listGroup, default: []].append(feed)
         }
@@ -143,12 +142,14 @@ struct SourceFeedList: View {
         let action = feed.lastError != nil ? "重试" : hasUpdate ? "更新" : "检查"
         let tint = feed.lastError != nil ? AppPalette.warning : AppPalette.selectionAccent
         let open = { onOpen(SourceFeedRequest(feed: feed)) }
+        let title = feed.displayTitle
+        let subtitle = title != feed.host ? feed.host : (feed.isEnabled ? "参与批量检查与更新" : "批量检查与更新已关闭")
         return HStack(spacing: 8) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(feed.firstName).appFont(size: SiteManagerTableMetrics.titleSize(ink: ink))
+                    Text(title).appFont(size: SiteManagerTableMetrics.titleSize(ink: ink))
                         .foregroundStyle(feed.isEnabled ? InkPaper.primaryStyle : InkPaper.secondaryStyle).lineLimit(1)
-                    Text(feed.host).appFont(size: 11).foregroundStyle(InkPaper.secondaryStyle)
+                    Text(subtitle).appFont(size: 11).foregroundStyle(InkPaper.secondaryStyle)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
@@ -158,7 +159,7 @@ struct SourceFeedList: View {
                 .background(InkPaper.secondaryText.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
                 .fixedSize().frame(minHeight: 44).contentShape(Rectangle())
                 .onTapGesture(perform: open)
-            Toggle("\(feed.firstName) 参与批量更新", isOn: Binding(
+            Toggle("\(title) 参与批量更新", isOn: Binding(
                 get: { feed.isEnabled },
                 set: { enabled in
                     guard !busy, enabled != feed.isEnabled else { return }
@@ -209,6 +210,9 @@ private struct FeedSelectionPage: View {
     let request: SourceFeedRequest
     @Binding var member: SourceFeedRequest?
     @Environment(\.dismiss) private var dismiss
+    @State private var editingName = false
+    @State private var nameDraft = ""
+    @FocusState private var nameFocused: Bool
     @State private var editingAddress = false
     @State private var address = ""
     @State private var bindingPreview: [String: String]?
@@ -222,12 +226,15 @@ private struct FeedSelectionPage: View {
     @State private var started = false
     @FocusState private var addressFocused: Bool
 
-    // Checks rotate the write token. Refresh metadata only within the original scope.
+    // Checks rotate the write token. A full subscription can gain members, but a
+    // member request must never expand its scope to another source.
     private var feed: SourceSubscription? {
         guard let initial = request.feed else { return nil }
-        guard let latest = library.subscriptionFeeds.first(where: { $0.id == initial.id && $0.address == initial.address }) else { return initial }
+        guard let latest = library.subscriptionFeeds.first(where: {
+            $0.id == initial.id && $0.feedID == initial.feedID && $0.address == initial.address
+        }) else { return initial }
         if let alias = request.alias { return latest.scoped(to: alias) ?? initial }
-        return latest.members == initial.members ? latest : initial
+        return latest
     }
     private var single: Bool { request.alias != nil }
     private var aliases: Set<String> {
@@ -241,7 +248,14 @@ private struct FeedSelectionPage: View {
         CompatibleNavigationRoot {
             List {
                 Section {
-                    Text(request.title).font(.headline)
+                    if !single, let feed {
+                        nameRow(feed)
+                    } else {
+                        Text(request.title).font(.headline)
+                        if member != nil, let alias = request.alias, let source = library.sources.first(where: { $0.alias == alias }) {
+                            memberSwitch(source)
+                        }
+                    }
                     if let feed {
                         LabeledContent("更新来源", value: feed.host)
                         if !single {
@@ -260,7 +274,8 @@ private struct FeedSelectionPage: View {
                 if let message { Text(message).foregroundStyle(.secondary).accessibilityIdentifier("source.feed.message") }
                 if let failure { Text(failure).foregroundStyle(.orange).accessibilityIdentifier("source.feed.error") }
                 if let progress = library.subscriptionProgress { ProgressView(progress) }
-                if editingAddress || feed == nil { addressEditor }
+                if editingName, let feed { nameEditor(feed) }
+                else if editingAddress || feed == nil { addressEditor }
                 else if let feed { updateActions(feed) }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -268,7 +283,7 @@ private struct FeedSelectionPage: View {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("完成") { addressFocused = false }.accessibilityIdentifier("source.feed.keyboardDone")
+                    Button("完成") { addressFocused = false; nameFocused = false }.accessibilityIdentifier("source.feed.keyboardDone")
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     if member != nil {
@@ -289,6 +304,10 @@ private struct FeedSelectionPage: View {
         }
         .onDisappear { if !committing { operation?.cancel() } }
         .onChangeCompat(of: address) { _ in bindingPreview = nil; failure = nil }
+        .onChangeCompat(of: feed?.members) { _ in
+            update = nil; bindingPreview = nil; confirmDetach = false
+            message = nil; failure = nil
+        }
         .sheet(isPresented: $showScanner) {
             SourceQRScanner(onResult: { text in showScanner = false; useLink(text) }, onCancel: { showScanner = false })
         }
@@ -303,6 +322,69 @@ private struct FeedSelectionPage: View {
                 }
             }
         } message: { Text("保留已安装的书源及阅读记录，停止跟随更新。") }
+    }
+
+    private func nameRow(_ feed: SourceSubscription) -> some View {
+        HStack {
+            Text(feed.displayTitle).font(.headline).accessibilityIdentifier("source.feed.name.title")
+            Spacer()
+            if !editingName && !editingAddress {
+                Button {
+                    nameDraft = feed.customName ?? ""
+                    editingName = true
+                    message = nil; failure = nil
+                } label: { Label("重命名", systemImage: "pencil").labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44) }
+                .buttonStyle(.borderless).disabled(busy).accessibilityIdentifier("source.feed.name.edit")
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
+    }
+
+    private func nameEditor(_ feed: SourceSubscription) -> some View {
+        let name = SourceSubscription.validCustomName(nameDraft)
+        return Section {
+            TextField(feed.automaticTitle, text: $nameDraft)
+                .textInputAutocapitalization(.never).disableAutocorrection(true)
+                .focused($nameFocused).submitLabel(.done).onSubmit { nameFocused = false }
+                .accessibilityIdentifier("source.feed.name.field")
+            HStack {
+                Button("取消") { editingName = false; failure = nil }
+                    .accessibilityIdentifier("source.feed.name.cancel")
+                Spacer()
+                Button("保存名称") { if let name { rename(feed, to: name) } }
+                    .disabled(name == nil || name == feed.customName)
+                    .accessibilityIdentifier("source.feed.name.save")
+            }.buttonStyle(.borderless)
+            if feed.customName != nil {
+                Button("恢复自动名称") { rename(feed, to: nil) }
+                    .accessibilityIdentifier("source.feed.name.reset")
+            }
+        } header: { Text("订阅名称") }
+        footer: { Text("仅修改本机显示名称，限 1 至 64 个字符。自动名称：\(feed.automaticTitle)") }
+        .disabled(busy)
+    }
+
+    private func rename(_ feed: SourceSubscription, to name: String?) {
+        nameFocused = false
+        perform(write: true) {
+            try await library.renameSubscription(feed, name: name)
+            editingName = false
+        }
+    }
+
+    private func memberSwitch(_ source: SourceSummary) -> some View {
+        Toggle("启用当前书源", isOn: Binding(get: { source.isEnabled }, set: { enabled in
+            guard !busy, source.isEnabled != enabled else { return }
+            update = nil
+            perform(write: true) {
+                await library.setSourcesEnabled([source], enabled: enabled)
+                if library.sources.first(where: { $0.alias == source.alias })?.isEnabled != enabled {
+                    failure = "未能修改当前书源的启用状态，请重试。"
+                }
+            }
+        }))
+        .disabled(busy || editingAddress)
+        .accessibilityIdentifier("source.feed.member.enabled")
     }
 
     @ViewBuilder private func updateActions(_ feed: SourceSubscription) -> some View {
@@ -328,17 +410,27 @@ private struct FeedSelectionPage: View {
             } header: { Text("可更新") } footer: { Text("保留分组及启用状态。规则改变后，相关目录与正文缓存需要重新加载。") }
         }
         if !single {
-            let names = Dictionary(library.sources.map { ($0.alias, $0.name) }, uniquingKeysWith: { old, _ in old })
+            let sources = Dictionary(library.sources.lazy.filter { feed.members[$0.alias] != nil }
+                .map { ($0.alias, $0) }, uniquingKeysWith: { old, _ in old })
             Section("已关联书源 · \(feed.members.count)") {
                 ForEach(feed.members.keys.sorted(), id: \.self) { alias in
+                    let source = sources[alias]
+                    let name = source?.name ?? alias
                     Button {
-                        member = .init(alias: alias, name: names[alias] ?? alias, feeds: [feed], quick: false)
+                        member = .init(alias: alias, name: name, feeds: [feed], quick: false)
                     } label: {
-                        HStack { Text(names[alias] ?? alias); Spacer(); Image(systemName: "chevron.right").font(.caption) }
-                    }.disabled(busy)
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            if source?.isEnabled == false { Text("已关闭").font(.caption).foregroundStyle(.secondary) }
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                    }.disabled(busy).accessibilityLabel(Text(name))
+                        .accessibilityValue(Text(source?.isEnabled == false ? "已关闭" : ""))
                 }
             }
         }
+        if !single { SubscriptionAdditionsSection(library: library, feed: feed, busy: busy) }
         Section {
             Button(single ? "解除更新关联" : "取消订阅", role: .destructive) { confirmDetach = true }
                 .disabled(busy).accessibilityIdentifier("source.feed.detach")

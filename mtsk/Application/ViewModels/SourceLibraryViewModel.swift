@@ -729,8 +729,15 @@ final class SourceLibraryViewModel: ObservableObject {
         #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-ui-testing"), args.contains("-ui-test-source-feeds"),
-           url.scheme == "https", url.host == "feed.invalid", ["/one", "/two"].contains(url.path),
+           url.scheme == "https", url.host == "feed.invalid", ["/one", "/two", "/mixed"].contains(url.path),
            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+            if url.path == "/mixed" {
+                let rows: [[String: Any]] = [
+                    ["bookSourceName": "甲样例", "bookSourceUrl": "https://books.invalid/a", "enabled": true],
+                    ["bookSourceName": "乙样例", "bookSourceUrl": "https://books.invalid/b", "enabled": false]
+                ]
+                return (try JSONSerialization.data(withJSONObject: rows), response)
+            }
             let prefix = url.path == "/two" ? "新版" : "订阅"
             let rows = [["bookSourceName": prefix + "甲", "bookSourceUrl": "https://books.invalid/a"],
                         ["bookSourceName": prefix + "乙", "bookSourceUrl": "https://books.invalid/b"]]
@@ -787,6 +794,12 @@ final class SourceLibraryViewModel: ObservableObject {
             throw ReaderError.storageFailure("有其他导入或订阅操作正在进行，请稍后重试。")
         }
         subscriptionProgress = title
+    }
+
+    func renameSubscription(_ feed: SourceSubscription, name: String?) async throws {
+        try await changeSubscription("正在保存订阅名称…") {
+            try await sourceRepository.database.renameSourceSubscription(feed, name: name)
+        }
     }
 
     func setSubscriptionEnabled(_ feed: SourceSubscription, enabled: Bool) async {
@@ -1515,5 +1528,41 @@ final class SourceLibraryViewModel: ObservableObject {
             throw ReaderError.storageFailure("导入文件读取失败。")
         }
         return loadedData
+    }
+}
+
+extension SourceLibraryViewModel {
+    func previewAdditions(to feed: SourceSubscription) async throws -> SourceBatchImport {
+        try startSubscriptionOperation("正在查找未安装的书源…")
+        defer { subscriptionProgress = nil }
+        let current = try await currentAdditionsTarget(feed)
+        let batch = try await SourceBatchImport.prepare(current.address, using: importSourcesUseCase,
+            subscribeAll: true, download: subscriptionDownload, progress: { _ in })
+        try Task.checkCancellation()
+        return try batch.additions(for: current)
+    }
+
+    func addMissingSources(_ batch: SourceBatchImport, selected: Set<String>) async throws -> SourceImportReport {
+        try startSubscriptionOperation("正在补充书源…")
+        defer { subscriptionProgress = nil }
+        guard let feed = batch.additionsTarget, !selected.isEmpty,
+              selected.isSubset(of: Set(batch.preview.items.map(\.selectionAlias))) else {
+            throw ReaderError.invalidSource("请选择本次预览中的新书源。")
+        }
+        _ = try await currentAdditionsTarget(feed)
+        let result = try await batch.confirm(selected, using: importSourcesUseCase)
+        await loadSources()
+        return result
+    }
+
+    // A group with one member must not degrade into a member-scoped check
+    // when another window adds a source while this preview is open.
+    private func currentAdditionsTarget(_ feed: SourceSubscription) async throws -> SourceSubscription {
+        let feeds = try await subscriptions()
+        guard let match = feeds.first(where: { $0.id == feed.id && $0.feedID == feed.feedID &&
+            $0.address == feed.address && $0.members == feed.members }) else {
+            throw ReaderError.invalidSource("订阅已变更，请重新预览。")
+        }
+        return match
     }
 }

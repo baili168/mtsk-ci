@@ -196,6 +196,60 @@ final class PortableRestoreTests: XCTestCase {
         }
     }
 
+    func testPublicFeedOnRestoredLibraryKeepsEnabledRowsAndRespectsNewDefaults() async throws {
+        guard let path = Bundle(for: PortableRestoreTests.self).url(forResource: "Build38PublicFeed", withExtension: "json") else {
+            throw XCTSkip("Pinned public fixture supplied by the diagnostics runner only")
+        }
+        let bytes = try Data(contentsOf: path)
+        let publicRows = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: [String: Any]])
+        let previous = try installation("previous")
+        let current = try installation("fresh")
+        func importer(_ install: Installation) -> ImportSourcesUseCase {
+            ImportSourcesUseCase(validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
+                repository: install.sources, logger: AppLogger(), xbsDecoder: XBSDecoder())
+        }
+        // Recreate the overlap using only published source identities and fake sites.
+        // One existing Legado name is reused at a different URL by the subscription.
+        var seed = publicRows.filter { ["小原文学网（原生）", "八一视频", "奇优影院"].contains($0.key) }
+        seed["奇优影院"]?["enable"] = 1
+        for index in 0..<10 {
+            let name = index == 0 ? "速读谷" : "本地样例\(index)"
+            seed[name] = ["bookSourceName": name, "bookSourceUrl": "https://fixture.invalid/\(index)", "enabled": true]
+        }
+        let added = try await importer(previous).execute(rawData: JSONSerialization.data(withJSONObject: seed), fileExtension: "json")
+        XCTAssertEqual(added.importedCount, 13)
+        let archive = try await exportCopy(previous, includeBooks: false)
+        _ = try await current.controller.prepareRestore(url: archive)
+        try await current.controller.confirmRestore()
+        let before = try await current.sources.fetchSummaries()
+        XCTAssertEqual(before.filter(\.isEnabled).count, 13)
+        let address = "https://raw.githubusercontent.com/baili168/mtsk-open-source/book-sources/subscription.json"
+        let loader: SourceBatchImport.Download = { url in
+            (bytes, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+        let useCase = importer(current)
+        let batch = try await SourceBatchImport.prepare(address, using: useCase, subscribeAll: true, download: loader, progress: { _ in })
+        XCTAssertEqual(batch.preview.items.count, 6)
+        XCTAssertEqual(batch.preview.newCount, 3)
+        XCTAssertEqual(batch.preview.disabledCount, 3)
+        XCTAssertTrue(batch.preview.items.allSatisfy { $0.effectiveEnabled == ($0.status != .new) })
+        let result = try await batch.confirm(Set(batch.preview.items.map(\.selectionAlias)), using: useCase)
+        XCTAssertEqual(result.failedCount, 0)
+        XCTAssertEqual(result.importedCount, 3)
+        let rows = try await current.sources.fetchSummaries()
+        XCTAssertEqual(rows.count, 16)
+        XCTAssertEqual(Set(rows.filter(\.isEnabled).map(\.alias)), Set(before.map(\.alias)))
+        XCTAssertEqual(Set(rows.filter { !$0.isEnabled }.map(\.name)), ["速读谷520", "速读谷", "漫客栈"])
+        let feeds = try await current.sources.database.sourceSubscriptions()
+        let feed = try XCTUnwrap(feeds.first)
+        XCTAssertEqual(feed.members.count, 6)
+        XCTAssertEqual(feed.displayTitle, "红笺书源订阅")
+        let check = try await SourceBatchImport.prepareUpdate(feed, using: useCase, download: loader, progress: { _ in })
+        XCTAssertEqual(check.preview.items.count, 6)
+        XCTAssertEqual(check.preview.disabledCount, 3)
+        XCTAssertEqual(check.preview.updateCount, 0)
+    }
+
     func testTruncatedCopyClearsStaleConfirmationAndAllowsRetryAtSameURL() async throws {
         let old = try installation("old")
         let target = try installation("new")
