@@ -41,6 +41,20 @@ private final class ShareController: UIViewController {
         }
         status.numberOfLines = 0
         stack.addArrangedSubview(status)
+        if ProcessInfo.processInfo.arguments.contains("-seed-files") {
+            do {
+                // Documents is published only by this simulator helper. The
+                // actual share must originate from Apple's Files application.
+                let folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                         appropriateFor: nil, create: true)
+                let json = Data(#"[{"bookSourceName":"文件交接阅读","bookSourceUrl":"https://files-json.invalid"}]"#.utf8)
+                let raw = Data(#"{"文件交接原生":{"sourceName":"文件交接原生","sourceUrl":"https://files-xbs.invalid","sourceType":"text","searchBook":{}}}"#.utf8)
+                try json.write(to: folder.appendingPathComponent("HJJson (1).json"), options: .atomic)
+                try XBSEncoder.encode(raw).write(to: folder.appendingPathComponent("HJNative (2).xbs"), options: .atomic)
+                status.text = "Ready"
+                status.accessibilityIdentifier = "sender.files.ready"
+            } catch { status.text = error.localizedDescription }
+        }
     }
 
     private func share(_ ext: String) {

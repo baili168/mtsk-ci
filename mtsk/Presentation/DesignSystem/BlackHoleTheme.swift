@@ -1,14 +1,6 @@
 import SwiftUI
 import UIKit
 
-extension AppTheme {
-    static let blackHoleID = "builtin.blackhole"
-    static let blackHole = AppTheme(
-        id: blackHoleID, title: String(localized: "黑洞"), base: .refined,
-        palette: .blackHole, layout: .blackHole, behavior: .blackHole, tokens: .blackHole
-    )
-}
-
 /// 可跟随系统，也可在外观设置中固定日间 / 夜间。
 enum BlackHoleAppearance: String, CaseIterable, Identifiable {
     case system, day, night

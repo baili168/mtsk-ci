@@ -7,6 +7,79 @@ final class ExternalDocumentShareUITests: XCTestCase {
     func testNativeXBSFromSystemShare() { exercise("xbs", expectedName: "交接测试原生") }
     func testJSONFromSystemShare() { exercise("json", expectedName: "交接测试阅读") }
 
+    func testFilesAppSharesDocumentsOnColdAndWarmOpen() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let sender = XCUIApplication(bundleIdentifier: "com.baili.tests.ShareSender")
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        defer { files.terminate(); sender.terminate(); app.terminate() }
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation"]
+        app.launchInSimplifiedChinese()
+        XCTAssertTrue(app.buttons["root.drawer.button"].waitForExistence(timeout: 25))
+        app.terminate()
+        sender.launchArguments = ["-seed-files"]
+        sender.launchInSimplifiedChinese()
+        XCTAssertTrue(sender.staticTexts["sender.files.ready"].waitForExistence(timeout: 15), sender.debugDescription)
+        sender.terminate()
+
+        func labeled(_ names: [String]) -> XCUIElement {
+            files.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", names)).firstMatch
+        }
+        func item(_ prefix: String) -> XCUIElement {
+            files.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", prefix)).firstMatch
+        }
+        files.launchInSimplifiedChinese()
+        let welcome = labeled(["继续", "Continue"])
+        if welcome.waitForExistence(timeout: 3), welcome.isHittable { welcome.tap() }
+        let browse = files.tabBars.buttons.matching(NSPredicate(format: "label IN %@", ["Browse", "浏览"])).firstMatch
+        if browse.waitForExistence(timeout: 5) { browse.tap() }
+        if !item("HJJson").exists && !item("ShareSender").exists {
+            let device = labeled(["On My iPhone", "我的 iPhone", "我的iPhone"])
+            if !device.waitForExistence(timeout: 3), browse.exists { browse.tap() }
+            XCTAssertTrue(device.waitForExistence(timeout: 12), files.debugDescription)
+            device.tap()
+        }
+        if !item("HJJson").exists {
+            let folder = item("ShareSender")
+            XCTAssertTrue(folder.waitForExistence(timeout: 20), files.debugDescription)
+            folder.tap()
+        }
+        for (prefix, name) in [("HJJson", "文件交接阅读"), ("HJNative", "文件交接原生")] {
+            XCTContext.runActivity(named: "Files > On My iPhone > ShareSender > share \(prefix)") { _ in
+                if prefix == "HJJson" {
+                    XCTAssertEqual(app.state, .notRunning)
+                } else {
+                    files.activate()
+                    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+                }
+                let document = item(prefix)
+                XCTAssertTrue(document.waitForExistence(timeout: 15), files.debugDescription)
+                document.press(forDuration: 1.2)
+                let share = labeled(["Share", "Share…", "Share...", "共享", "共享…", "分享", "分享…"])
+                XCTAssertTrue(share.waitForExistence(timeout: 10), files.debugDescription)
+                share.tap()
+                guard chooseReader(in: files) else { return }
+                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25), files.debugDescription)
+                let summary = app.staticTexts["source.import.preview.summary"].firstMatch
+                let source = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+                guard summary.waitForExistence(timeout: 30), source.waitForExistence(timeout: 10) else {
+                    let failed = XCTAttachment(screenshot: app.screenshot())
+                    failed.name = "Missing Files preview: \(prefix)"
+                    failed.lifetime = .keepAlways
+                    add(failed)
+                    XCTFail("Expected \(name) after Files share: \(app.debugDescription)")
+                    return
+                }
+                let preview = XCTAttachment(screenshot: app.screenshot())
+                preview.name = "Files handoff preview: \(prefix)"
+                preview.lifetime = .keepAlways
+                add(preview)
+                app.buttons["source.import.preview.cancel"].firstMatch.tap()
+                XCTAssertTrue(summary.waitForNonExistence(timeout: 15), app.debugDescription)
+            }
+        }
+    }
+
     private func exercise(_ ext: String, expectedName: String) {
         continueAfterFailure = false
         let app = XCUIApplication()

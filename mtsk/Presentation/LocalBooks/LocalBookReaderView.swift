@@ -595,14 +595,16 @@ struct LocalBookReaderView: View {
     }
 
     private func chooseListeningMode(fromCurrentChapter: Bool = false) {
+        guard listeningRequest == nil else { return }
         autoReadSession.pause()
-        let source = LocalBookReadAloudSource.make(book: book, pdfPageCount: pdf?.pageCount ?? 0,
-            transform: ReadAloudTextTransform(rawValue: preferences.fanjianMode) ?? .original)
-        if let profile = SpeechListeningQuickStart.readyProfile(forBook: source.context.bookID) {
+        if let profile = SpeechListeningQuickStart.readyProfile(forBook: LocalBookReadAloudSource.bookID(for: book)) {
             TTSProfileStore.shared.selectProfile(profile)
             startListening(fromCurrentChapter: fromCurrentChapter)
             return
         }
+        if panel == nil { setBars(false) }
+        let source = LocalBookReadAloudSource.make(book: book, pdfPageCount: pdf?.pageCount ?? 0,
+            transform: ReadAloudTextTransform(rawValue: preferences.fanjianMode) ?? .original)
         listeningRequest = SpeechListeningRequest(bookID: source.context.bookID, source: source, chapter: chapter) {
             startListening(fromCurrentChapter: fromCurrentChapter)
         }

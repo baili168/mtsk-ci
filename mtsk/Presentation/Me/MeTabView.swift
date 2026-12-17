@@ -2508,14 +2508,6 @@ private struct AppearanceSettingsSection: View {
 
             if isSwitching { ProgressView("正在确认购买权益…") }
 
-            if store.theme.id == AppTheme.blackHoleID {
-                BlackHoleAppearanceSettings()
-            }
-
-            if store.theme.id == AppTheme.yelanID {
-                YelanAppearanceSettings()
-            }
-
             NavigationLink {
                 ThemeManagerView(store: store)
             } label: {

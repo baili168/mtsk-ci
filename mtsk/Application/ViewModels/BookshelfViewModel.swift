@@ -249,9 +249,10 @@ final class BookshelfViewModel: ObservableObject {
         let chapter = seed.chapter
         // 优先用摘要里的目录地址（与按完整目录推出的是同一个）：没补上完整目录时，种子只有一章、
         // 它的 detailUrl 是详情地址，按它推会把详情页当成目录去请求，读不到已有的缓存目录。
-        let cachedChapterListURL = item.cachedChapterListURL ?? seed.chapters.lazy
-            .compactMap(Self.legacyChapterListURL(from:))
-            .first
+        // A synthesized one-row opening seed has the detail URL, not a
+        // confirmed catalog address. A legacy single-row cache also needs repair.
+        let cachedChapterListURL = (item.cachedChapterCount ?? item.cachedChapters?.count ?? 0) > 1
+            ? item.cachedChapterListURL ?? item.cachedChapters?.lazy.compactMap(Self.legacyChapterListURL(from:)).first : nil
         let cachedChaptersFallback = seed.chapters
         let detailURL = Self.trimmedNonEmptyString(item.detailURL)
         let chapterListURL = cachedChapterListURL ?? detailURL
@@ -293,22 +294,28 @@ final class BookshelfViewModel: ObservableObject {
                         chapterListURL: chapterListURL
                     )
                 ).0
-                let resolvedChapterListURL = preferredChapterListURL(for: detail, fallback: chapterListURL)
-                let chapters = try await fetchChapterListUseCase.execute(
+                let resolvedChapterListURL = preferredChapterListURL(for: detail, fallback: detailURL)
+                let context = Self.resolvedCatalogContext(for: item, detail: detail, chapterListURL: resolvedChapterListURL)
+                let result = try await fetchChapterListUseCase.execute(
                     sourceID: item.sourceID,
                     chapterListURL: resolvedChapterListURL,
-                    forceRefresh: forceRefresh,
+                    forceRefresh: forceRefresh || cachedChaptersFallback.count <= 1,
                     refreshContext: refreshContext,
-                    bookContext: Self.legadoBookContext(
-                        for: item,
-                        chapterListURL: resolvedChapterListURL
-                    )
-                ).0
-                return chapters.isEmpty ? [chapter] : chapters
-            } catch {
-                if cachedChapterListURL != nil {
-                    return cachedChaptersFallback.isEmpty ? [chapter] : cachedChaptersFallback
+                    bookContext: context
+                )
+                if !result.1.isPartialChapterList && !result.0.isEmpty && !Self.isStaleCacheFallback(result.1) {
+                    let bound = await fetchChapterListUseCase.bindShelfCatalog(bookID: item.bookID, sourceID: item.sourceID,
+                        chapterListURL: resolvedChapterListURL, bookContext: context, expectedChapterURL: chapter.url)
+                    if bound && cachedChaptersFallback.count <= 1 {
+                        NotificationCenter.default.post(name: .bookshelfDidChange, object: item.bookID)
+                    }
                 }
+                return result.0
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if cachedChaptersFallback.count > 1, !forceRefresh { return cachedChaptersFallback }
+                if forceRefresh { throw error }
                 // 详情页短暂失败时仍尝试旧数据使用的详情 URL 目录键。
                 let chapters = try await fetchChapterListUseCase.execute(
                     sourceID: item.sourceID,
@@ -320,7 +327,8 @@ final class BookshelfViewModel: ObservableObject {
                         chapterListURL: chapterListURL
                     )
                 ).0
-                return chapters.isEmpty ? [chapter] : chapters
+                guard !chapters.isEmpty else { throw error }
+                return chapters
             }
         }
         let preparedSnapshot = takePreparedOpeningSnapshot(bookID: item.bookID, chapters: seed.chapters)
@@ -510,6 +518,21 @@ final class BookshelfViewModel: ObservableObject {
     private static func isStaleCacheFallback(_ report: SourceRunReport) -> Bool {
         report.runtimeEngine == "cache"
             && report.message?.hasPrefix("stale-cache fallback after error:") == true
+    }
+
+    static func resolvedCatalogContext(for item: BookshelfItemViewData, detail: BookDetailModel,
+                                       chapterListURL: String) -> [String: String] {
+        var context = legadoBookContext(for: item, chapterListURL: chapterListURL)
+        if let url = trimmedNonEmptyString(detail.url) { context["bookUrl"] = url; context["url"] = url }
+        if let author = trimmedNonEmptyString(detail.author) { context["author"] = author }
+        if let name = trimmedNonEmptyString(detail.displayTitle) {
+            context["name"] = name; context["title"] = name; context["bookName"] = name
+        }
+        // The detail was fetched just now. Reuse that page for sources whose
+        // directory rule consumes detail HTML or shares the detail endpoint.
+        context["infoHtml"] = trimmedNonEmptyString(detail.infoHtml)
+        context["tocHtml"] = trimmedNonEmptyString(detail.tocHtml)
+        return context
     }
 
     private static func legadoBookContext(
@@ -876,28 +899,29 @@ extension BookshelfViewModel {
         return (count, chapters.last(where: { !$0.isVolume })?.title)
     }
 
-    /// 与阅读器 `chapterListLoader` 同一套地址解析，但批量场景更保守：缓存目录地址请求失败时
-    /// 不再回退去请求详情页，避免对已经限速的书源多打两次请求。
+    /// Single-row or failed catalog addresses need one detail repair attempt.
     private func fetchFreshChapters(for item: BookshelfItemViewData) async throws -> [ChapterItem] {
-        let cachedListURL = item.cachedChapters?.lazy
-            .compactMap(Self.legacyChapterListURL(from:))
-            .first ?? item.cachedChapterListURL
+        let cachedListURL = item.cachedChapterListURL ?? item.cachedChapters?.lazy
+            .compactMap(Self.legacyChapterListURL(from:)).first
         let detailURL = Self.trimmedNonEmptyString(item.detailURL)
         // 与阅读器同一条规则：新目录里没有正在读的章节时不写缓存（`FetchChapterListUseCase` 看 `currentChapter`），
         // 否则下次打开书会拿着缺章的目录定位，跳回开头。
         let refreshContext = Self.shelfRefreshContext(for: item)
 
-        if let cachedListURL {
-            let result = try await fetchChapterListUseCase.execute(
-                sourceID: item.sourceID,
-                chapterListURL: cachedListURL,
-                forceRefresh: true,
-                refreshContext: refreshContext,
-                bookContext: Self.legadoBookContext(for: item, chapterListURL: cachedListURL)
-            )
-            let chapters = try Self.validateShelfRefresh(result, context: refreshContext)
-            if !chapters.isEmpty { return chapters }
-            // 目录为空：目录地址可能变了，继续走详情页重新解析。
+        if let cachedListURL, refreshContext.totalChapters > 1 {
+            do {
+                let result = try await fetchChapterListUseCase.execute(
+                    sourceID: item.sourceID, chapterListURL: cachedListURL, forceRefresh: true,
+                    refreshContext: refreshContext,
+                    bookContext: Self.legadoBookContext(for: item, chapterListURL: cachedListURL)
+                )
+                let chapters = try Self.validateShelfRefresh(result, context: refreshContext)
+                if !chapters.isEmpty { return chapters }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                try Task.checkCancellation()
+                if detailURL == nil || SourceAccessFailure.from(error) != nil { throw error }
+            }
         }
 
         guard let detailURL else { throw BookshelfRefreshError.noCatalogURL }
@@ -906,16 +930,19 @@ extension BookshelfViewModel {
             detailURL: detailURL,
             book: Self.legadoBookContext(for: item, chapterListURL: cachedListURL ?? detailURL)
         ).0
-        let resolvedURL = preferredChapterListURL(for: detail, fallback: cachedListURL ?? detailURL)
+        let resolvedURL = preferredChapterListURL(for: detail, fallback: detailURL)
+        let context = Self.resolvedCatalogContext(for: item, detail: detail, chapterListURL: resolvedURL)
         let result = try await fetchChapterListUseCase.execute(
             sourceID: item.sourceID,
             chapterListURL: resolvedURL,
             forceRefresh: true,
             refreshContext: refreshContext,
-            bookContext: Self.legadoBookContext(for: item, chapterListURL: resolvedURL)
+            bookContext: context
         )
         let chapters = try Self.validateShelfRefresh(result, context: refreshContext)
         guard !chapters.isEmpty else { throw BookshelfRefreshError.emptyCatalog }
+        await fetchChapterListUseCase.bindShelfCatalog(bookID: item.bookID, sourceID: item.sourceID,
+            chapterListURL: resolvedURL, bookContext: context, expectedChapterURL: refreshContext.currentChapter?.url)
         return chapters
     }
 
@@ -923,14 +950,17 @@ extension BookshelfViewModel {
         _ result: ([ChapterItem], SourceRunReport), context: ChapterListRefreshContext
     ) throws -> [ChapterItem] {
         if isStaleCacheFallback(result.1) { throw BookshelfRefreshError.staleCatalog }
-        if result.1.runtimeEngine == "cache" { throw BookshelfRefreshError.incompleteCatalog }
+        if result.1.runtimeEngine == "cache" || result.1.isPartialChapterList { throw BookshelfRefreshError.incompleteCatalog }
         guard !result.0.isEmpty else { return [] }
         return try requireCurrentChapter(result.0, context: context)
     }
 
     /// Even an unread book can have a known catalog that a stale response must not shorten.
     static func shelfRefreshContext(for item: BookshelfItemViewData) -> ChapterListRefreshContext {
-        let url = item.chapterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = item.chapterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A chapter can legitimately end in a numeric ID. Only discard a
+        // known detail/TOC sentinel, not all URLs matching a root heuristic.
+        let url = chapterURLMatches(raw, item.detailURL) || chapterURLMatches(raw, item.cachedChapterListURL) ? "" : raw
         let current = url.isEmpty ? nil : ChapterItem(sourceID: item.sourceID, title: item.chapterTitle,
             url: url, detailUrl: nil, index: max(item.chapterIndex, 0))
         return ChapterListRefreshContext(

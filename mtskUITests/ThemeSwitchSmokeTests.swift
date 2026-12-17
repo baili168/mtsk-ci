@@ -40,7 +40,7 @@ final class ThemeSwitchSmokeTests: XCTestCase {
         ready(app.buttons["root.drawer.button"].firstMatch, "书架首页")
         let original = rootState()
         XCTAssertNotNil(original)
-        for (id, title) in [("refined", "新版"), ("blackhole", "黑洞"), ("classic", "经典（香色风格）")] {
+        for (id, title) in [("refined", "新版"), ("dengxia", "灯下"), ("classic", "经典（香色风格）")] {
             button("root.drawer.button")
             button("drawer.settings")
             if id == "refined" {
@@ -53,6 +53,9 @@ final class ThemeSwitchSmokeTests: XCTestCase {
             } else {
                 button("app.theme.installed")
                 let row = app.buttons["theme.row.builtin.\(id)"].firstMatch
+                ready(row, title)
+                XCTAssertFalse(app.buttons["theme.row.builtin.blackhole"].exists)
+                XCTAssertFalse(app.buttons["theme.row.builtin.yelan"].exists)
                 tap(row, title)
                 confirmSwitch()
                 ready(row, "切换后主题管理页仍可交互")
@@ -64,8 +67,7 @@ final class ThemeSwitchSmokeTests: XCTestCase {
             back()
             ready(app.buttons["root.drawer.button"].firstMatch, "切换后可返回书架")
             XCTAssertEqual(rootState(), original, "根视图模型、导航和播放对象应保持不变")
-            let modeControl = id == "blackhole" ? "home.mode.discover" : "home.mode.picker"
-            XCTAssertTrue(app.descendants(matching: .any)[modeControl].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["home.mode.picker"].firstMatch.waitForExistence(timeout: 5))
 
             // Confirm that a horizontal pan still reaches the drawer, and its clear mask can close it.
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.72))

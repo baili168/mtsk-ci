@@ -240,7 +240,8 @@ struct RootView: View {
         let databaseName = processInfo.environment["MTSK_UI_TEST_DATABASE"]
             .map { URL(fileURLWithPath: $0).lastPathComponent }
         return processInfo.arguments.contains("-ui-testing")
-            && processInfo.arguments.contains("-ui-test-discover-fixture")
+            && (processInfo.arguments.contains("-ui-test-discover-fixture")
+                || processInfo.arguments.contains(C15EarlyShelfFixture.argument))
             && databaseName?.hasPrefix("mtsk-discover-") == true
             && databaseName?.hasSuffix(".sqlite") == true
         #else
@@ -279,8 +280,6 @@ struct RootView: View {
         #endif
     }()
     @AppStorage("bookshelf.display.mode") private var bookshelfDisplayModeRaw = BookshelfDisplayMode.list.rawValue
-    @AppStorage(BlackHoleAppearance.defaultsKey) private var blackHoleAppearanceRaw = BlackHoleAppearance.system.rawValue
-    @AppStorage(YelanAppearance.defaultsKey) private var yelanAppearanceRaw = YelanAppearance.system.rawValue
     /// 书架顶部“快速检测中 N/M”进度条。默认隐藏，设置里可以打开；隐藏时只在检测完成后提示一下。
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage("bookshelf.active.shelf") private var selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
@@ -940,13 +939,7 @@ struct RootView: View {
         // Observe the selected theme here so controls update without relaunching.
         .tint(skinStore.theme.palette.optional(.appTint))
         .readerSystemStatusBarHost(
-            defaultColorScheme: {
-                switch skinStore.theme.id {
-                case AppTheme.blackHoleID: return BlackHoleAppearance.stored(blackHoleAppearanceRaw).colorScheme
-                case AppTheme.yelanID: return YelanAppearance.stored(yelanAppearanceRaw).colorScheme
-                default: return nil
-                }
-            }(),
+            defaultColorScheme: nil,
             isFullPlayerPresented: readAloudSession.isFullPlayerPresented || audioBookSession.isFullPlayerPresented
         )
         .overlay(alignment: .bottomLeading) {
@@ -969,7 +962,7 @@ struct RootView: View {
         // Receive documents outside navigation, sheets and the reader's appearance
         // host. A cold handoff must not wait for shelf loading or data repairs.
         .background(SharedSourceWindowAnchor(presenter: sharedSources).frame(width: 1, height: 1).allowsHitTesting(false))
-        .onAppear { sharedSources.enable() }
+        .onAppear { sharedSources.configure(library: sourceLibraryViewModel) }
         .onOpenURL { handleOpenURL($0) }
     }
 
@@ -1629,11 +1622,8 @@ struct RootView: View {
             guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
             let access = url.startAccessingSecurityScopedResource()
             if SharedSourceDocument.accepts(url) {
-                let skinStore = self.skinStore, voicePackCoordinator = self.voicePackCoordinator
-                sharedSources.receive(url, didAccess: access, library: sourceLibraryViewModel) { document, kind in
-                    if kind == .appTheme { await skinStore.readImport(from: document) }
-                    else if kind == .voicePack { await voicePackCoordinator.importFromFileURL(document) }
-                }
+                sharedSources.configure(library: sourceLibraryViewModel)
+                sharedSources.acceptDocument(SharedSourceDocument(url, didAccess: access))
                 return
             }
             #if SELF_SIGNED_FULL_ACCESS
@@ -2004,7 +1994,11 @@ struct RootView: View {
     }
 
     private func loadDiscoverUITestFixture() async {
-        let fixture = """
+        let fixture: String
+        if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument) {
+            fixture = C15EarlyShelfFixture.sourceJSON
+        } else {
+        fixture = """
         {
           "ui-test-discover": {
             "sourceName": "发现测试书源",
@@ -2081,6 +2075,7 @@ struct RootView: View {
           }
         }
         """
+        }
 
         do {
             let rawJSON: String

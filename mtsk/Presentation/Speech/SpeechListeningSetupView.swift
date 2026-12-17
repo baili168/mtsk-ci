@@ -20,6 +20,12 @@ enum SpeechListeningQuickStart {
 
     static let defaultsKey = "reader.listening.defaultsForNewBooks"
 
+    #if DEBUG
+    // UserDefaults can outlive a fresh UI-test database (including retries).
+    static let usesOfflineSetup = ProcessInfo.processInfo.arguments.contains("-ui-testing")
+        && ProcessInfo.processInfo.arguments.contains("-ui-test-listening-system")
+    #endif
+
     @MainActor
     static func readyProfile(
         for configuration: SpeechRoleConfiguration,
@@ -52,6 +58,9 @@ enum SpeechListeningQuickStart {
 
     @MainActor
     static func readyProfile(forBook bookID: String) -> TTSProviderProfile? {
+        #if DEBUG
+        if usesOfflineSetup { return nil }
+        #endif
         let roles = SpeechRoleStore.shared
         let configuration = roles.configuration(for: bookID)
         let defaults = UserDefaults.standard.data(forKey: defaultsKey)
@@ -96,8 +105,9 @@ private struct ListeningSetupSheet: ViewModifier {
             afterDismiss = nil
             action?()
         }) { item in
-            SpeechListeningSetupView(request: item) {
-                afterDismiss = item.startPlayback
+            SpeechListeningSetupView(request: item) { start in
+                guard request?.id == item.id else { return }
+                afterDismiss = start ? item.startPlayback : nil
                 request = nil
             }
         }
@@ -106,8 +116,8 @@ private struct ListeningSetupSheet: ViewModifier {
 
 struct SpeechListeningSetupView: View {
     let request: SpeechListeningRequest
-    let onStart: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    let onFinish: (Bool) -> Void
+    @State private var isFinishing = false
     @ObservedObject private var profiles = TTSProfileStore.shared
     @ObservedObject private var officialQuota = OfficialListeningQuotaStore.shared
     @State private var requestedMode: SpeechListeningMode
@@ -148,9 +158,9 @@ struct SpeechListeningSetupView: View {
     private enum Scope { case current, consecutive, whole }
     private enum Action { case analyze, play, listVoices }
 
-    init(request: SpeechListeningRequest, onStart: @escaping () -> Void) {
+    init(request: SpeechListeningRequest, onFinish: @escaping (Bool) -> Void) {
         self.request = request
-        self.onStart = onStart
+        self.onFinish = onFinish
         let saved = SpeechRoleStore.shared.configuration(for: request.bookID)
         _book = State(initialValue: saved)
         let requestedMode = saved.listeningMode ?? (saved.roles.isEmpty ? .single : .multiple)
@@ -168,7 +178,11 @@ struct SpeechListeningSetupView: View {
         let defaultID = allowsCustom
             ? (mode == .multiple ? TTSProviderProfile.defaultSystem.id : OfficialTTSConfig.profileID)
             : TTSProviderProfile.defaultSystem.id
+        #if DEBUG
+        _profileID = State(initialValue: SpeechListeningQuickStart.usesOfflineSetup ? TTSProviderProfile.defaultSystem.id : (usableSavedID ?? defaultID))
+        #else
         _profileID = State(initialValue: usableSavedID ?? defaultID)
+        #endif
     }
 
     private var mode: SpeechListeningMode { allowsMultiple ? requestedMode : .single }
@@ -205,9 +219,10 @@ struct SpeechListeningSetupView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { cancelAnalysis(); audition.stop(); dismiss() }
+                    Button("关闭") { finish(start: false) }
                         .foregroundStyle(InkPaper.secondaryText)
                         .disabled(editing != nil)
+                        .accessibilityIdentifier("listening.close")
                 }
             }
             .task(id: "\(profileID)-\(reload)") { await loadVoices() }
@@ -252,7 +267,20 @@ struct SpeechListeningSetupView: View {
                 break
             }
         }
-        .onDisappear { cancelAnalysis(); audition.stop() }
+        .onDisappear {
+            if !isFinishing { cancelAnalysis(); audition.stop() }
+        }
+    }
+
+    // Explicit close and play must finish the same presentation exactly once.
+    // Leave the analysis view in place during dismissal instead of rebuilding
+    // its roster. Interactive dismissal is cleaned up by onDisappear above.
+    private func finish(start: Bool) {
+        guard !isFinishing else { return }
+        isFinishing = true
+        analysis?.cancel()
+        audition.stop()
+        onFinish(start)
     }
 
     private var setupScroll: some View {
@@ -868,7 +896,12 @@ struct SpeechListeningSetupView: View {
                 if profile?.kind == .system {
                     rowDivider()
                     pickerRow("声音") {
-                        SystemSpeechVoicePicker(identifier: $voice).accessibilityIdentifier("listening.voice")
+                        SystemSpeechVoicePicker(identifier: $voice, reload: reload) { available in
+                            guard !isFinishing, profile?.kind == .system, mode == .single else { return }
+                            catalogReady = available
+                            if !available { message = "暂时无法读取系统声音，请在系统设置中检查已下载的声音后重试。" }
+                        }
+                        .accessibilityIdentifier("listening.voice")
                     }
                 } else if !voices.isEmpty {
                     rowDivider()
@@ -988,18 +1021,21 @@ struct SpeechListeningSetupView: View {
     private var customRecipient: String { SpeechRoleAISettings.load().url?.host ?? "自定义服务" }
 
     @MainActor private func loadVoices() async {
-        guard let profile else { return }
+        guard let profile, !isFinishing, !Task.isCancelled else { return }
         message = nil
         catalogReady = false
         voices = []
         if profile.accessTier == .customThirdParty && !allowsCustomThirdParty { return }
-        let saved = SpeechRoleStore.shared.configuration(for: request.bookID)
-        let last = mode == .single && saved.singleProfileID == profile.id ? saved.singleVoice : nil
+        let last = mode == .single && book.singleProfileID == profile.id ? book.singleVoice : nil
         voice = last ?? profile.voice
+        // The single-voice system picker already owns its localized catalog.
+        // Multi-role analysis still needs the full provider metadata.
+        if profile.kind == .system && mode == .single { return }
         do {
             let list: [TTSVoice]
             if profile.isOfficial {
                 let config = try await OfficialReaderSpeechGateway.shared.configuration(refresh: reload > 0)
+                guard !isFinishing, !Task.isCancelled, self.profileID == profile.id else { return }
                 guard config.catalog.officialServiceEnabled else { throw OfficialReaderSpeechError.unavailable }
                 list = config.catalog.voices.map { TTSVoice(id: $0.id, name: $0.id, language: $0.language, gender: $0.gender, description: $0.castingHint) }
                 try Task.checkCancellation()
@@ -1012,14 +1048,14 @@ struct SpeechListeningSetupView: View {
                 }
             }
             try Task.checkCancellation()
-            guard self.profileID == profile.id else { return }
+            guard !isFinishing, self.profileID == profile.id else { return }
             voices = list
             catalogReady = true
-        } catch { if !Task.isCancelled { message = error.localizedDescription } }
+        } catch { if !isFinishing, !Task.isCancelled, self.profileID == profile.id { message = error.localizedDescription } }
     }
 
     @MainActor private func perform(_ action: Action) {
-        guard var selected = profile else { return }
+        guard !isFinishing, var selected = profile else { return }
         if mode == .multiple, !SpeechAccessPolicy.allowsMultiRole() {
             paywallFeature = .multiRoleListening
             return
@@ -1067,7 +1103,7 @@ struct SpeechListeningSetupView: View {
                         UserDefaults.standard.set(data, forKey: SpeechListeningQuickStart.defaultsKey)
                     }
                 }
-                onStart()
+                finish(start: true)
             } catch { message = error.localizedDescription }
             return
         }

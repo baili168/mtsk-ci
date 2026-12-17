@@ -288,7 +288,7 @@ struct BookshelfItemViewData: Codable, Hashable, Identifiable {
             desc: nil,
             category: nil,
             status: nil,
-            lastChapterTitle: chapterTitle,
+            lastChapterTitle: latestCachedChapterTitle ?? cachedChapters?.last(where: { !$0.isVolume })?.title,
             wordCount: nil
         )
     }

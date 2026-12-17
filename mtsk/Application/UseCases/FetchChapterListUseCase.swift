@@ -126,6 +126,31 @@ struct FetchChapterListUseCase {
         try await sourceRepository.resolveBookSource(alias: sourceID)
     }
 
+    /// Associate the actual persisted TOC row with this book. In particular,
+    /// the prefix returned for a progressive opening is never a shelf summary.
+    @discardableResult
+    func bindShelfCatalog(bookID: String, sourceID: String, chapterListURL: String,
+                          bookContext: [String: String], expectedChapterURL: String?) async -> Bool {
+        let scope = Self.bookContextScope(Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL))
+        guard !Task.isCancelled, ReadingDataHealth.sourceID(from: bookID) == sourceID,
+              let entry = try? await cacheRepository.fetchChapterList(sourceID: sourceID, chapterListURL: chapterListURL),
+              entry.sourceID == sourceID, entry.contextScope.isEmpty || entry.contextScope == scope,
+              !entry.chapters.isEmpty, entry.chapters.allSatisfy({ $0.sourceID == sourceID }) else { return false }
+        let chapters = ReaderCatalogOrder.normalize(entry.chapters)
+        guard !cachedChapterListLooksIncomplete(entry, requestedURL: chapterListURL, normalizedChapters: chapters),
+              !Task.isCancelled else { return false }
+        if let expectedChapterURL, !expectedChapterURL.isEmpty,
+           !chapters.contains(where: { chapterURLMatches($0.url, expectedChapterURL) }) { return false }
+        let summary = BookshelfCatalogSummary(bookID: bookID, sourceID: sourceID, cacheChapterListURL: entry.chapterListURL,
+            cacheFetchedAt: entry.fetchedAt.timeIntervalSince1970, chapterCount: chapters.count,
+            latestChapterTitle: chapters.last(where: { !$0.isVolume })?.title,
+            catalogURL: ReadingDataHealth.trustedChapterListURL(chapterListURL) ?? FetchBookshelfUseCase.catalogURL(in: chapters))
+        do {
+            try await cacheRepository.saveBookshelfCatalogSummary(summary)
+            return true
+        } catch { return false }
+    }
+
     /// A persisted chapter carries the TOC RuleData handoff. Require an exact
     /// context scope (legacy unscoped rows are insufficient for fast entry).
     /// Source updates invalidate this row transactionally; recheck the rules

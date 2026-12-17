@@ -44,6 +44,9 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
     private let container: DependencyContainer
     private var queue: [Input] = []
     private var active: UUID?
+    private var activeFiles = Set<URL>()
+    private var preparation: Task<Void, Never>?
+    private weak var sceneLibrary: SourceLibraryViewModel?
     private var ready = false
     private var onImported: (() -> Void)?
     private var scheduled = false
@@ -57,25 +60,41 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
 
     func attach(_ window: UIWindow) {
         owner = window
-        if let scene = window.windowScene { receivingScene = scene }
+        if let scene = window.windowScene {
+            receivingScene = scene
+            SharedDocumentInbox.shared.bind(self, to: scene)
+        }
         schedule()
     }
-    func enable() { ready = true; schedule() }
+    func configure(library: SourceLibraryViewModel) {
+        sceneLibrary = library
+        enable()
+    }
+    func enable() {
+        ready = true
+        if let overlay, let scene = receivingScene, scene.activationState == .foregroundActive,
+           overlay.windowScene === scene, overlay.isHidden {
+            overlay.makeKeyAndVisible()
+        }
+        schedule()
+    }
     @objc private func didActivate(_ note: Notification) {
-        if let scene = note.object as? UIWindowScene, scene === receivingScene { schedule() }
+        if let scene = note.object as? UIWindowScene, scene === receivingScene { enable() }
     }
 
-    func receive(_ file: URL, didAccess: Bool, library: SourceLibraryViewModel,
-                 routeOther: @escaping @MainActor (URL, ExternalFileImportKind) async -> Void) {
-        // Capture the provider's bytes immediately, even when another preview
-        // is open. The sender may remove the original as soon as we activate.
-        let document = SharedSourceDocument(file, didAccess: didAccess, routeOther: routeOther)
+    func acceptDocument(_ document: SharedSourceDocument) {
+        let file = document.original
+        let identity = file.standardizedFileURL
+        // UIKit's scene callback and SwiftUI's onOpenURL may report the same
+        // handoff. Release any extra lease, but allow a re-share after dismissal.
+        guard !activeFiles.contains(identity), !queue.contains(where: {
+            if case .files(let files) = $0 { return files.contains { $0.original.standardizedFileURL == identity } }
+            return false
+        }) else { return }
         if case .files(let pending) = queue.last {
-            guard !pending.contains(where: { $0.original == file }) else { return }
             queue[queue.count - 1] = .files(pending + [document])
         } else { queue.append(.files([document])) }
         container.logger.logRuntime("external document received type=\(file.pathExtension.lowercased())", category: "source")
-        refreshAfterImport(library)
         schedule()
     }
 
@@ -126,7 +145,16 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
             replaySourceWorkflowUseCase: container.replaySourceWorkflowUseCase,
             discoverEntryResolver: container.discoverEntryResolver, sourceCheckService: container.sourceCheckService,
             checkCoordinator: container.sourceCheckCoordinator)
-        let page = SharedSourcePage(library: model, prepare: { [weak self] in
+        if case .files(let files) = input { activeFiles = Set(files.map { $0.original.standardizedFileURL }) }
+        let status = PreparationStatus()
+        let page = SharedSourcePage(library: model, status: status,
+            finish: { [weak self] imported in self?.finish(token, imported: imported) })
+        present(page, in: scene)
+        // SwiftUI may detach/re-attach the view while Files finishes activation.
+        // A single scene-owned task survives that transition, and is cancelled
+        // explicitly on dismissal. The staged documents live until parsing ends.
+        preparation = Task { @MainActor [weak self] in
+            defer { withExtendedLifetime(input) {} }
             switch input {
             case .files(let files):
                 var sources: [URL] = []
@@ -134,7 +162,11 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
                 for document in files {
                     guard !Task.isCancelled else { return }
                     do {
-                        if let source = try await document.sourceURL() { sources.append(source) }
+                        let source = try await document.sourceURL { [weak self] url, kind in
+                            if kind == .appTheme { await self?.container.skinStore.readImport(from: url) }
+                            else if kind == .voicePack { await VoicePackImportCoordinator.shared.importFromFileURL(url) }
+                        }
+                        if let source { sources.append(source) }
                     } catch { failures += 1 }
                 }
                 guard !Task.isCancelled else { return }
@@ -147,8 +179,9 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
                 await model.importFromURL(text, subscribeAll: true)
             case .backup: return
             }
-        }, finish: { [weak self] imported in self?.finish(token, imported: imported) })
-        present(page, in: scene)
+            guard !Task.isCancelled, self?.active == token else { return }
+            status.prepared = true
+        }
     }
 
     private func present<Page: View>(_ content: Page, in scene: UIWindowScene) {
@@ -170,6 +203,9 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
 
     private func finish(_ token: UUID, imported: Bool) {
         guard active == token else { return }
+        preparation?.cancel()
+        preparation = nil
+        activeFiles.removeAll()
         let wasKey = overlay?.isKeyWindow == true
         overlay?.isHidden = true
         overlay?.rootViewController = nil
@@ -177,19 +213,24 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
         if wasKey { (previousKey?.isHidden == false ? previousKey : owner)?.makeKey() }
         previousKey = nil
         active = nil
-        if imported { onImported?() }
+        if imported, let library = sceneLibrary { Task { await library.loadSources() } }
+        else if imported { onImported?() }
         if queue.isEmpty { onImported = nil }
         container.logger.log("external source preview finished imported=\(imported)", category: "source")
         schedule()
     }
 }
 
+@MainActor private final class PreparationStatus: ObservableObject {
+    @Published var prepared = false
+}
+
 private struct SharedSourcePage: View {
     @ObservedObject var library: SourceLibraryViewModel
-    let prepare: @MainActor () async -> Void
+    @ObservedObject var status: PreparationStatus
     let finish: (Bool) -> Void
     @State private var draft = SourceImportDraft()
-    @State private var prepared = false
+    private var prepared: Bool { status.prepared }
 
     var body: some View {
         Group {
@@ -211,14 +252,6 @@ private struct SharedSourcePage: View {
                     }.buttonStyle(.bordered).accessibilityIdentifier("source.external.cancel")
                 }.padding(24)
             }
-        }
-        .task {
-            // A presentation interrupted during activation may cancel the first
-            // SwiftUI task. Only a completed preview should suppress a retry.
-            guard !prepared else { return }
-            await prepare()
-            guard !Task.isCancelled else { return }
-            prepared = true
         }
     }
 }

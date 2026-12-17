@@ -1352,6 +1352,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                     Text(latestChapterTitle(item))
                         .appFont(size: 15)
                         .foregroundStyle(InkPaper.inkSecondary)
+                        .accessibilityIdentifier("bookshelf.latest.\(item.title)")
                 }
                 .lineLimit(1)
                 .padding(.top, 3)
@@ -1433,6 +1434,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .padding(.top, 3)
+                    .accessibilityIdentifier("bookshelf.latest.\(item.title)")
             }
             .frame(height: BookshelfRowMetrics.coverHeight, alignment: .topLeading)
 
@@ -1479,11 +1481,11 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         ReaderDestinationKind(sourceType: resolvedSourceType(for: item)) == .audio
     }
 
-    /// 目录里最新的一章；没有缓存目录时退回当前阅读章节。
+    /// 只展示真实目录摘要中的最新章节。阅读进度是独立数据，不能在目录缺失时冒充最新章。
     private func latestChapterTitle(_ item: BookshelfItemViewData) -> String {
         let latest = (item.latestCachedChapterTitle ?? item.cachedChapters?.last?.title)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return latest.isEmpty ? item.chapterTitle : latest
+        return latest.isEmpty ? "目录未加载" : latest
     }
 
     private func refreshBanner(_ progress: BookshelfRefreshProgress) -> some View {

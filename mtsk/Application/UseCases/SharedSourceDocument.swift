@@ -5,7 +5,6 @@ import Foundation
 final class SharedSourceDocument {
     let original: URL
     private let copy: Task<Snapshot, Error>
-    private let routeOther: @MainActor (URL, ExternalFileImportKind) async -> Void
 
     private final class Snapshot: Sendable {
         let url: URL
@@ -18,10 +17,8 @@ final class SharedSourceDocument {
         url.isFileURL && ["json", "xbs", "js"].contains(url.pathExtension.lowercased())
     }
 
-    init(_ url: URL, didAccess: Bool,
-         routeOther: @escaping @MainActor (URL, ExternalFileImportKind) async -> Void) {
+    init(_ url: URL, didAccess: Bool) {
         original = url
-        self.routeOther = routeOther
         copy = Task.detached(priority: .userInitiated) {
             defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
             guard Self.accepts(url) else { throw CocoaError(.fileReadUnsupportedScheme) }
@@ -36,11 +33,10 @@ final class SharedSourceDocument {
             do {
                 try await withTaskCancellationHandler {
                     try access.coordinate(url) { readable in
-                        // Keep the original extension: providers can vend a URL with
-                        // an opaque name. Never copy a folder, alias or symbolic link.
-                        _ = try ICloudBackupPackage.regularFileSize(readable)
-                        try FileManager.default.copyItem(at: readable, to: target)
-                        _ = try ICloudBackupPackage.regularFileSize(target)
+                        // Files may vend a read-only file with provider-owned
+                        // metadata. Copy its bytes only, keeping the original
+                        // extension even when the coordinated URL is opaque.
+                        try Self.stageRegularFile(readable, at: target)
                     }
                 } onCancel: { access.cancel() }
                 try Task.checkCancellation()
@@ -53,7 +49,27 @@ final class SharedSourceDocument {
         }
     }
 
-    @MainActor func sourceURL() async throws -> URL? {
+    private static func stageRegularFile(_ source: URL, at target: URL) throws {
+        let size = try ICloudBackupPackage.regularFileSize(source)
+        guard size > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try Data().write(to: target, options: .withoutOverwriting)
+        let output = try FileHandle(forWritingTo: target)
+        defer { try? output.close() }
+        var remaining = size
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let chunk = try input.read(upToCount: min(remaining, 256 * 1024)),
+                  !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            try output.write(contentsOf: chunk)
+            remaining -= chunk.count
+        }
+        guard try input.read(upToCount: 1)?.isEmpty != false,
+              try ICloudBackupPackage.regularFileSize(target) == size else { throw CocoaError(.fileReadCorruptFile) }
+    }
+
+    @MainActor func sourceURL(routeOther: @MainActor (URL, ExternalFileImportKind) async -> Void) async throws -> URL? {
         let snapshot = try await copy.value
         try Task.checkCancellation()
         if snapshot.kind == .source { return snapshot.url }

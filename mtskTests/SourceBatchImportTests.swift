@@ -78,8 +78,8 @@ final class SourceBatchImportTests: XCTestCase {
         let bytes = XBSEncoder.encode(Data(#"{"示例":{"sourceName":"示例","sourceUrl":"https://example.invalid","searchBook":{}}}"#.utf8))
         try bytes.write(to: input)
         defer { try? FileManager.default.removeItem(at: input) }
-        let pending = SharedSourceDocument(input, didAccess: false) { _, _ in XCTFail("Wrong document type") }
-        let copy = try await pending.sourceURL()
+        let pending = SharedSourceDocument(input, didAccess: false)
+        let copy = try await pending.sourceURL { _, _ in XCTFail("Wrong document type") }
         let local = try XCTUnwrap(copy)
         XCTAssertNotEqual(input, local)
         XCTAssertEqual(local.pathExtension, "xbs")
@@ -89,6 +89,32 @@ final class SourceBatchImportTests: XCTestCase {
             readFile: { try Data(contentsOf: $0) }, progress: { _ in })
         XCTAssertEqual(batch.preview.items.map(\.sourceName), ["示例"])
         withExtendedLifetime(pending) { XCTAssertTrue(FileManager.default.fileExists(atPath: local.path)) }
+    }
+
+    @MainActor func testSharedDocumentsKeepIndependentCopiesAndRejectOtherTypes() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("document-test-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertFalse(SharedSourceDocument.accepts(folder.appendingPathComponent("other.pdf")))
+        XCTAssertFalse(SharedSourceDocument.accepts(folder.appendingPathComponent("other.json.zip")))
+        XCTAssertFalse(SharedSourceDocument.accepts(URL(string: "https://example.invalid/file.json")!))
+        let first = folder.appendingPathComponent("书源 (1).JSON")
+        let bytes = try Self.envelope(count: 2) + Data(repeating: 0x20, count: 300_000)
+        try bytes.write(to: first)
+        let document = SharedSourceDocument(first, didAccess: false)
+        let ready = try await document.sourceURL { _, _ in XCTFail("Not a theme or voice file") }
+        let copy = try XCTUnwrap(ready)
+        XCTAssertEqual(copy.pathExtension, "json")
+        XCTAssertEqual(try Data(contentsOf: copy), bytes)
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+        let directory = folder.appendingPathComponent("not-a-file.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let unsupported = SharedSourceDocument(directory, didAccess: false)
+        do {
+            _ = try await unsupported.sourceURL { _, _ in XCTFail("Directory must not be routed") }
+            XCTFail("A directory cannot masquerade as a source")
+        } catch { XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path)) }
+        withExtendedLifetime(document) { XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path)) }
     }
 
     @MainActor func testArrayNamesWithGeneratedSuffixesNeverOverwriteInputRows() async throws {

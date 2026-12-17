@@ -249,31 +249,15 @@ final class ReaderAppearanceLibrary: ObservableObject {
         }
         let selected = theme(for: preferences.themeIndex)
         let targetDark = preferences.autoDarkMode ? systemScheme.map { $0 == .dark } : nil
-        if !canDisplayTheme(selected) {
-            return .option(forStorageIndex: (targetDark ?? selected.isDark) ? 11 : 12)
-        }
         guard let dark = targetDark else { return selected }
         guard selected.isDark != dark else { return selected }
 
-        let usesYelanPaper = appTheme.id == AppTheme.yelanID && selected.isYelanPaper
-        if dark, let night = preferredNightPaper(for: preferences),
-           !usesYelanPaper || night.isYelanPaper { return night }
+        if dark, let night = preferredNightPaper(for: preferences) { return night }
         let previous = theme(for: preferences.previousThemeIndex)
-        if previous.isDark == dark, canRestoreTheme(previous),
-           !usesYelanPaper || previous.isYelanPaper { return previous }
-        if appTheme.id == AppTheme.blackHoleID {
-            return .option(forStorageIndex: dark ? ReaderThemeOption.blackHoleNightIndex : ReaderThemeOption.blackHoleDayIndex)
-        }
+        if previous.isDark == dark, canRestoreTheme(previous) { return previous }
         let chrome = ReaderChromeAppearanceKind(appTheme.layout.readerChrome)
         let id = dark ? chrome.defaultNightThemeID : chrome.defaultDayThemeID
-        let fallback = ReaderThemeOption.presets.first { $0.id == id } ?? selected
-        return canDisplayTheme(fallback) ? fallback : .option(forStorageIndex: dark ? 11 : 12)
-    }
-
-    private func canDisplayTheme(_ option: ReaderThemeOption) -> Bool {
-        guard option.isYelanPaper, let gate = wallpaperGate,
-              gate.entitlements.hasResolvedAccess(to: .readerWallpaper) else { return true }
-        return gate.allows(.readerWallpaper)
+        return ReaderThemeOption.presets.first { $0.id == id } ?? selected
     }
 
     func bookAppearanceTheme(for index: Int, isDark: Bool) -> ReaderThemeOption {

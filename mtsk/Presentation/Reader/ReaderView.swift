@@ -2300,15 +2300,12 @@ private struct ReaderScreen: View {
             readerFontDrawer
         case .theme:
             if ReaderChromeAppearanceKind.active.offersPaperBackgrounds {
-                // 灯下和夜阑各自展示配套纸张，纯色栏不混入另一套主题的纸。
-                let paperIDs = ReaderChromeAppearanceKind.active == .yelan
-                    ? ReaderThemeOption.yelanPaperIDs
-                    : ReaderThemeOption.dengxiaPaperIDs
+                let paperIDs = ReaderThemeOption.dengxiaPaperIDs
                 DengxiaPaperPanel(
                     selected: readerTheme,
                     papers: paperIDs.map { readerThemeOption(id: $0) },
                     plain: ReaderThemeOption.presets.filter {
-                        !$0.isYelanPaper && !ReaderThemeOption.dengxiaPaperIDs.contains($0.id)
+                        !paperIDs.contains($0.id)
                     },
                     imported: appearance.themeOptions.filter { $0.isCustom },
                     onSelect: selectReaderTheme,
@@ -3163,6 +3160,7 @@ private struct ReaderScreen: View {
                     .frame(width: 86, height: 76)
                 }
                 .buttonStyle(ReaderToolbarButtonStyle())
+                .accessibilityIdentifier("reader.speech.playPause")
 
                 VStack(spacing: 10) {
                     HStack(spacing: 14) {
@@ -6218,14 +6216,19 @@ private struct ReaderScreen: View {
     /// 听书入口。这本书选过模式和服务且服务仍可用时直接开播（与设置页点「开始朗读」的效果相同：
     /// 先启用上次的服务，再开播）；否则或 `alwaysShowSetup` 时弹听书设置页。
     private func chooseListeningMode(alwaysShowSetup: Bool = false, onStart: @escaping () -> Void) {
+        guard listeningRequest == nil, !didRequestReaderExit else { return }
         autoReadSession.pause()
-        let source = viewModel.makeReadAloudChapterSource(textTransform: ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original)
-        if !alwaysShowSetup, let profile = SpeechListeningQuickStart.readyProfile(forBook: source.context.bookID) {
+        if !alwaysShowSetup, let profile = SpeechListeningQuickStart.readyProfile(forBook: viewModel.bookID) {
             logReaderEvent("readAloud quickStart profile=\(profile.kind.rawValue)")
             ttsProfileStore.selectProfile(profile)
             onStart()
             return
         }
+        // The floating action leaves the toolbar's full-screen tap surface in
+        // front of the text. Retire it under the sheet so the first tap back
+        // turns a page. A settings subpanel should keep its own back stack.
+        if activePanel == nil { barsHidden = true }
+        let source = viewModel.makeReadAloudChapterSource(textTransform: ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original)
         listeningRequest = SpeechListeningRequest(bookID: source.context.bookID, source: source, chapter: visibleChapterIndex, startPlayback: onStart)
     }
 

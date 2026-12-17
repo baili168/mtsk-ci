@@ -13,16 +13,6 @@ import UIKit
 // 和阅读器外框（`readerChrome`）；其余沿用纸墨结构，只取夜阑的色板。
 // 抽屉直接用黑洞那套结构（`drawerSidebar: .blackHole`），只换色。
 
-extension AppTheme {
-    static let yelanID = "builtin.yelan"
-
-    static let yelan = AppTheme(
-        id: yelanID, title: String(localized: "夜阑"), base: .refined,
-        palette: .yelan, layout: .yelan, behavior: .yelan, tokens: .yelan,
-        requiredFeature: .premiumThemes
-    )
-}
-
 /// 夜阑的明暗：可跟随系统，也可在外观设置中固定日间 / 夜间。
 enum YelanAppearance: String, CaseIterable, Identifiable {
     case system, day, night

@@ -7,6 +7,8 @@ struct SystemSpeechVoicePicker: View {
     @Binding var identifier: String
     var defaultIdentifier = "zh-CN"
     var defaultTitle = "普通话 · 系统默认"
+    var reload = 0
+    var onLoaded: ((Bool) -> Void)? = nil
     @State private var voices: [VoiceOption] = []
     @Environment(\.scenePhase) private var scenePhase
 
@@ -27,7 +29,7 @@ struct SystemSpeechVoicePicker: View {
             }
         }
         .accessibilityIdentifier("tts.system.voice")
-        .task(id: scenePhase) {
+        .task(id: "\(scenePhase)-\(reload)") {
             guard scenePhase == .active else { return }
             await refresh()
         }
@@ -45,6 +47,14 @@ struct SystemSpeechVoicePicker: View {
         // The system voice service can block during initialization. Keep that
         // synchronous work off the UI executor and transfer only value data.
         let catalog = await SystemSpeechVoiceCatalog.load(refresh: true)
+        guard !Task.isCancelled else { return }
+        let loaded = await Self.options(from: catalog)
+        guard !Task.isCancelled else { return }
+        voices = loaded
+        onLoaded?(!loaded.isEmpty)
+    }
+
+    private nonisolated static func options(from catalog: SystemSpeechVoiceCatalog.Snapshot) async -> [VoiceOption] {
         let loaded = catalog.voices.map {
             VoiceOption(identifier: $0.identifier, name: $0.name,
                         language: $0.language, quality: $0.quality.rawValue)
@@ -52,8 +62,7 @@ struct SystemSpeechVoicePicker: View {
             if $0.language.hasPrefix("zh") != $1.language.hasPrefix("zh") { return $0.language.hasPrefix("zh") }
             return "\($0.language)-\($0.name)-\($0.quality)".localizedStandardCompare("\($1.language)-\($1.name)-\($1.quality)") == .orderedAscending
         }
-        guard !Task.isCancelled else { return }
-        voices = loaded
+        return loaded
     }
 
     private func quality(_ voice: VoiceOption) -> String {

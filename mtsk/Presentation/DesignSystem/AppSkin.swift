@@ -75,6 +75,7 @@ final class AppSkinStore: ObservableObject {
         self.defaults = defaults
         self.notifications = notifications
         self.library = library
+        Self.migrateRetiredThemes(in: defaults)
         let fallback = AppTheme.builtin(AppSkin.persisted(in: defaults))
         var reason: String?
         var resolved = fallback
@@ -84,7 +85,7 @@ final class AppSkinStore: ObservableObject {
                 // 旧版本只写 app.skin；两个键不一致时以 app.skin 为准（可能被降级后的旧版本改过）。
                 resolved = builtin.base == fallback.base ? builtin : fallback
                 if resolved.id != id, resolved.id == AppTheme.canonicalID(id) {
-                    // 已移除的内置主题（清白）改记成接替它的主题。
+                    // 已移除的内置主题改记成接替它的主题。
                     defaults.set(resolved.id, forKey: Self.themeDefaultsKey)
                 }
                 startupLog = ("startup theme=\(resolved.id) base=\(resolved.base.rawValue) source=builtin"
@@ -393,34 +394,31 @@ final class AppSkinStore: ObservableObject {
         }
     }
 
-    private func syncYelanReaderTheme(entering: Bool, systemScheme: ColorScheme?) {
-        let key = "reader.theme.index"
+    private static func migrateRetiredThemes(in defaults: UserDefaults) {
+        let id = defaults.string(forKey: themeDefaultsKey)
         let savedKey = "yelan.previousReaderThemeIndex"
-        let current = defaults.integer(forKey: key)
-        let paper = ReaderThemeOption.option(forStorageIndex: current)
-        if entering {
-            guard current >= 0, !paper.isYelanPaper else { return }
-            defaults.set(current, forKey: savedKey)
-            let appearance = YelanAppearance.stored(defaults.string(forKey: YelanAppearance.defaultsKey) ?? "")
-            let isDark = (appearance.colorScheme ?? systemScheme).map { $0 == .dark } ?? paper.isDark
-            defaults.set(isDark ? ReaderThemeOption.yelanNightIndex : ReaderThemeOption.yelanPaperIndex, forKey: key)
-        } else {
-            if paper.isYelanPaper {
-                let previous = defaults.object(forKey: savedKey) as? Int ?? (paper.isDark ? 11 : 12)
-                defaults.set(previous, forKey: key)
-            }
-            defaults.removeObject(forKey: savedKey)
+        let currentKey = "reader.theme.index"
+        // A custom background (negative index) or a different paper chosen
+        // explicitly must never be overwritten when the app skin is retired.
+        if id == AppTheme.yelanID, (22...25).contains(defaults.integer(forKey: currentKey)),
+           let previous = defaults.object(forKey: savedKey) as? Int {
+            defaults.set(previous, forKey: currentKey)
         }
+        for key in [currentKey, "reader.theme.previousIndex", "reader.theme.preferredNightIndex", "dengxia.previousReaderThemeIndex"] {
+            guard let index = defaults.object(forKey: key) as? Int else { continue }
+            let migrated = ReaderThemeOption.canonicalStorageIndex(index)
+            if index != migrated { defaults.set(migrated, forKey: key) }
+        }
+        for key in [savedKey, "blackHole.appearance", "yelan.appearance"] where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+        }
+        guard id == AppTheme.blackHoleID || id == AppTheme.yelanID else { return }
+        defaults.set(AppSkin.refined.rawValue, forKey: AppSkin.defaultsKey)
+        defaults.set(AppTheme.refined.id, forKey: themeDefaultsKey)
     }
 
     private func apply(theme: AppTheme, systemScheme: ColorScheme? = nil) {
-        if self.theme.id == AppTheme.yelanID, theme.id != AppTheme.yelanID {
-            syncYelanReaderTheme(entering: false, systemScheme: nil)
-        }
         syncDengxiaReaderTheme(from: self.theme, to: theme)
-        if theme.id == AppTheme.yelanID, self.theme.id != AppTheme.yelanID {
-            syncYelanReaderTheme(entering: true, systemScheme: systemScheme)
-        }
         log("apply id=\(theme.id) name=\(theme.title) base=\(theme.base.rawValue) previous=\(self.theme.id) revision=\(revision + 1)")
         defaults.set(theme.id, forKey: Self.themeDefaultsKey)
         // 也写基础皮肤：降级到只认 app.skin 的旧版本时还能保持相近的外观。

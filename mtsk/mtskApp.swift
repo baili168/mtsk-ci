@@ -12,6 +12,7 @@ import BackgroundTasks
 @main
 struct mtskApp: App {
     @StateObject private var container: DependencyContainer
+    @UIApplicationDelegateAdaptor(SharedDocumentAppDelegate.self) private var documentDelegate
 
     @MainActor
     init() {

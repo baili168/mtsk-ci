@@ -448,17 +448,18 @@ final class BookDetailViewModel: ObservableObject {
         defer { isBookshelfActionRunning = false }
 
         do {
+            let requestedID = bookID
+            // A progressive opening can finish with only two rows. Keep the
+            // full subscriber alive even when the detail screen is dismissed.
             let seed = await buildReaderSeed(for: detail)
+            guard bookID == requestedID, self.detail?.sourceID == detail.sourceID, !Task.isCancelled else { return false }
+            let resolvedDetail = self.detail ?? detail
             let updatedAt = Date()
             // Promote an existing (possibly transient) progress row: keep its
             // saved chapter, offset, and locator, only flipping the shelf flag.
             // Writing zeros here would silently reset the user's position.
-            let existing: ReadingProgressEntry?
-            if let currentProgress {
-                existing = currentProgress
-            } else {
-                existing = try? await progressRepository.fetch(bookID: bookID)
-            }
+            let existing = try await progressRepository.fetch(bookID: requestedID)
+            guard bookID == requestedID, !Task.isCancelled else { return false }
             let initialChapter: ChapterItem
             let initialOffset: Double
             let initialLocator: ReaderLocator?
@@ -472,7 +473,7 @@ final class BookDetailViewModel: ObservableObject {
                 initialOffset = existing.offset
                 initialLocator = existing.locator
             } else {
-                initialChapter = bookshelfInitialChapter(from: seed.chapter, detail: detail)
+                initialChapter = bookshelfInitialChapter(from: seed.chapter, detail: resolvedDetail)
                 initialOffset = 0
                 initialLocator = ReaderLocator.legacy(
                     bookID: bookID,
@@ -498,6 +499,7 @@ final class BookDetailViewModel: ObservableObject {
                 updatedAt: updatedAt,
                 shouldCacheCover: true
             )
+            guard bookID == requestedID, !Task.isCancelled else { return false }
             switch destination {
             case .custom(let groupID):
                 try await progressRepository.saveToBookshelf(entry, groupID: groupID)
@@ -507,12 +509,31 @@ final class BookDetailViewModel: ObservableObject {
                 try await progressRepository.save(entry)
                 try await ensureBookExtraExists()
             }
+            guard bookID == requestedID else { return false }
             await checkBookshelfStatus()
+            guard bookID == requestedID else { return false }
             postBookshelfDidChange()
+            finishShelfCatalog(for: resolvedDetail, bookID: requestedID)
             return true
         } catch {
             errorMessage = "加入书架失败：\(error.localizedDescription)"
             return false
+        }
+    }
+
+    /// This work belongs to the added book, independent of the detail view's
+    /// lifecycle. Never save progress here: it may have advanced or migrated.
+    private func finishShelfCatalog(for detail: BookDetailModel, bookID: String) {
+        let url = resolvedChapterListURL(for: detail)
+        guard !url.isEmpty, let list = chapterListViewModel, list.bookID == bookID else { return }
+        let context = legadoBookContext(from: detail, url: url)
+        Task { @MainActor [fetchChapterListUseCase, progressRepository] in
+            if list.chapters.isEmpty { _ = await list.ensureLoaded() }
+            guard list.bookID == bookID, !list.chapters.isEmpty,
+                  let progress = try? await progressRepository.fetch(bookID: bookID), progress.isInBookshelf,
+                  await fetchChapterListUseCase.bindShelfCatalog(bookID: bookID, sourceID: detail.sourceID,
+                      chapterListURL: url, bookContext: context, expectedChapterURL: progress.chapterURL) else { return }
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: bookID)
         }
     }
 
@@ -1530,7 +1551,7 @@ final class BookDetailViewModel: ObservableObject {
         // honest; the next successful catalog load re-resolves by title/first.
         return ChapterItem(
             sourceID: detail.sourceID,
-            title: detail.lastChapterTitle ?? "开始阅读",
+            title: "开始阅读",
             url: "",
             detailUrl: chapterListURL.isEmpty ? detail.url : chapterListURL,
             index: 0

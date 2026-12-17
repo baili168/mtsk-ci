@@ -133,6 +133,7 @@ struct FetchBookshelfUseCase {
             ReadingDataHealth.urlsMatch(position.chapterURL, entry.chapterURL)
                 && (declaredComic || position.updatedAt == entry.updatedAt) ? position : nil
         }
+        let placeholder = entry.chapterURL.isEmpty && entry.offset == 0 && (entry.locator?.chapterIndex ?? 0) == 0
         let chapterIndex = comic?.chapterIndex ?? entry.locator?.chapterIndex ?? 0
         let totalChapterNum = bookExtra?.totalChapterNum ?? 0
         let cachedChapterCount = catalog?.chapterCount ?? 0
@@ -141,7 +142,7 @@ struct FetchBookshelfUseCase {
             totalChapterNum: totalChapterNum,
             cachedChapterCount: cachedChapterCount,
             readChapterIndex: declaredComic && comic == nil ? 0 : chapterIndex,
-            hasReadCurrentChapter: comic?.hasFinishedChapter ?? !declaredComic
+            hasReadCurrentChapter: comic?.hasFinishedChapter ?? (!declaredComic && !placeholder)
         )
         let comicReadFraction = (comic != nil || declaredComic) ? unread.map {
             let total = max(totalChapterNum, cachedChapterCount)
@@ -157,13 +158,13 @@ struct FetchBookshelfUseCase {
             author: entry.author.isEmpty ? "未知作者" : entry.author,
             coverURL: entry.coverURL.isEmpty ? nil : entry.coverURL,
             localCoverPath: customCoverPath(bookExtra) ?? (cachedCoverPath.isEmpty ? nil : cachedCoverPath),
-            progressText: ReadingDataHealth.progressText(
+            progressText: placeholder ? "开始阅读" : ReadingDataHealth.progressText(
                 chapterURL: entry.chapterURL,
                 chapterTitle: entry.chapterTitle,
                 detailURL: parts.detailURL
             ),
             chapterURL: entry.chapterURL,
-            chapterTitle: entry.chapterTitle,
+            chapterTitle: placeholder ? "开始阅读" : entry.chapterTitle,
             chapterIndex: chapterIndex,
             cachedChapters: nil,
             isUpdatePaused: bookExtra?.stopUpdate ?? false,
@@ -223,8 +224,13 @@ struct FetchBookshelfUseCase {
         chapterURL: String
     ) async -> BookshelfCatalogSummary? {
         guard let cacheRepository else { return nil }
-        let candidateURLs = Self.directCatalogCandidates(detailURL: detailURL, bookID: bookID)
-        if let stored = try? await cacheRepository.fetchBookshelfCatalogSummary(bookID: bookID),
+        var candidateURLs = Self.directCatalogCandidates(detailURL: detailURL, bookID: bookID)
+        let prior = try? await cacheRepository.fetchBookshelfCatalogSummary(bookID: bookID)
+        if let prior, prior.sourceID == sourceID, prior.chapterCount > 1 {
+            // A stale detail-keyed one-row cache must not shadow the bound full TOC.
+            candidateURLs.insert(prior.cacheChapterListURL, at: 0)
+        }
+        if let stored = prior,
            await isCurrent(stored, sourceID: sourceID, directCandidates: candidateURLs, repository: cacheRepository) {
             return stored
         }
@@ -241,8 +247,8 @@ struct FetchBookshelfUseCase {
             cacheChapterListURL: entry.chapterListURL,
             cacheFetchedAt: entry.fetchedAt.timeIntervalSince1970,
             chapterCount: chapters.count,
-            latestChapterTitle: chapters.last?.title,
-            catalogURL: Self.catalogURL(in: chapters)
+            latestChapterTitle: chapters.last(where: { !$0.isVolume })?.title,
+            catalogURL: ReadingDataHealth.trustedChapterListURL(entry.chapterListURL) ?? Self.catalogURL(in: chapters)
         )
         try? await cacheRepository.saveBookshelfCatalogSummary(summary)
         return summary
@@ -288,21 +294,23 @@ struct FetchBookshelfUseCase {
         chapterURL: String,
         repository: any CacheRepositoryProtocol
     ) async -> ChapterListCacheEntry? {
+        var single: ChapterListCacheEntry?
         for candidateURL in candidateURLs {
             if let cached = try? await repository.fetchChapterList(
                 sourceID: sourceID,
                 chapterListURL: candidateURL
-            ), !cached.chapters.isEmpty {
+            ), !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == sourceID }) {
+                if cached.chapters.count == 1 { single = cached; continue }
                 return cached
             }
         }
         if let cached = try? await repository.fetchChapterListContaining(
             sourceID: sourceID,
             chapterURL: chapterURL
-        ), !cached.chapters.isEmpty {
+        ), !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == sourceID }) {
             return cached
         }
-        return nil
+        return single
     }
 
     /// 书架行的完整缓存目录（开书、漫画目录用）：按摘要记下的缓存行读一份，排序归一化后返回。

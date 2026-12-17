@@ -44,7 +44,7 @@ final class AppTheme: @unchecked Sendable {
         palette: .refined, layout: .refined, behavior: .refined, tokens: .refined
     )
 
-    static let builtins: [AppTheme] = [classic, refined, dengxia, blackHole, yelan]
+    static let builtins: [AppTheme] = [classic, refined, dengxia]
     private static let builtinIDs: Set<String> = Set(builtins.map(\.id))
 
     static func builtin(_ skin: AppSkin) -> AppTheme {
@@ -58,9 +58,16 @@ final class AppTheme: @unchecked Sendable {
         builtins.first { $0.id == canonicalID(id) }
     }
 
-    /// 旧版本存下的主题 id → 现在的 id（「清白」已并入灯下）。
+    /// Keep these reserved IDs readable for upgrades without listing them as selectable themes.
+    static let blackHoleID = "builtin.blackhole"
+    static let yelanID = "builtin.yelan"
+
     static func canonicalID(_ id: String) -> String {
-        id == retiredClearID ? dengxiaID : id
+        switch id {
+        case retiredClearID: return dengxiaID
+        case blackHoleID, yelanID: return refined.id
+        default: return id
+        }
     }
 
     // MARK: - 当前主题

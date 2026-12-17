@@ -28,8 +28,6 @@ struct ReaderThemeOption: Identifiable, Equatable {
         customImageFileName != nil || customBundledImageName != nil || Self.decorativeTextureIDs.contains(id)
     }
 
-    var isYelanPaper: Bool { Self.yelanPaperIDs.contains(id) }
-
     private static let decorativeTextureIDs: Set<String> = ["theme_bg5", "theme_bg7", "theme_bg8"]
 
     /// 深色主题下背景图的默认浓度：图案被底色吃掉一半，正文不会被高对比纹理干扰。
@@ -193,28 +191,11 @@ struct ReaderThemeOption: Identifiable, Equatable {
         paper("theme_dengxia_letter", "红笺", index: 18, image: "ReaderPaperHongjian",
               text: (59, 37, 32), sub: (160, 110, 98), base: (247, 232, 222)),
         paper("theme_dengxia_ink", "夜墨", index: 19, image: "ReaderPaperYemo",
-              text: (189, 184, 172), sub: (111, 107, 99), base: (30, 29, 27), dark: true),
-        ReaderThemeOption(id: "theme_blackhole_day", title: "暖纸", textColor: BlackHoleStyle.color(0x30271F),
-            subTextColor: BlackHoleStyle.color(0x796653), fallbackBackgroundColor: BlackHoleStyle.color(0xF6EDE1),
-            isDark: false, storageIndex: blackHoleDayIndex, shouldTileImage: false),
-        ReaderThemeOption(id: "theme_blackhole_night", title: "深夜", textColor: BlackHoleStyle.color(0xE4DACE),
-            subTextColor: BlackHoleStyle.color(0xA4988A), fallbackBackgroundColor: BlackHoleStyle.color(0x181819),
-            isDark: true, storageIndex: blackHoleNightIndex, shouldTileImage: false),
-        // 22–25 是夜阑的水墨山水纸：整页大图，上半页留白（纸色），下半页露出山脊、云雾和松影。
-        paper(yelanPaperID, "素纸", index: yelanPaperIndex, image: "ReaderPaperYelanDay",
-              text: (43, 38, 34), sub: (139, 129, 118), base: (252, 241, 225)),
-        paper("theme_yelan_lamp", "灯影", index: yelanLampIndex, image: "ReaderPaperYelanLamp",
-              text: (53, 41, 30), sub: (147, 123, 99), base: (245, 195, 140)),
-        paper(yelanNightID, "深宵", index: yelanNightIndex, image: "ReaderPaperYelanNight",
-              text: (226, 219, 208), sub: (140, 131, 120), base: (6, 8, 10), dark: true),
-        paper("theme_yelan_ink", "墨夜", index: yelanInkIndex, image: "ReaderPaperYelanInk",
-              text: (220, 218, 212), sub: (133, 130, 124), base: (7, 31, 54), dark: true)
+              text: (189, 184, 172), sub: (111, 107, 99), base: (30, 29, 27), dark: true)
     ]
 
     /// 灯下主题下的日 / 夜阅读主题。
     static let dengxiaPaperID = "theme_dengxia_paper"
-    static let blackHoleDayIndex = 20
-    static let blackHoleNightIndex = 21
     static let dengxiaNightID = "theme_dengxia_night"
     /// 灯下的全部纸张，按阅读器背景面板里的顺序。
     static let dengxiaPaperIDs = [
@@ -222,15 +203,15 @@ struct ReaderThemeOption: Identifiable, Equatable {
         "theme_dengxia_letter", "theme_dengxia_ink", dengxiaNightID
     ]
 
-    /// 夜阑主题下的日 / 夜阅读主题。
-    static let yelanPaperID = "theme_yelan_paper"
-    static let yelanNightID = "theme_yelan_night"
-    static let yelanPaperIndex = 22
-    static let yelanLampIndex = 23
-    static let yelanNightIndex = 24
-    static let yelanInkIndex = 25
-    /// 夜阑的全部纸张，按阅读器背景面板里的顺序。
-    static let yelanPaperIDs = [yelanPaperID, "theme_yelan_lamp", yelanNightID, "theme_yelan_ink"]
+    // Keep the old paper IDs reserved for older backups. Never reuse their
+    // storage indices for a new preset or change a custom (negative) index.
+    static func canonicalStorageIndex(_ index: Int) -> Int {
+        switch index {
+        case 20, 22, 23: return 12
+        case 21, 24, 25: return 11
+        default: return index
+        }
+    }
 
     private static func paper(_ id: String, _ title: String, index: Int, image: String,
                               text: (Double, Double, Double), sub: (Double, Double, Double),
@@ -244,7 +225,8 @@ struct ReaderThemeOption: Identifiable, Equatable {
     }
 
     static func option(forStorageIndex index: Int) -> ReaderThemeOption {
-        presets.first(where: { $0.storageIndex == index }) ?? presets[0]
+        let resolved = canonicalStorageIndex(index)
+        return presets.first(where: { $0.storageIndex == resolved }) ?? presets[0]
     }
 
     /// These bundled assets are framed thumbnail swatches with transparent margins, not page textures.

@@ -5,6 +5,9 @@
     <key>CFBundleIdentifier</key><string>com.baili.tests.ShareSender</string>
     <key>CFBundleExecutable</key><string>ShareSender</string>
     <key>CFBundleName</key><string>ShareSender</string>
+    <key>CFBundleDisplayName</key><string>ShareSender</string>
+    <key>UIFileSharingEnabled</key><true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>

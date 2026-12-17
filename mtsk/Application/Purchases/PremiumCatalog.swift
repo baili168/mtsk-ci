@@ -88,7 +88,7 @@ enum PremiumFeature: String, CaseIterable, Sendable, Hashable {
     var title: String {
         switch self {
         case .themeImport: return "导入并启用自定义主题"
-        case .premiumThemes: return String(localized: "灯下与夜阑主题")
+        case .premiumThemes: return String(localized: "灯下主题")
         case .customFonts: return "导入自定义字体"
         case .readerWallpaper: return "更换与导入阅读壁纸"
         case .readerBookAppearance: return "每本书的日夜阅读方案"

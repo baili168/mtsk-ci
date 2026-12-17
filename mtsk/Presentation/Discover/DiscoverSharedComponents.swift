@@ -338,6 +338,7 @@ struct DiscoverBookFeedSection<Destination: View>: View {
                                     )
                                 }
                                 .buttonStyle(AppRowHighlightButtonStyle())
+                                .accessibilityIdentifier("discover.book.\(item.bookName)")
                                 .task(id: item.id) {
                                     guard item.id == items.last?.id else { return }
                                     guard let onReachEnd else { return }

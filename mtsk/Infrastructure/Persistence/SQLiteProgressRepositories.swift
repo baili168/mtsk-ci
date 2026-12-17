@@ -311,10 +311,18 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
     static func makeProgressEntry(from row: [String: SQLiteValue]) -> ReadingProgressEntry {
         let bookID = row.string("book_id")
         let chapterURL = row.string("chapter_url")
-        let chapterTitle = row.string("chapter_title")
+        // Previous detail additions could save the advertised last chapter
+        // with an empty URL and a zeroed locator. A title-only lookup would
+        // open that last chapter even after a full catalog was recovered.
+        let unstarted = chapterURL.isEmpty && row.double("offset") == 0
+            && (row.optionalInteger("chapter_index") ?? 0) == 0
+            && (row.optionalInteger("text_offset") ?? 0) == 0
+            && (row.optionalInteger("page_index") ?? 0) == 0
+            && ["::", "::::"].contains { row.string("chapter_id") == ReadingDataHealth.sourceID(from: bookID) + $0 }
+        let chapterTitle = unstarted ? "开始阅读" : row.string("chapter_title")
         let offset = row.double("offset")
         let updatedAt = Date(timeIntervalSince1970: row.double("updated_at"))
-        let locator = makeProgressLocator(from: row)
+        let locator = makeProgressLocator(from: row, chapterTitle: chapterTitle)
         return ReadingProgressEntry(
             bookID: bookID,
             bookTitle: row.optionalString("book_title") ?? "",
@@ -331,10 +339,9 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
         )
     }
 
-    private static func makeProgressLocator(from row: [String: SQLiteValue]) -> ReaderLocator? {
+    private static func makeProgressLocator(from row: [String: SQLiteValue], chapterTitle: String) -> ReaderLocator? {
         let bookID = row.string("book_id")
         let chapterURL = row.string("chapter_url")
-        let chapterTitle = row.string("chapter_title")
         let offset = row.double("offset")
         let updatedAt = Date(timeIntervalSince1970: row.double("updated_at"))
         let sourceID = row.optionalString("source_id") ?? ""
