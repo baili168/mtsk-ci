@@ -147,6 +147,10 @@ struct SearchView<Detail: View>: View {
         .overlay(alignment: .topLeading) {
             searchSubmissionSignal
         }
+        .task { await viewModel.refreshSwitchedBooks(in: container.database) }
+        .onReceive(AppliedBookSourceSwitch.changes) { _ in
+            Task { await viewModel.refreshSwitchedBooks(in: container.database) }
+        }
         .readingFlowDestination(item: $activeDetailItem) { item in
             detailFactory(item)
                 .onAppear {
@@ -267,6 +271,7 @@ struct SearchView<Detail: View>: View {
         }
         .onChangeCompat(of: activeDetailItem?.stableID) { detailID in
             guard detailID == nil else { return }
+            Task { await viewModel.refreshSwitchedBooks(in: container.database) }
             logDetailTransition("dismissed")
             if scenePhase == .active { viewModel.resumeSessionFromPause() }
         }
@@ -634,7 +639,8 @@ struct SearchView<Detail: View>: View {
     private var resultsList: some View {
         LazyVStack(spacing: 0) {
             LazyVGrid(columns: AppWideLayout.bookRowColumns, spacing: 0) {
-                ForEach(viewModel.results, id: \.searchResultID) { item in
+                ForEach(viewModel.results, id: \.searchResultID) { result in
+                    let item = viewModel.preferredResult(result)
                     VStack(spacing: 0) {
                         let select = { openDetail(for: item) }
                         Button(action: select) {
@@ -659,7 +665,7 @@ struct SearchView<Detail: View>: View {
                         .onDisappear { hostedProbe?.rows[item.bookName] = nil }
                         #endif
 
-                        if item.id != viewModel.results.last?.id {
+                        if result.id != viewModel.results.last?.id {
                             Divider()
                                 .inkHairlineIfRefined()
                                 .padding(.leading, AppBookFeedRow.dividerLeadingInset)

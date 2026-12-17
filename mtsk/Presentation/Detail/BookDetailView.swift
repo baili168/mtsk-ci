@@ -305,7 +305,9 @@ struct BookDetailView: View {
             }
             activeReader = .comic(ComicReaderBootstrapView.switchedContext(from: prepared))
         }
-        .fullScreenCover(item: $presentedCatalog) { catalog in
+        .fullScreenCover(item: $presentedCatalog, onDismiss: {
+            Task { await viewModel.refreshReadingProgress() }
+        }) { catalog in
             CompatibleNavigationRoot { ChapterListView(viewModel: catalog.list) }
         }
         .readingFlowDestination(item: $activeReader) { presentation in
@@ -1172,6 +1174,7 @@ struct BookDetailView: View {
                     )
                 }
                 .buttonStyle(AppRowHighlightButtonStyle())
+                .accessibilityLabel("书源：\(detail.sourceName)，切换书源")
                 .accessibilityIdentifier("detail.switchSource.button")
             }
         }
@@ -1251,6 +1254,7 @@ struct BookDetailView: View {
                 Text("\(viewModel.supportsAudioPlayer ? "收听至" : "阅读至")：\(ChineseConverter.convert(progress.chapterTitle, mode: effectiveFanjianMode))")
                     .appFont(size: 15)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("detail.readingProgress")
             }
             if viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
                 if let chapterListViewModel = viewModel.chapterListViewModel {

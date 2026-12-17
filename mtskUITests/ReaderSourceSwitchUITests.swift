@@ -28,6 +28,47 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch.exists)
     }
 
+    func testSwitchThenReadOnlyNewChapterSurvivesExitAndSearchRelaunch() {
+        let app = openSecondChapterAndSwitch(missing: false, latest: true)
+        defer { app.terminate() }
+        waitForSwitchedBody("C15 新书源第二章正文", in: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapReaderToolbarItem("reader.catalog.button", x: 53, in: app)
+        XCTAssertTrue(app.buttons["catalog.segment.bookmarks"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        let last = app.cells["chapter.row.4"].firstMatch
+        tap(last)
+        waitForBody("C15 独有末章正文", in: app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["reader.back.button"].firstMatch.waitForExistence(timeout: 12))
+        let window = app.windows.firstMatch
+        XCTAssertEqual(window.frame.size, CGSize(width: 390, height: 844))
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 28, dy: 69)).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["reader.canvas.left"].firstMatch.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(last.waitForExistence(timeout: 15), "The original catalog must adopt B's extra chapter")
+        tap(app.buttons["chapter.list.back.button"].firstMatch)
+        func verifyDetail() {
+            let progress = app.descendants(matching: .any)["detail.readingProgress"].firstMatch
+            let source = app.buttons["detail.switchSource.button"].firstMatch
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                progress.exists && progress.label.contains("第四章 新篇") && source.exists && source.label.contains("换源候选书源")
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 25), .completed, app.debugDescription)
+        }
+        verifyDetail()
+        app.terminate()
+        app.launchInSimplifiedChinese()
+        tap(app.buttons["root.search.button"].firstMatch)
+        let field = app.textFields["search.keyword.field"].firstMatch
+        tap(field)
+        field.typeText("C15\n")
+        let result = app.buttons["search.result.C15 确定性测试书"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 25))
+        result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
+        verifyDetail()
+        tap(app.buttons["detail.startReading.button"].firstMatch)
+        waitForBody("C15 独有末章正文", in: app)
+    }
+
     func testMissingChapterLeavesCurrentBodyAvailable() {
         let app = openSecondChapterAndSwitch(missing: true)
         defer { app.terminate() }
@@ -129,9 +170,9 @@ final class ReaderSourceSwitchUITests: XCTestCase {
             .tap()
     }
 
-    private func openSecondChapterAndSwitch(missing: Bool) -> XCUIApplication {
+    private func openSecondChapterAndSwitch(missing: Bool, latest: Bool = false) -> XCUIApplication {
         let app = openSecondChapterReader(showChapterTitle: false, usesSourceSwitchFixture: true,
-                                          missingChapter: missing)
+                                          missingChapter: missing, latest: latest)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         tapReaderToolbarItem("reader.sourceSwitch.button", x: 337, in: app)
         tap(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch)
@@ -139,7 +180,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
     }
 
     private func openSecondChapterReader(showChapterTitle: Bool, usesSourceSwitchFixture: Bool = false,
-                                          missingChapter: Bool = false, sharing: Bool = false) -> XCUIApplication {
+                                          missingChapter: Bool = false, sharing: Bool = false, latest: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture",
@@ -150,6 +191,7 @@ final class ReaderSourceSwitchUITests: XCTestCase {
             app.launchArguments += ["-ui-test-reading-source-candidate", "-ui-test-switch-reordered"]
         }
         if missingChapter { app.launchArguments.append("-ui-test-switch-missing") }
+        if latest { app.launchArguments.append("-ui-test-switch-latest") }
         if sharing { app.launchArguments.append("-ui-test-home-share-json") }
         // NSArgumentDomain would mask subsequent writes from the real settings UI.
         app.launchEnvironment["MTSK_UI_READER_LAYOUT"] = "{\"tr_showCpTitle\":\(showChapterTitle),\"tr_turnPageType\":0}"

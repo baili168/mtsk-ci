@@ -45,6 +45,7 @@ final class ChapterListViewModel: ObservableObject {
     private var didAttemptProgressHydration = false
     private(set) var loadTask: Task<Void, Never>?
     private var stateGeneration = UUID()
+    private var sourceSwitchObserver: AnyCancellable?
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "mtsk", category: "chapter-list")
     /// When set, warnings/errors go to AppLogger and land in diagnostic
     /// exports; otherwise they fall back to Console-only OSLog.
@@ -118,6 +119,10 @@ final class ChapterListViewModel: ObservableObject {
             appLogger: fetchChapterListUseCase.logger
         )
         self.commitPreparedSourceSwitchUseCase = commitPreparedSourceSwitchUseCase
+        sourceSwitchObserver = AppliedBookSourceSwitch.changes.sink { [weak self] change in
+            guard let self, self.bookID == change.previousBookID, !self.isSwitchingSource else { return }
+            self.installSourceChange(change)
+        }
     }
 
     func hydrateProgressIfNeeded() async {
@@ -230,7 +235,6 @@ final class ChapterListViewModel: ObservableObject {
         let loadDetail = detail
 
         do {
-            let loadedProgress = try await progressRepository.fetch(bookID: loadBookID)
             let extraRevision = bookExtraRevision
             let loadedExtra = try? await bookExtraRepository?.fetch(bookID: loadBookID)
             guard stateGeneration == generation, !Task.isCancelled else { return }
@@ -253,6 +257,7 @@ final class ChapterListViewModel: ObservableObject {
                 bookContext: tocContext
             )
             let catalog = try await ChapterCatalogSnapshot.prepare(chapters: output.0)
+            let loadedProgress = try await progressRepository.fetch(bookID: loadBookID)
             guard stateGeneration == generation, !Task.isCancelled else { return }
             progress = loadedProgress
             if let loadedProgress {
@@ -398,7 +403,7 @@ final class ChapterListViewModel: ObservableObject {
             }
 
             // --- APPLY PHASE: Synchronous, 0 await, 0 cancellation checks ---
-            applyCommitResult(prepared: prepared, commitResult: commitResult, sourceID: source.sourceID, catalog: preparedCatalog)
+            applyCommitResult(prepared: prepared, commitResult: commitResult, catalog: preparedCatalog)
             return true
         } catch is CancellationError {
             return false
@@ -412,9 +417,20 @@ final class ChapterListViewModel: ObservableObject {
     private func applyCommitResult(
         prepared: PreparedSourceSwitch,
         commitResult: SourceSwitchCommitResult,
-        sourceID: String,
         catalog: ChapterCatalogSnapshot
     ) {
+        let change = AppliedBookSourceSwitch(previousBookID: bookID, prepared: prepared, catalog: catalog,
+            progress: commitResult.targetProgress, extra: commitResult.targetExtra)
+        installSourceChange(change)
+        AppliedBookSourceSwitch.publish(previousBookID: change.previousBookID, prepared: prepared, catalog: catalog,
+            progress: change.progress, extra: change.extra)
+        if commitResult.didReplaceBookshelfEntry {
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        }
+    }
+
+    private func installSourceChange(_ change: AppliedBookSourceSwitch) {
+        let prepared = change.prepared
         let newGeneration = UUID()
         stateGeneration = newGeneration
         loadTask?.cancel()
@@ -427,16 +443,14 @@ final class ChapterListViewModel: ObservableObject {
 
         detail = prepared.targetDetail
         bookID = prepared.targetBookID
-        updateBookExtra(commitResult.targetExtra)
-        catalogSnapshot = catalog
-        didAttemptInitialLoad = true
-        progress = commitResult.targetProgress
-        isPersistedBookshelfEntry = commitResult.didReplaceBookshelfEntry
-        if commitResult.didReplaceBookshelfEntry {
-            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
-        }
+        updateBookExtra(change.extra)
+        catalogSnapshot = change.catalog
+        didAttemptInitialLoad = !prepared.isPartialCatalog
+        progress = change.progress
+        isPersistedBookshelfEntry = change.progress?.isInBookshelf == true || change.extra != nil
+        errorMessage = nil
         didAttemptProgressHydration = true
-        availableSources.removeAll { $0.sourceID == sourceID }
+        availableSources.removeAll { $0.sourceID == prepared.targetSourceID }
     }
 
     @discardableResult
@@ -468,6 +482,7 @@ final class ChapterListViewModel: ObservableObject {
         guard let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters),
               stateGeneration == newGeneration else { return false }
 
+        let previousBookID = bookID
         detail = conflict.prepared.targetDetail
         bookID = conflict.targetBookID
         updateBookExtra(targetExtra)
@@ -486,6 +501,8 @@ final class ChapterListViewModel: ObservableObject {
         }
         didAttemptProgressHydration = true
         availableSources.removeAll { $0.sourceID == conflict.prepared.targetSourceID }
+        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: conflict.prepared, catalog: catalog,
+            progress: progress, extra: bookExtra)
         return true
     }
 
@@ -506,7 +523,7 @@ final class ChapterListViewModel: ObservableObject {
         do {
             let preparedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters)
             let commitResult = try await commitPreparedSourceSwitchUseCase.execute(request: request)
-            applyCommitResult(prepared: conflict.prepared, commitResult: commitResult, sourceID: conflict.prepared.targetSourceID, catalog: preparedCatalog)
+            applyCommitResult(prepared: conflict.prepared, commitResult: commitResult, catalog: preparedCatalog)
             return true
         } catch {
             errorMessage = "覆盖换源失败：\(error.localizedDescription)"

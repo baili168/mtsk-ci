@@ -15,7 +15,7 @@ final class ThemeSwitchSmokeTests: XCTestCase {
             let expectation = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in element.exists && element.isEnabled && element.isHittable }, object: nil
             )
-            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 25), .completed, context)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 25), .completed, "\(context): \(app.debugDescription)")
         }
         func tap(_ element: XCUIElement, _ context: String) {
             ready(element, context)
@@ -44,8 +44,11 @@ final class ThemeSwitchSmokeTests: XCTestCase {
             button("root.drawer.button")
             button("drawer.settings")
             if id == "refined" {
-                tap(picker, "设置中的主题菜单")
-                tap(app.buttons[title].firstMatch, title)
+                ready(picker, "设置中的主题菜单")
+                // The label and trailing menu form a single accessibility
+                // element on 16.2; the middle of the row is not a menu target.
+                picker.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+                tap(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch, title)
                 confirmSwitch()
             } else {
                 button("app.theme.installed")

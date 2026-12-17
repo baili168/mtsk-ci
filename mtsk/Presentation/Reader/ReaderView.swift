@@ -1791,6 +1791,7 @@ private struct ReaderScreen: View {
             }
             HStack(spacing: 0) {
                 InkReaderBarIcon(systemImage: "list.bullet", accessibilityLabel: "目录",
+                                 accessibilityID: "reader.catalog.button",
                                  isSelected: activePanel == .catalog) {
                     togglePanel(.catalog)
                 }
@@ -4917,7 +4918,10 @@ private struct ReaderScreen: View {
     }
 
     private var currentVisibleChapterContext: ReaderVisibleChapterContext {
-        visibleChapterContext ?? ReaderVisibleChapterContext(
+        if let visibleChapterContext, visibleChapterContext.sourceID == viewModel.currentChapter.sourceID {
+            return visibleChapterContext
+        }
+        return ReaderVisibleChapterContext(
             chapterID: viewModel.currentChapter.id,
             chapterURL: viewModel.currentChapter.url,
             chapterTitle: viewModel.currentChapter.title,

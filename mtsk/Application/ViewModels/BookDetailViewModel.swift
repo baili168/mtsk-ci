@@ -43,7 +43,8 @@ final class BookDetailViewModel: ObservableObject {
     /// 文字/目录入口暂不消费，仅详情数据已通过 applyCommitResult 更新）。
     @Published private(set) var lastCompletedSwitch: PreparedSourceSwitch?
 
-    let item: SearchBookItem
+    @Published private(set) var item: SearchBookItem
+    private var sourceSwitchObserver: AnyCancellable?
     let fetchChapterListUseCase: FetchChapterListUseCase
     let fetchChapterContentUseCase: FetchChapterContentUseCase
     let saveReadingProgressUseCase: SaveReadingProgressUseCase
@@ -108,6 +109,10 @@ final class BookDetailViewModel: ObservableObject {
         self.commitPreparedSourceSwitchUseCase = commitPreparedSourceSwitchUseCase
         self.appLogger = appLogger
         self.comicProgressRepository = comicProgressRepository
+        sourceSwitchObserver = AppliedBookSourceSwitch.changes.sink { [weak self] change in
+            guard let self, self.bookID == change.previousBookID, !self.isSwitchingSource else { return }
+            self.syncAfterReaderSourceSwitch(change)
+        }
     }
 
     deinit {
@@ -344,6 +349,7 @@ final class BookDetailViewModel: ObservableObject {
     }
 
     func load() async {
+        let loadingID = bookID
         hasTextCatalogFailure = false
         isLoading = true
         errorMessage = nil
@@ -372,6 +378,7 @@ final class BookDetailViewModel: ObservableObject {
                     book: book
                 )
             }
+            guard bookID == loadingID else { return }
             detail = mergedDetail(output.0)
             hasLoadedRemoteDetail = true
             report = output.1
@@ -386,6 +393,7 @@ final class BookDetailViewModel: ObservableObject {
             // so a later retry starts clean instead of flashing "cancelled".
             return
         } catch {
+            guard bookID == loadingID else { return }
             detail = fallbackDetail()
             currentSourceType = item.sourceType ?? "text"
             await checkBookshelfStatus()
@@ -691,6 +699,8 @@ final class BookDetailViewModel: ObservableObject {
         sourceID: String,
         catalog: ChapterCatalogSnapshot
     ) {
+        let previousBookID = bookID
+        self.item = prepared.searchItem(sourceType: targetSourceType)
         self.currentSourceType = targetSourceType
         self.detail = prepared.targetDetail
         self.bookID = prepared.targetBookID
@@ -709,6 +719,8 @@ final class BookDetailViewModel: ObservableObject {
             isPersistedBookshelfEntry: isInBookshelf
         )
         availableSources.removeAll { $0.sourceID == sourceID }
+        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: prepared, catalog: catalog,
+            progress: currentProgress, extra: bookExtra)
     }
 
     @discardableResult
@@ -733,6 +745,8 @@ final class BookDetailViewModel: ObservableObject {
         guard sourceSwitchOperationID == operationID else { return false }
         guard let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters),
               sourceSwitchOperationID == operationID else { return false }
+        let previousBookID = bookID
+        self.item = conflict.prepared.searchItem(sourceType: targetSourceType)
         self.bookID = conflict.targetBookID
         self.detail = targetDetail
         self.currentSourceType = targetSourceType
@@ -750,6 +764,8 @@ final class BookDetailViewModel: ObservableObject {
         // 打开现有书籍同样要发布 handoff：详情已切到 B，旧漫画 Reader 必须重建，
         // 否则 SourceSwitchPage dismiss 后旧 A session 重新出现且与详情不一致。
         lastCompletedSwitch = conflict.prepared
+        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: conflict.prepared, catalog: catalog,
+            progress: currentProgress, extra: bookExtra)
         return true
     }
 
@@ -796,26 +812,31 @@ final class BookDetailViewModel: ObservableObject {
     }
 
     /// 阅读器内已独立完成换源落库后，同步详情页所持书籍身份与目录快照。
-    func syncAfterReaderSourceSwitch(_ prepared: PreparedSourceSwitch) async {
-        let targetSourceType = await resolveSourceType(sourceID: prepared.targetSourceID)
-        let targetProgress = try? await progressRepository.fetch(bookID: prepared.targetBookID)
-        let targetExtra = try? await bookExtraRepository.fetch(bookID: prepared.targetBookID)
-        let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: prepared.targetChapters)
-        self.currentSourceType = targetSourceType
+    private func syncAfterReaderSourceSwitch(_ change: AppliedBookSourceSwitch) {
+        let prepared = change.prepared
+        chapterListPrefetchTask?.cancel()
+        bookshelfStatusRequestID = nil
+        self.item = prepared.searchItem(sourceType: currentSourceType)
         self.detail = prepared.targetDetail
         self.bookID = prepared.targetBookID
         self.report = prepared.reports.first
-        self.currentProgress = targetProgress
-        self.isInBookshelf = targetProgress?.isInBookshelf == true || targetExtra != nil
-        self.bookExtra = isInBookshelf ? (targetExtra ?? BookExtraEntry(bookID: prepared.targetBookID)) : nil
+        self.currentProgress = change.progress
+        self.isInBookshelf = change.progress?.isInBookshelf == true || change.extra != nil
+        self.bookExtra = change.extra
+        self.errorMessage = nil
+        self.accessFailure = nil
+        self.hasLoadedRemoteDetail = true
         prepareChapterListViewModel(
             for: prepared.targetDetail,
             initialChapters: prepared.targetChapters,
-            initialCatalogSnapshot: catalog,
+            initialCatalogSnapshot: change.catalog,
             initialProgress: currentProgress,
             isPersistedBookshelfEntry: isInBookshelf
         )
         availableSources.removeAll { $0.sourceID == prepared.targetSourceID }
+        if prepared.isPartialCatalog, let list = chapterListViewModel {
+            chapterListPrefetchTask = Task { await list.load() }
+        }
     }
 
     /// 书架里已有这本书、但封面/作者原本是空的：详情页现在有了就补上（封面下载放后台，不挡详情页）。
@@ -1046,6 +1067,7 @@ final class BookDetailViewModel: ObservableObject {
             // 目录脚本可能按书改了类型（听书分类的书是音频），载入后重新判定。
             guard let self, !Task.isCancelled, let sourceID = self.detail?.sourceID else { return }
             let resolved = await self.resolveSourceType(sourceID: sourceID)
+            guard self.chapterListViewModel === viewModel, !Task.isCancelled else { return }
             if resolved != self.currentSourceType {
                 self.currentSourceType = resolved
                 if let detail = self.detail {
@@ -1247,12 +1269,9 @@ final class BookDetailViewModel: ObservableObject {
         loadChapterListImmediately: Bool,
         allowCachedProgress: Bool
     ) async -> ReaderSeed {
-        let progress: ReadingProgressEntry?
-        if let currentProgress {
-            progress = currentProgress
-        } else {
-            progress = try? await progressRepository.fetch(bookID: bookID)
-        }
+        // Reading can advance in a presented catalog/reader without recreating
+        // this detail view. Never seed a new session from the switch's old anchor.
+        let progress = (try? await progressRepository.fetch(bookID: bookID)) ?? currentProgress
         let fallbackChapter = makeFallbackChapter(detail: detail, progress: progress)
         let chapterListLoader = makeChapterListLoader(detail: detail)
         let tocURL = resolvedChapterListURL(for: detail)

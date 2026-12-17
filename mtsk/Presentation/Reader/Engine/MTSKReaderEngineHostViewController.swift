@@ -63,7 +63,10 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         didSet {
             if oldValue != turnPageType {
                 repaginationAnchorTextOffset = nil
-                rebuildContainers()
+                // The SwiftUI bridge sets the mode before loading our view. Accessing
+                // view.bounds inside an early rebuild would enter viewDidLoad and
+                // install two independent pagers, each with its own tap recognizer.
+                if isViewLoaded { rebuildContainers() }
             }
         }
     }
@@ -497,6 +500,30 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     private var scrollContainer: MTSKReadScrollContainer?
     var autoReadNavigation: ReaderAutoReadNavigation?
 
+    /// The second touch of a double tap can otherwise be claimed by the
+    /// paging scroll view just to stop its animation. Keep that touch on the
+    /// host until touch-up, even if the page is replaced in between. Never
+    /// intercept interactive swipes or taps outside the moving page subtree.
+    private final class ReaderSurface: UIView {
+        weak var pager: MTSKReadPageContainer?
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let target = super.hitTest(point, with: event)
+            guard let pager, pager.isAnimatingPagePresentation else { return target }
+            var ancestor = target
+            while let item = ancestor, item !== self {
+                if item is UIControl || item is ReaderPublicationMediaView { return target }
+                if item === pager.view { return self }
+                ancestor = item.superview
+            }
+            return target
+        }
+    }
+
+    public override func loadView() {
+        view = ReaderSurface(frame: .zero)
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = backgroundSurfaceColor()
@@ -633,6 +660,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         let anchor = currentVisibleSourceUTF16Range?.location
         // 移除现存子容器
         if let page = pageContainer {
+            (viewIfLoaded as? ReaderSurface)?.pager = nil
+            page.pageDelegate = nil
             page.willMove(toParent: nil)
             page.view.removeFromSuperview()
             page.removeFromParent()
@@ -727,6 +756,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             view.addSubview(page.view)
             page.didMove(toParent: self)
             self.pageContainer = page
+            (view as? ReaderSurface)?.pager = page
         }
 
         if !currentText.isEmpty {

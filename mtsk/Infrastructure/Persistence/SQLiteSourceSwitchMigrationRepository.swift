@@ -114,6 +114,7 @@ actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProt
         if let previousBookID = payload.previousBookID,
            !previousBookID.isEmpty,
            previousBookID != payload.targetProgress.bookID {
+            statements += Database.sourceSwitchStatements(from: previousBookID, to: payload.targetProgress.bookID)
             statements.append(
                 SQLiteStatement(
                     "DELETE FROM reading_progress WHERE id = ? OR book_id = ?;",
@@ -219,5 +220,46 @@ actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProt
             return .null
         }
         return .text(trimmed)
+    }
+}
+
+extension Database {
+    // Called after inserting the new progress and before removing the previous
+    // one, inside the same guarded transaction. A → B → C becomes A → C, B → C.
+    nonisolated static func sourceSwitchStatements(from previous: String, to target: String) -> [SQLiteStatement] {
+        [SQLiteStatement("UPDATE reading_source_switches SET target_id = ? WHERE target_id = ?;",
+                         bindings: [.text(target), .text(previous)]),
+         SQLiteStatement("INSERT OR REPLACE INTO reading_source_switches(previous_id, target_id) VALUES (?, ?);",
+                         bindings: [.text(previous), .text(target)])]
+    }
+
+    func recordTransientSourceSwitch(from previous: String, to target: String) throws {
+        guard try query("SELECT 1 FROM reading_progress WHERE id = ? AND in_bookshelf != 0 UNION ALL SELECT 1 FROM book_extra WHERE book_id = ?;",
+                        bindings: [.text(previous), .text(previous)]).isEmpty else { return }
+        for statement in Self.sourceSwitchStatements(from: previous, to: target) {
+            try execute(statement.sql, bindings: statement.bindings)
+        }
+    }
+
+    func searchSourceSwitches() throws -> [String: SearchBookItem] {
+        let rows = try query("""
+            SELECT m.previous_id, m.target_id, p.source_id, p.book_title, p.author, p.cover_url,
+                   s.source_name, s.weight
+            FROM reading_source_switches m
+            JOIN reading_progress p ON p.id = m.target_id
+            JOIN sources s ON s.alias = p.source_id AND s.enable != 0
+            """)
+        var destinations = [String: SearchBookItem]()
+        for row in rows {
+            let alias = row.string("source_id"), id = row.string("target_id")
+            guard !alias.isEmpty, id.hasPrefix(alias + "::") else { continue }
+            let url = String(id.dropFirst(alias.count + 2))
+            guard !url.isEmpty else { continue }
+            destinations[row.string("previous_id")] = SearchBookItem(sourceID: alias, sourceName: row.string("source_name"),
+                sourceType: nil, weight: Int(row.integer("weight")), bookName: row.string("book_title"),
+                author: row.optionalString("author"), detailUrl: url, url: url, cover: row.optionalString("cover_url"),
+                desc: nil, category: nil, status: nil, lastChapterTitle: nil, wordCount: nil)
+        }
+        return destinations
     }
 }

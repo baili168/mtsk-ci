@@ -12,6 +12,22 @@ final class ReaderIssueCatalogUITests: XCTestCase {
         element.tap()
     }
 
+    // The catalog that opened the reader remains installed underneath it on
+    // iOS 16. Only accept a hittable control from the foreground presentation.
+    private func tapInReaderCatalog(_ id: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["catalog.segment.bookmarks"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        let candidates = app.descendants(matching: .any).matching(identifier: id)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            candidates.allElementsBoundByIndex.contains { $0.isEnabled && $0.isHittable }
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 12) == .completed,
+              let control = candidates.allElementsBoundByIndex.first(where: { $0.isEnabled && $0.isHittable }) else {
+            XCTFail("Missing foreground control \(id): \(app.debugDescription)")
+            return
+        }
+        control.tap()
+    }
+
     private func openBlockedReader(_ extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -65,7 +81,7 @@ final class ReaderIssueCatalogUITests: XCTestCase {
         let last = app.descendants(matching: .any)["chapter.row.2"].firstMatch
         XCTAssertTrue(last.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(issue.waitForNonExistence(timeout: 8))
-        tap(app.buttons["chapter.list.back.button"].firstMatch)
+        tapInReaderCatalog("chapter.list.back.button", in: app)
         XCTAssertTrue(retried.waitForExistence(timeout: 8))
 
         tap(app.buttons["重试目录"].firstMatch)
@@ -73,7 +89,7 @@ final class ReaderIssueCatalogUITests: XCTestCase {
         XCTAssertTrue(feedback.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(feedback.label.contains("目录已刷新"), feedback.label)
         XCTAssertTrue(last.exists)
-        tap(app.buttons["chapter.list.back.button"].firstMatch)
+        tapInReaderCatalog("chapter.list.back.button", in: app)
         XCTAssertTrue(retried.waitForExistence(timeout: 8))
 
         tap(app.buttons["复制信息"].firstMatch)
@@ -90,11 +106,11 @@ final class ReaderIssueCatalogUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["当前书源没有可用的登录入口"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         tap(app.buttons["source.login.close"].firstMatch)
         tap(app.buttons["打开目录"].firstMatch)
-        tap(app.descendants(matching: .any)["chapter.row.1"].firstMatch)
+        tapInReaderCatalog("chapter.row.1", in: app)
         let feedback = app.staticTexts["reader.catalog.feedback"].firstMatch
         XCTAssertTrue(feedback.waitForExistence(timeout: 15))
         XCTAssertTrue(feedback.label.contains("需要阅读令牌"), feedback.label)
-        tap(app.descendants(matching: .any)["chapter.row.0"].firstMatch)
+        tapInReaderCatalog("chapter.row.0", in: app)
         let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             canvas.exists && (canvas.label + (canvas.value as? String ?? "")).contains("C15 第一章正文")

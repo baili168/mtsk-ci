@@ -173,10 +173,16 @@ enum C15ReadingFlowFixture {
                     """)
                 let middle = ProcessInfo.processInfo.arguments.contains("-ui-test-switch-missing")
                     ? "" : "<li><a href=\"\(second)\">\(secondChapterTitle)</a></li>"
+                var extra = ""
+                if ProcessInfo.processInfo.arguments.contains("-ui-test-switch-latest") {
+                    let body = String(repeating: "这是只有 B 源才有的最新内容，验证换源后重新打开同一本书，正文和阅读位置都要保留。", count: 5)
+                    let last = dataURL(mediaType: "text/html", body: "<article><h1>第四章 新篇</h1><div id='content'><p>C15 独有末章正文。\(body)</p></div></article>")
+                    extra = "<li><a href=\"\(last)\">第四章 新篇</a></li>"
+                }
                 let toc = dataURL(mediaType: "text/html", body: """
                     <ul><li><a href="\(intro)">序言</a></li>
                     <li><a href="\(firstChapterURL)">\(firstChapterTitle)</a></li>\(middle)
-                    <li><a href="\(thirdChapterURL)">\(thirdChapterTitle)</a></li></ul>
+                    <li><a href="\(thirdChapterURL)">\(thirdChapterTitle)</a></li>\(extra)</ul>
                     """)
                 let detail = detailPageURL(title: bookTitle, tocURL: toc)
                 let search = dataURLRequestScript(mediaType: "text/html", body:
@@ -355,6 +361,8 @@ enum C15ReadingFlowFixture {
 
     private static var firstChapterURL: String {
         let cleanupSample = ProcessInfo.processInfo.environment["MTSK_UI_CONTENT_FILTER_SAMPLE"] ?? ""
+        let rapid = ProcessInfo.processInfo.arguments.contains("-ui-test-reader-rapid-taps")
+            ? (1...90).map { "<p>翻页样本第\($0)段。风穿过了山间的松林，河流在石桥下静静流淌，路灯依次亮了起来。</p>" }.joined() : ""
         let dialogue = ProcessInfo.processInfo.arguments.contains("-ui-test-dialogue-highlight")
             ? "<p>她推开窗：“山间的风吹来了，月光也落在窗边。”</p><p>他抬起头：“今晚的夜色真好。”</p>"
             : ""
@@ -367,7 +375,7 @@ enum C15ReadingFlowFixture {
                 <p>C15 第一章正文。确定性 fixture 已成功进入阅读器。\(cleanupSample)</p>\(dialogue)
                 <p>这里提供足够长度的稳定文本，覆盖正文渲染、阅读进度保存以及重新启动后的恢复路径。用户可以从这一章进入真实阅读页面，并在阅读器中继续向后切换章节。</p>
                 <p>这段内容只服务于本地产品验收，不依赖公网、不依赖时间戳，也不依赖可变的第三方站点数据。</p>
-                <p>阅读器应当把正文显示出来，并记录当前书籍、章节和阅读位置，稍后冷启动时继续展示同一章节。</p>
+                <p>阅读器应当把正文显示出来，并记录当前书籍、章节和阅读位置，稍后冷启动时继续展示同一章节。</p>\(rapid)
               </div>
             </article>
             """

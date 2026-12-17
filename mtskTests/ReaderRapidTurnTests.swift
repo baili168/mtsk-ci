@@ -69,6 +69,33 @@ final class ReaderRapidTurnTests: XCTestCase {
         try assertPosition(reader, chapter: 0, page: 7)
     }
 
+    func testColdCurlAndModeChangesHaveOneHostTapEvenWhilePagerCannotReceiveTouches() throws {
+        let host = MTSKReaderEngineHostViewController()
+        host.turnPageType = 1 // The bridge supplies the persisted mode before loading the host view.
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        for mode in [1, 0, 2, 4, 5, 6, 3, 1] {
+            host.turnPageType = mode
+            host.view.layoutIfNeeded()
+            let pagers = host.children.compactMap { $0 as? MTSKReadPageContainer }
+            let taps = (host.view.gestureRecognizers ?? []).compactMap { $0 as? UITapGestureRecognizer }
+            XCTAssertEqual(host.children.count, 1, "Stale reader after switching to \(mode)")
+            if mode == 3 {
+                XCTAssertTrue(pagers.isEmpty)
+                XCTAssertTrue(taps.isEmpty)
+                continue
+            }
+            let pager = try XCTUnwrap(pagers.first)
+            let tap = try XCTUnwrap(taps.first)
+            XCTAssertEqual(taps.count, 1)
+            XCTAssertTrue(tap.delegate === pager && tap.isEnabled && pager.gestureRecognizerShouldBegin(tap))
+            XCTAssertFalse(pager.gestureRecognizers.contains { $0 is UITapGestureRecognizer && $0.isEnabled })
+            pager.view.isUserInteractionEnabled = false
+            let target = host.view.hitTest(CGPoint(x: 330, y: 420), with: nil)
+            XCTAssertTrue(target === tap.view)
+            pager.view.isUserInteractionEnabled = true
+        }
+    }
+
     func testPreparedBoundaryCarriesRemainingTurnsInBothDirections() async throws {
         let reader = try await makeReader()
         reader.setAdjacentPages([1: pages(1, count: 6)])

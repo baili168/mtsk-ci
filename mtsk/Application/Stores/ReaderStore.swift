@@ -437,6 +437,9 @@ final class ReaderStore: ObservableObject {
     private var debouncedProgressSaveTask: Task<Void, Never>?
     private var lastSavedOffset: Double = 0
     private var lastProgressUpdate: ReaderProgressUpdate?
+    // The renderer can be one or more chapters beyond the store's anchor. A
+    // timer must never pair its page with the old chapter, even at page 0/1.
+    private var visibleProgress: ReaderProgressSaveSnapshot?
     private var lastFailedRecord: FailedOperationRecord?
     /// 导航代次：每次非重试的章节切换与书籍切换递增。失败记录快照当时的
     /// 代次；自动恢复（登录后）要求代次仍一致，显式用户重试可 bypass。
@@ -571,6 +574,9 @@ final class ReaderStore: ObservableObject {
     }
 
     private func applyContent(_ output: ChapterContentModel?) {
+        if visibleProgress?.locator.chapterID != currentChapter.id || visibleProgress?.bookID != bookID {
+            visibleProgress = nil
+        }
         contentRevision = Self.makeContentRevision(for: output, chapterID: currentChapter.id)
         content = output
         if let output {
@@ -1375,13 +1381,15 @@ final class ReaderStore: ObservableObject {
         await persist(snapshot: makeProgressSaveSnapshot(offset: offset, update: lastProgressUpdate))
     }
 
-    private func persist(snapshot: ReaderProgressSaveSnapshot) async {
+    @discardableResult
+    private func persist(snapshot: ReaderProgressSaveSnapshot) async -> Bool {
         // Suspended while a switch commit runs, and stale for any book that is
         // no longer current. The gate below additionally serializes against
         // the commit: saves already in flight finish before the migration runs.
         // A failed first open has no visible reading position. In particular,
         // leaving the catalog or reader must not overwrite a saved page with 0.
-        guard content != nil, !progressSavesSuspended, snapshot.bookID == bookID else { return }
+        guard content != nil, !progressSavesSuspended, snapshot.bookID == bookID,
+              snapshot.locator.sourceID == currentChapter.sourceID else { return false }
         progressSaveGate.enter()
         defer { progressSaveGate.leave() }
         let checkpointChapter = checkpointChapterID == snapshot.locator.chapterID ? nil : chapters.first {
@@ -1436,14 +1444,17 @@ final class ReaderStore: ObservableObject {
             if isCurrentProgressSnapshot(snapshot) {
                 lastSavedOffset = snapshot.offset
             }
+            return true
         } catch {
             if isCurrentProgressSnapshot(snapshot) {
                 errorMessage = error.localizedDescription
             }
+            return false
         }
     }
 
     func recordProgress(update: ReaderProgressUpdate) {
+        visibleProgress = nil
         let clampedUpdate = clampedProgressUpdate(update)
         lastProgressUpdate = clampedUpdate
         lastSavedOffset = Double(clampedUpdate.pageIndex)
@@ -1476,11 +1487,13 @@ final class ReaderStore: ObservableObject {
         sourceID: String,
         update: ReaderProgressUpdate
     ) {
+        guard sourceID == currentChapter.sourceID, content != nil else { return }
         let clampedUpdate = clampedProgressUpdate(update)
         let previousUpdate = lastProgressUpdate
         lastProgressUpdate = clampedUpdate
         lastSavedOffset = Double(clampedUpdate.pageIndex)
-        guard previousUpdate != lastProgressUpdate else {
+        let changedChapter = visibleProgress?.locator.chapterID != chapterID || visibleProgress?.bookID != bookID
+        guard changedChapter || previousUpdate != lastProgressUpdate else {
             return
         }
         debouncedProgressSaveTask?.cancel()
@@ -1493,8 +1506,9 @@ final class ReaderStore: ObservableObject {
             offset: Double(max(clampedUpdate.pageIndex, 0)),
             update: clampedUpdate
         )
+        visibleProgress = snapshot
         debouncedProgressSaveTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !changedChapter { try? await Task.sleep(nanoseconds: 800_000_000) }
             guard let self, !Task.isCancelled else { return }
             await self.persist(snapshot: snapshot)
         }
@@ -1529,6 +1543,7 @@ final class ReaderStore: ObservableObject {
         update: ReaderProgressUpdate,
         notifyBookshelfWhenSaved: Bool = false
     ) {
+        guard sourceID == currentChapter.sourceID, content != nil else { return }
         let clampedUpdate = clampedProgressUpdate(update)
         lastProgressUpdate = clampedUpdate
         lastSavedOffset = Double(clampedUpdate.pageIndex)
@@ -1541,14 +1556,15 @@ final class ReaderStore: ObservableObject {
             offset: Double(max(clampedUpdate.pageIndex, 0)),
             update: clampedUpdate
         )
+        visibleProgress = snapshot
         debouncedProgressSaveTask?.cancel()
         debouncedProgressSaveTask = nil
         Task { [self] in
-            await self.persist(snapshot: snapshot)
+            let saved = await self.persist(snapshot: snapshot)
             // 书架只在启动、下拉和少数事件时重载，读完退回书架看到的还是旧进度；
             // 退出阅读页时进度落盘后通知一次（不在每次翻页保存时通知，避免打扰其他监听者）。
-            if notifyBookshelfWhenSaved {
-                NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+            if saved && notifyBookshelfWhenSaved && self.bookID == snapshot.bookID {
+                NotificationCenter.default.post(name: .bookshelfDidChange, object: snapshot.bookID)
             }
         }
     }
@@ -2046,6 +2062,7 @@ final class ReaderStore: ObservableObject {
         content: ChapterContentModel,
         catalog: ChapterCatalogSnapshot
     ) {
+        let previousBookID = bookID
         _ = beginChapterLoad()
 
         // A pending debounced save belongs to the previous book; cancel it so
@@ -2151,6 +2168,8 @@ final class ReaderStore: ObservableObject {
         sourceSearchProgress = nil
         sourceSearchErrorMessage = nil
 
+        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: prepared, catalog: catalog,
+            progress: commitResult.targetProgress, extra: commitResult.targetExtra)
         schedulePrefetchIfNeeded()
     }
 
@@ -2233,6 +2252,7 @@ final class ReaderStore: ObservableObject {
            sourceSwitchOperationID == operationID, isCurrentChapterLoad(generation) else { return false }
 
         // Only replace the visible book after the saved location and its body are ready.
+        let previousBookID = bookID
         _ = beginChapterLoad()
         isLoading = false
         debouncedProgressSaveTask?.cancel()
@@ -2289,6 +2309,8 @@ final class ReaderStore: ObservableObject {
         issue = nil
         catalogNotice = nil
         lastChapterLoadFailure = nil
+        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: prepared, catalog: catalog,
+            progress: persisted, extra: targetExtra)
         schedulePrefetchIfNeeded()
         return true
     }
@@ -2924,6 +2946,13 @@ final class ReaderStore: ObservableObject {
 
     private func makeProgressSaveSnapshot(offset: Double, update: ReaderProgressUpdate?) -> ReaderProgressSaveSnapshot {
         let resolvedUpdate = update ?? fallbackProgressUpdate(pageIndex: Int(offset.rounded()), totalPages: 1)
+        if let visibleProgress, visibleProgress.bookID == bookID,
+           visibleProgress.locator.sourceID == currentChapter.sourceID {
+            let visible = visibleProgress.locator
+            return makeProgressSaveSnapshot(chapterID: visible.chapterID, chapterURL: visible.chapterURL,
+                chapterTitle: visible.chapterTitle, chapterIndex: visible.chapterIndex, sourceID: visible.sourceID,
+                offset: offset, update: resolvedUpdate)
+        }
         let updatedAt = Date()
         let locator = ReaderLocator(
             bookID: bookID,
@@ -3000,7 +3029,8 @@ final class ReaderStore: ObservableObject {
     }
 
     private func isCurrentProgressSnapshot(_ snapshot: ReaderProgressSaveSnapshot) -> Bool {
-        bookID == snapshot.bookID && currentChapter.id == snapshot.locator.chapterID
+        bookID == snapshot.bookID && (visibleProgress?.locator.chapterID ?? currentChapter.id) == snapshot.locator.chapterID &&
+            (visibleProgress?.updatedAt ?? snapshot.updatedAt) <= snapshot.updatedAt
     }
 
     /// Blocks new progress saves and waits for in-flight ones before a switch

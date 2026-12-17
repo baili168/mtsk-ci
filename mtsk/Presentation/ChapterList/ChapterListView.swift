@@ -118,6 +118,9 @@ struct ChapterListView: View {
                 }
             }
         }
+        // iOS 16 retains this catalog behind the full-screen reader. VoiceOver
+        // must target only the reader's live catalog, not the covered copy.
+        .accessibilityHidden(selectedChapter != nil)
         .readingFlowDestination(item: $selectedChapter) { chapter in
             if isVideo {
                 CatalogVideoDestination(list: viewModel, chapter: chapter)
@@ -126,7 +129,11 @@ struct ChapterListView: View {
             }
         }
         .onChangeCompat(of: selectedChapter?.id) { id in
-            if id == nil, isVideo { Task { await viewModel.refreshProgress() } }
+            if id == nil { Task { await viewModel.refreshProgress() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { notification in
+            guard notification.object as? String == viewModel.bookID else { return }
+            Task { await viewModel.refreshProgress() }
         }
         .hidesNavigationBarCompat()
         .hidesTabBarOnPush()

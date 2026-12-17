@@ -218,6 +218,7 @@ actor Database {
             }
             try Self.execute(insertTarget, dbPointer: dbPointer)
             if let previousBookID, !previousBookID.isEmpty, previousBookID != targetBookID {
+                try recordTransientSourceSwitch(from: previousBookID, to: targetBookID)
                 try Self.execute(
                     SQLiteStatement(
                         "DELETE FROM reading_progress WHERE (id = ? OR book_id = ?) AND in_bookshelf == 0;",
@@ -401,6 +402,23 @@ actor Database {
                     dbPointer: dbPointer
                 )
             }
+
+            // Remember only explicit source migrations. Deleting the destination
+            // or starting a separate book at the original ID ends the association.
+            try execute("""
+                CREATE TABLE IF NOT EXISTS reading_source_switches (
+                    previous_id TEXT PRIMARY KEY NOT NULL,
+                    target_id TEXT NOT NULL REFERENCES reading_progress(id) ON DELETE CASCADE,
+                    CHECK(previous_id <> target_id)
+                );
+                """, dbPointer: dbPointer)
+            try execute("CREATE INDEX IF NOT EXISTS idx_reading_switch_target ON reading_source_switches(target_id);", dbPointer: dbPointer)
+            try execute("""
+                CREATE TRIGGER IF NOT EXISTS reading_switch_new_identity AFTER INSERT ON reading_progress
+                BEGIN
+                    DELETE FROM reading_source_switches WHERE previous_id = NEW.id;
+                END;
+                """, dbPointer: dbPointer)
 
             if try migrationApplied(readingProgressInBookshelfMigrationID, dbPointer: dbPointer) == false {
                 try ensureColumnExists(

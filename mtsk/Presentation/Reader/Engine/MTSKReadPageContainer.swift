@@ -359,6 +359,14 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     public override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
+        // UIKit can temporarily make the *entire* page controller unhittable
+        // while animating. Keep a single tap recognizer on the stable reader
+        // host, not on the outgoing page or the moving scroll/curl hierarchy.
+        // Moving the recognizer back also unregisters it when changing modes.
+        if let tap = zoneTapGesture,
+           let surface = (parent as? MTSKReaderEngineHostViewController)?.viewIfLoaded ?? viewIfLoaded {
+            if tap.view !== surface { surface.addGestureRecognizer(tap) }
+        }
         updatePageTurnInteraction()
     }
 
@@ -372,6 +380,11 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         if !animatesSwipes { waterRipple?.reset() }
 
         let pageScrollView = view.subviews.compactMap { $0 as? UIScrollView }.first
+        // The system curl edge tap is not delegated to us. Let only the
+        // reader's configured zones react; keep UIKit's interactive pans.
+        for case let tap as UITapGestureRecognizer in gestureRecognizers where tap !== zoneTapGesture {
+            tap.isEnabled = false
+        }
         pageScrollView?.isScrollEnabled = animatesSwipes
         boundaryPanGesture?.isEnabled = animatesSwipes
         if transitionStyle == .pageCurl {
@@ -421,10 +434,10 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         view.addGestureRecognizer(pan)
         self.boundaryPanGesture = pan
 
-        // 九宫格点按挂在容器 view 上：翻页时页 VC 会被换下，挂在页 VC 上的
-        // 点按手势会在动画中被取消，导致连续点按只有第一下有效。
+        // Standalone containers own this tap until attached to the reader host.
         let zoneTap = UITapGestureRecognizer(target: self, action: #selector(handleZoneTap(_:)))
         zoneTap.delegate = self
+        zoneTap.cancelsTouchesInView = false
         view.addGestureRecognizer(zoneTap)
         self.zoneTapGesture = zoneTap
     }
@@ -450,29 +463,30 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         }
 
         // 轻点已有划线正文时激活该条划线，弹出改色/记笔记/删除栏。
-        if let visibleVC = currentVisiblePageVC,
+        if !programmaticTransition, let visibleVC = currentVisiblePageVC,
            visibleVC.handleTapOnExistingAnnotation(at: gesture.location(in: visibleVC.view)) {
             return
         }
 
-        let point = gesture.location(in: view)
-        let bounds = view.bounds
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard let surface = gesture.view else { return }
+        let point = gesture.location(in: surface)
+        let bounds = surface.bounds
+        guard bounds.contains(point) else { return }
 
         let configuration = ReaderTapZoneConfiguration(rawValue:
             UserDefaults.standard.string(forKey: ReaderTapZoneConfiguration.key) ?? ReaderTapZoneConfiguration.standard)
-        let gridAction = configuration.action(at: point, size: bounds.size).rawValue
+        let gridAction = configuration.action(at: point, size: bounds.size)
 
         switch gridAction {
-        case 1:
+        case .menu:
             pageDelegate?.pageContainerDidTapCenter(self)
-        case 2:
+        case .previous:
             pageDelegate?.pageContainerDidBeginUserNavigation(self)
             gotoPreviousPage(animated: animateTapTurn())
-        case 3:
+        case .next:
             pageDelegate?.pageContainerDidBeginUserNavigation(self)
             gotoNextPage(animated: animateTapTurn())
-        default:
+        case .none:
             break
         }
     }
@@ -489,7 +503,11 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         // 插图自带点按手势，但仍允许从图上滑动翻页。
-        if gestureRecognizer === zoneTapGesture, touch.view is ReaderPublicationMediaView { return false }
+        if gestureRecognizer === zoneTapGesture {
+            guard let touched = touch.view, let surface = gestureRecognizer.view,
+                  touched === surface || touched.isDescendant(of: view) else { return false }
+            if touched is ReaderPublicationMediaView { return false }
+        }
         return !ReaderInlineMedia.isControlTouch(touch) && !(currentVisiblePageVC?.isMenuTouch(touch) ?? false)
     }
 
@@ -636,6 +654,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         reason: ReaderPositionChangeReason = .chapterChange
     ) {
         if isTransitionBusy {
+            animatedTurn = nil
             pendingChapter = ChapterPresentation(models: models, chapterIndex: chapterIndex,
                                                  pageIndex: initialPageIndex, animated: animated, reason: reason)
             pendingNavigation = nil
@@ -672,6 +691,10 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     private var isAnimatingTransition: Bool = false
     private var programmaticTransition: Bool = false
+    /// An animated setViewControllers has its own pan recognizers. The host
+    /// accepts a second tap directly until UIKit releases the moving pages.
+    private(set) var isAnimatingPagePresentation = false
+    private var animatedTurn: (chapter: Int, page: Int, step: Int)?
     private var transitionID: UInt64 = 0
     private var drainScheduled = false
     private struct ChapterPresentation {
@@ -734,16 +757,28 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         transitionID &+= 1
         isAnimatingTransition = false
         programmaticTransition = false
+        isAnimatingPagePresentation = false
         waterRipple?.reset()
         if turnPageType == Self.lightWipeTurnPageType {
             lightWipeCoordinator.resetAll(in: horizontalScrollView)
         }
         // UIKit 可能已经换上了新页、只是没回调：以屏幕上实际那一页为准。
         if let model = currentVisiblePageVC?.pageModel {
+            recoverInterruptedTurn(on: model)
             promoteChapterIfNeeded(to: model.chapterIndex, pageIndex: model.pageIndex)
             reportPositionUnlessSuperseded(reason: activeTransitionReason)
         }
+        animatedTurn = nil
         schedulePendingPresentation()
+    }
+
+    /// A tap that started an animation is not in pendingTurns. If UIKit
+    /// cancelled before moving off the original page, count that tap too.
+    /// The replay is nonanimated and therefore cannot schedule another replay.
+    private func recoverInterruptedTurn(on visible: MTSKPageViewModel) {
+        guard let turn = animatedTurn, turn.chapter == visible.chapterIndex,
+              turn.page == visible.pageIndex else { return }
+        pendingTurns += turn.step
     }
 
     /// 手指还在拖、或页面还在惯性滚动：这不是卡住，是用户在慢慢翻。
@@ -764,6 +799,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     private func finishProgrammaticTransition(_ id: UInt64) {
         guard programmaticTransition, transitionID == id else { return }
         programmaticTransition = false
+        animatedTurn = nil
+        isAnimatingPagePresentation = false
         isAnimatingTransition = false
         disarmTransitionWatchdog()
         schedulePendingPresentation()
@@ -856,6 +893,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     private var pendingSpeakingRightRange: NSRange?
 
     public func gotoPage(at index: Int, animated: Bool) {
+        animatedTurn = nil
         pendingTurns = 0
         if isTransitionBusy { pendingHighlight = nil }
         pendingSpeakingPageIndex = nil
@@ -888,7 +926,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         autoFollow: Bool,
         animated: Bool
     ) {
-        if autoFollow { pendingTurns = 0 }
+        if autoFollow { animatedTurn = nil; pendingTurns = 0 }
         if isTransitionBusy {
             let value = SpeechPresentation(pageIndex: pageIndex, left: left, right: right,
                                            autoFollow: autoFollow, animated: animated)
@@ -1019,6 +1057,10 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             }
         }
 
+        isAnimatingPagePresentation = safeAnimated
+        if safeAnimated, reason == .userNavigation, let origin = currentVisiblePageVC?.pageModel {
+            animatedTurn = (origin.chapterIndex, origin.pageIndex, direction == .forward ? 1 : -1)
+        }
         setViewControllers(viewControllersToShow, direction: direction, animated: safeAnimated) { [weak self] completed in
             guard let self, self.programmaticTransition, self.transitionID == id else { return }
             defer {
@@ -1038,6 +1080,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                 // next tap starts one page ahead and the following position report
                 // makes the reader jump back.
                 if let visible = self.currentVisiblePageVC?.pageModel {
+                    self.recoverInterruptedTurn(on: visible)
                     self.promoteChapterIfNeeded(to: visible.chapterIndex, pageIndex: visible.pageIndex)
                     self.reportPositionUnlessSuperseded(reason: reason)
                 }

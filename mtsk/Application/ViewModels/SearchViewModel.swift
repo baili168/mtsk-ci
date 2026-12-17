@@ -96,8 +96,10 @@ final class SearchViewModel: ObservableObject {
         guard isCurrentSearchSession(sessionID) else { return }
         targetSourceCount = count
     }
-    /// 对标安卓 bookshelf: MutableSet<String> — 存储书架匹配键（name-author / name / detailUrl）
+    /// A title alone or an unscoped relative URL is not a book identity.
     @Published private(set) var bookshelfKeys: Set<String> = []
+    @Published private var switchedBooks: [String: SearchBookItem] = [:]
+    private var switchedBooksRequest = UUID()
     /// 对标安卓空结果自动扩范围建议
     @Published private(set) var emptySuggestion: SearchEmptySuggestion?
     /// Latest session diagnostic line (mirrored to the log): session, scope,
@@ -739,6 +741,23 @@ final class SearchViewModel: ObservableObject {
         }
     }
 
+    func refreshSwitchedBooks(in database: Database) async {
+        let request = UUID()
+        switchedBooksRequest = request
+        guard let items = try? await database.searchSourceSwitches(), !Task.isCancelled,
+              switchedBooksRequest == request, switchedBooks != items else { return }
+        switchedBooks = items
+    }
+
+    /// Only the aggregate result follows an explicit source migration. A user
+    /// choosing an individual origin can still open A after switching to B.
+    func preferredResult(_ item: SearchBookItem) -> SearchBookItem {
+        guard !isScopedToSource, scope.singleSourceID == nil,
+              let target = switchedBooks[item.id], target.searchResultID == item.searchResultID else { return item }
+        let preferred = rawItems.first { $0.id == target.id && $0.searchResultID == item.searchResultID } ?? target
+        return preferred.withOrigins(item.origins.contains(target.sourceID) ? item.origins : item.origins + [target.sourceID])
+    }
+
     /// 获取多来源书籍的原始候选条目列表
     func originCandidates(for item: SearchBookItem) -> [SearchBookItem] {
         let targetName = item.bookName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -757,6 +776,7 @@ final class SearchViewModel: ObservableObject {
                 unique.append(candidate)
             }
         }
+        if seen.insert(item.sourceID).inserted { unique.append(item) }
         return sortedSearchOrigins(unique)
     }
 
@@ -788,34 +808,25 @@ final class SearchViewModel: ObservableObject {
 
     // MARK: - Bookshelf Status（对标安卓 SearchViewModel.isInBookShelf / bookshelf set）
 
-    /// 从书架数据更新匹配键集合（对标安卓 init 块：bookDao.flowAll → bookshelf keys）
+    /// Match merged rows by title and author; when the author is missing,
+    /// only the same source and book ID are reliable.
     func updateBookshelfKeys(from books: [BookshelfItemViewData]) {
         var keys = Set<String>()
         for book in books {
             let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
             // 用户改过书名后，搜索结果里的原书名仍要能识别为“已在书架”。
             for title in Set([book.title, book.originalTitle ?? book.title]) {
-                keys.insert(author.isEmpty || author == "未知作者" ? title : "\(title)-\(author)")
-                keys.insert(title)
+                if !author.isEmpty && author != "未知作者" {
+                    keys.insert(SearchBookIdentity.key(name: title, author: author))
+                }
             }
-            if let url = book.detailURL, !url.isEmpty {
-                keys.insert(url)
-            }
+            keys.insert("id:\(book.bookID)")
         }
         bookshelfKeys = keys
     }
 
-    /// 对标安卓 SearchViewModel.isInBookShelf(book):
-    /// ```kotlin
-    /// val key = if (author.isNotBlank()) "$name-$author" else name
-    /// return bookshelf.contains(key) || bookshelf.contains(bookUrl)
-    /// ```
     func isInBookshelf(_ item: SearchBookItem) -> Bool {
-        let author = (item.author ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let nameAuthor = author.isEmpty ? item.bookName : "\(item.bookName)-\(author)"
-        return bookshelfKeys.contains(nameAuthor)
-            || bookshelfKeys.contains(item.bookName)
-            || bookshelfKeys.contains(item.detailUrl)
+        bookshelfKeys.contains(item.searchResultID) || bookshelfKeys.contains("id:\(item.id)")
     }
 
     // MARK: - Empty Result Auto-Expansion（对标安卓 SearchActivity.onSearchFinish alert）

@@ -7,6 +7,35 @@
 
 import CoreGraphics
 import Foundation
+import Combine
+
+/// Published synchronously after the caller installs a successful switch. Reuse
+/// the already prepared catalog, including for a reader covering a catalog sheet.
+struct AppliedBookSourceSwitch: Sendable {
+    let previousBookID: String
+    let prepared: PreparedSourceSwitch
+    let catalog: ChapterCatalogSnapshot
+    let progress: ReadingProgressEntry?
+    let extra: BookExtraEntry?
+
+    @MainActor static let changes = PassthroughSubject<AppliedBookSourceSwitch, Never>()
+
+    @MainActor static func publish(previousBookID: String, prepared: PreparedSourceSwitch,
+                                   catalog: ChapterCatalogSnapshot, progress: ReadingProgressEntry?, extra: BookExtraEntry?) {
+        guard !previousBookID.isEmpty, previousBookID != prepared.targetBookID else { return }
+        changes.send(Self(previousBookID: previousBookID, prepared: prepared, catalog: catalog, progress: progress, extra: extra))
+    }
+}
+
+extension PreparedSourceSwitch {
+    func searchItem(sourceType: String) -> SearchBookItem {
+        let detail = targetDetail
+        return SearchBookItem(sourceID: targetSourceID, sourceName: detail.sourceName, sourceType: sourceType,
+            weight: 0, bookName: detail.displayTitle, author: detail.author, detailUrl: targetDetailURL,
+            url: detail.url, cover: detail.cover, desc: detail.desc, category: detail.category,
+            status: detail.status, lastChapterTitle: detail.lastChapterTitle, wordCount: nil, infoHtml: detail.infoHtml)
+    }
+}
 
 protocol CommitPreparedSourceSwitchUseCaseProtocol: Sendable {
     func execute(request: SourceSwitchCommitRequest) async throws -> SourceSwitchCommitResult

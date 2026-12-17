@@ -21,7 +21,8 @@ struct InkDetailReadingProgress: View {
                     .foregroundStyle(InkPaper.inkSecondary)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("阅读进度 \(Int((fraction * 100).rounded()))%")
+            .accessibilityLabel("阅读进度 \(Int((fraction * 100).rounded()))%，阅读至：\(progress?.chapterTitle ?? "")")
+            .accessibilityIdentifier("detail.readingProgress")
         } else if let position = InkDetailProgressPosition.resolve(progress, in: list.catalogSnapshot) {
             let fraction = position.fraction
             HStack(spacing: 14) {
@@ -39,7 +40,8 @@ struct InkDetailReadingProgress: View {
             }
             .padding(.horizontal, 4)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("阅读进度 \(Int((fraction * 100).rounded()))%")
+            .accessibilityLabel("阅读进度 \(Int((fraction * 100).rounded()))%，阅读至：\(progress?.chapterTitle ?? "")")
+            .accessibilityIdentifier("detail.readingProgress")
         }
     }
 }

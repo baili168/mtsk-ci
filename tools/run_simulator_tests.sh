@@ -33,7 +33,7 @@ case "$MODE" in
            -only-testing:mtskTests/BackupIdentityTests -only-testing:mtskTests/StrictSourceBackupTests
            -only-testing:mtskUITests/BackupPickerSmokeTests
            -only-testing:mtskTests/ChapterBodyTitleTests -only-testing:mtskTests/ThemeLoginStatusTests
-           -only-testing:mtskTests/ReaderRapidTurnTests -only-testing:mtskTests/ReaderZoneTapTests
+           -only-testing:mtskTests/ReaderRapidTurnTests -only-testing:mtskTests/ReaderZoneTapTests -only-testing:mtskUITests/ReaderRapidTapUITests
            -only-testing:mtskTests/ReaderPageTurnPolicyTests
            -only-testing:mtskTests/ReaderIssueCatalogTests -only-testing:mtskUITests/ReaderIssueCatalogUITests
            -only-testing:mtskTests/ReaderSourceSwitchTests -only-testing:mtskUITests/ReaderSourceSwitchUITests
