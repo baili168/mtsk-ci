@@ -908,6 +908,31 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
+    /// A manual check remains available for paused feeds. It records status only;
+    /// never carry a checked proposal into the shared import or edit sheets.
+    func checkSubscriptionInPlace(_ feed: SourceSubscription) async {
+        guard !Task.isCancelled, !isUpdatingSubscriptions, !isImporting, importPreview == nil else { return }
+        clearFeedback()
+        do {
+            let batch = try await checkSubscription(feed)
+            guard !Task.isCancelled else { return }
+            let missing = max(0, feed.members.count - batch.preview.items.count)
+            let count = batch.preview.updateCount
+            if missing > 0 {
+                presentWarning("可更新 \(count) 个，\(missing) 个书源未唯一匹配，已保留原规则。")
+            } else if count > 0 {
+                presentSuccess("发现 \(count) 个书源可更新，左滑点「更新」可预览并确认。")
+            } else {
+                presentSuccess("该订阅已是最新版本。")
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            presentFailure((error as? ReaderError)?.errorDescription ?? "检查订阅失败，请检查链接和网络后重试。")
+        }
+    }
+
     private func applyCheckedSubscription(_ batch: SourceBatchImport, feed: SourceSubscription) async throws -> SourceBatchImport.UpdateSummary {
         let result: SourceBatchImport.UpdateSummary
         do { result = try await batch.applyUpdate(for: feed, using: importSourcesUseCase) }

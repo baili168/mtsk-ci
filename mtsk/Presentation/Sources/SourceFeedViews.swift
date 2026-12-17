@@ -57,6 +57,8 @@ struct SourceFeedList: View {
     @ObservedObject var library: SourceLibraryViewModel
     let onAdd: () -> Void
     let onOpen: (SourceFeedRequest) -> Void
+    let onCheck: (SourceSubscription) -> Void
+    let onRefresh: @MainActor () async -> Void
     @State private var query = ""
     @State private var appliedQuery = ""
     @State private var filter = FeedFilter.all
@@ -78,32 +80,35 @@ struct SourceFeedList: View {
                                    options: FeedFilter.allCases.map { ($0, $0.rawValue) },
                                    identifier: "source.feeds.filter") { EmptyView() }
                 let groups = groupedFeeds
-                if groups.isEmpty {
-                    Text("没有匹配的订阅").foregroundStyle(.secondary).padding()
-                    Spacer()
-                } else {
-                    List {
-                        ForEach(FeedGroup.allCases, id: \.self) { group in
-                            if let feeds = groups[group] {
-                                Section {
-                                    ForEach(feeds) { feed in row(feed) }
-                                } header: {
-                                    Text("\(group.rawValue) · \(feeds.count)")
-                                        .appFont(size: 13, weight: ink ? .semibold : .regular)
-                                        .foregroundStyle(InkPaper.secondaryStyle)
-                                        .padding(.horizontal, 16)
-                                        .frame(maxWidth: .infinity, minHeight: SiteManagerTableMetrics.headerHeight(ink: ink), alignment: .leading)
-                                        .background(InkPaper.groupedCanvas)
-                                        .listRowInsets(EdgeInsets())
-                                        .accessibilityAddTraits(.isHeader)
-                                }
+                // Keep a refreshable list even when the current filter hides every feed.
+                List {
+                    if groups.isEmpty {
+                        Text("没有匹配的订阅").foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding()
+                            .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                            .accessibilityIdentifier("source.feeds.noMatches")
+                    }
+                    ForEach(FeedGroup.allCases, id: \.self) { group in
+                        if let feeds = groups[group] {
+                            Section {
+                                ForEach(feeds) { feed in row(feed) }
+                            } header: {
+                                Text("\(group.rawValue) · \(feeds.count)")
+                                    .appFont(size: 13, weight: ink ? .semibold : .regular)
+                                    .foregroundStyle(InkPaper.secondaryStyle)
+                                    .padding(.horizontal, 16)
+                                    .frame(maxWidth: .infinity, minHeight: SiteManagerTableMetrics.headerHeight(ink: ink), alignment: .leading)
+                                    .background(InkPaper.groupedCanvas)
+                                    .listRowInsets(EdgeInsets())
+                                    .accessibilityAddTraits(.isHeader)
                             }
                         }
                     }
-                    .listStyle(.plain)
-                    .inkScrollBackground()
-                    .scrollDismissesKeyboard(.interactively)
                 }
+                .listStyle(.plain)
+                .inkScrollBackground()
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable { await onRefresh() }
             }
         }
         .appReadableListWidth()
@@ -134,7 +139,8 @@ struct SourceFeedList: View {
     }
 
     private func row(_ feed: SourceSubscription) -> some View {
-        let action = feed.lastError != nil ? "重试" : (feed.availableUpdates ?? 0) > 0 ? "更新" : "检查"
+        let hasUpdate = feed.listGroup == .updates
+        let action = feed.lastError != nil ? "重试" : hasUpdate ? "更新" : "检查"
         let tint = feed.lastError != nil ? AppPalette.warning : AppPalette.selectionAccent
         let open = { onOpen(SourceFeedRequest(feed: feed)) }
         return HStack(spacing: 8) {
@@ -169,7 +175,15 @@ struct SourceFeedList: View {
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowBackground(ink ? InkPaper.canvas : Color(uiColor: .systemBackground))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(action) { onOpen(.init(feed: feed, quick: true)) }
+            Button(action) {
+                guard !busy else { return }
+                if hasUpdate {
+                    // Re-fetch the proposal; only an explicit confirmation may commit it.
+                    onOpen(.init(feed: feed, quick: true))
+                } else {
+                    onCheck(feed)
+                }
+            }
                 .tint(tint).disabled(busy)
                 .accessibilityIdentifier("source.subscription.update")
         }

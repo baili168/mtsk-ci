@@ -74,7 +74,11 @@ struct SiteManagerReplicaView: View {
                 }
                 if showingSubscriptions {
                     SourceFeedList(library: viewModel, onAdd: { isImportPresented = true },
-                                   onOpen: { feedRequest = $0 })
+                                   onOpen: { feedRequest = $0 },
+                                   onCheck: { startSubscriptionCheck($0) },
+                                   onRefresh: {
+                                       if let task = startSubscriptionCheck() { await task.value }
+                                   })
                 } else {
                     sourceList(snapshot, linked: linked)
                 }
@@ -381,6 +385,21 @@ struct SiteManagerReplicaView: View {
             + "每次搜索仍要等它们超时。禁用后可随时在「禁用」里重新启用。"
     }
 
+    /// Swipe, menu and pull share one cancellable operation. A nil selection
+    /// always queries the enabled subscriptions in storage, never the visible rows.
+    @discardableResult
+    private func startSubscriptionCheck(_ feed: SourceSubscription? = nil) -> Task<Void, Never>? {
+        guard checkingSubscriptions == nil, canStartSourceOperation, feedRequest == nil,
+              !isImportPresented, !Task.isCancelled else { return nil }
+        let task = Task { @MainActor in
+            defer { checkingSubscriptions = nil }
+            if let feed { await viewModel.checkSubscriptionInPlace(feed) }
+            else { await viewModel.checkAllSubscriptions() }
+        }
+        checkingSubscriptions = task
+        return task
+    }
+
     @ViewBuilder
     private var subscriptionMenu: some View {
         let canRunBatch = canStartSourceOperation && viewModel.subscriptionFeeds.contains(where: \.isEnabled)
@@ -389,13 +408,7 @@ struct SiteManagerReplicaView: View {
                 Label("停止检查", systemImage: "stop.circle")
             }.accessibilityIdentifier("source.feeds.stopCheck")
         } else {
-            Button {
-                guard checkingSubscriptions == nil, canStartSourceOperation else { return }
-                checkingSubscriptions = Task {
-                    await viewModel.checkAllSubscriptions()
-                    checkingSubscriptions = nil
-                }
-            } label: {
+            Button { startSubscriptionCheck() } label: {
                 Label("检查全部订阅", systemImage: "arrow.clockwise")
             }
             .disabled(!canRunBatch)

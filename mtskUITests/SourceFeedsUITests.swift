@@ -91,10 +91,9 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertFalse(swipeAction.exists && swipeAction.isHittable)
         entry.swipeLeft()
         ready(swipeAction, "左滑检查").tap()
-        let message = app.staticTexts["source.feed.message"].firstMatch
-        XCTAssertTrue(message.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(message.label.contains("已是最新"), message.label)
-        button("source.feed.close")
+        let status = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "已是最新")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.buttons["source.feed.close"].exists, "检查应只刷新列表，不打开订阅详情")
         expectSwitch("0")
         button("我的书源")
         XCTAssertTrue(installed.waitForExistence(timeout: 15))
@@ -159,6 +158,22 @@ final class SourceFeedsUITests: XCTestCase {
         }
         button("source.feed.validate")
         button("source.feed.save")
+        // Both feeds start unchecked. Pulling the empty filtered list must still
+        // inspect the hidden subscriptions, without applying either set of rules.
+        button("可更新")
+        let empty = app.descendants(matching: .any)["source.feeds.noMatches"].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 12), app.debugDescription)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.43))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.91))
+        start.press(forDuration: 0.12, thenDragTo: end)
+        let match = app.buttons["source.subscription.open"].firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 18), app.debugDescription)
+        XCTAssertTrue(empty.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(app.buttons.matching(identifier: "source.subscription.open").count, 1)
+        XCTAssertFalse(app.buttons["source.feed.close"].exists, "下拉检查不能跳转到详情")
+        button("全部")
+        let latest = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "已是最新")).firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 12), "原订阅乙也应完成检查")
         button("我的书源")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         XCTAssertTrue(first.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "订阅甲")).firstMatch.exists)

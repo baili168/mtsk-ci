@@ -639,6 +639,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             pendingChapter = ChapterPresentation(models: models, chapterIndex: chapterIndex,
                                                  pageIndex: initialPageIndex, animated: animated, reason: reason)
             pendingNavigation = nil
+            pendingTurns = 0
             pendingHighlight = nil
             return
         }
@@ -689,13 +690,14 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     }
     private enum NavigationRequest {
         case page(Int, Bool)
-        case previous(Bool)
-        case next(Bool)
         case speech(SpeechPresentation)
     }
     private var pendingChapter: ChapterPresentation?
     private var pendingAdjacentPages: [Int: [MTSKPageViewModel]]?
     private var pendingNavigation: NavigationRequest?
+    // Relative taps are not absolute seeks. Keep the net distance while UIKit
+    // owns the transition, then resolve it against the page that actually won.
+    private var pendingTurns = 0
     private var pendingHighlight: SpeechPresentation?
     private var lastTapTurnUptime: TimeInterval?
     private var needsPositionReport = false
@@ -737,8 +739,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             lightWipeCoordinator.resetAll(in: horizontalScrollView)
         }
         // UIKit 可能已经换上了新页、只是没回调：以屏幕上实际那一页为准。
-        if let model = currentVisiblePageVC?.pageModel,
-           model.chapterIndex != currentChapterIndex || model.pageIndex != currentPageIndex {
+        if let model = currentVisiblePageVC?.pageModel {
             promoteChapterIfNeeded(to: model.chapterIndex, pageIndex: model.pageIndex)
             reportPositionUnlessSuperseded(reason: activeTransitionReason)
         }
@@ -770,7 +771,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     private func schedulePendingPresentation() {
         guard !isTransitionBusy else { return }
-        guard pendingChapter != nil || pendingAdjacentPages != nil || pendingNavigation != nil ||
+        guard pendingChapter != nil || pendingAdjacentPages != nil || pendingNavigation != nil || pendingTurns != 0 || needsPositionReport ||
                 pendingHighlight != nil || needsAdjacentBoundaryRefresh else { return }
         drainScheduled = true
         // UIKit must finish unwinding its delegate/completion before another bind.
@@ -792,11 +793,13 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             if let navigation = self.pendingNavigation {
                 self.pendingNavigation = nil
                 switch navigation {
-                case let .page(index, animated): self.gotoPage(at: index, animated: animated)
-                case let .previous(animated): self.gotoPreviousPage(animated: animated)
-                case let .next(animated): self.gotoNextPage(animated: animated)
+                case let .page(index, animated): self.gotoPageInternal(at: index, animated: animated)
                 case let .speech(value): self.applySpeechPresentation(value)
                 }
+                if self.isTransitionBusy { return }
+            }
+            if self.pendingTurns != 0 {
+                self.drainTapTurns()
                 if self.isTransitionBusy { return }
             }
             if let highlight = self.pendingHighlight {
@@ -817,6 +820,28 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                              autoFollow: value.autoFollow, animated: value.animated)
     }
 
+    private func drainTapTurns() {
+        guard !currentChapterPageModels.isEmpty else { pendingTurns = 0; return }
+        pendingSpeakingPageIndex = nil
+        pendingSpeakingLeftRange = nil
+        pendingSpeakingRightRange = nil
+        let step = pendingTurns > 0 ? 1 : -1
+        let remaining = step > 0 ? currentChapterPageModels.count - 1 - currentPageIndex : currentPageIndex
+        if remaining > 0 {
+            // Collapse a burst inside one chapter; do not play an animation backlog.
+            let delta = min(abs(pendingTurns), remaining) * step
+            pendingTurns -= delta
+            gotoPageInternal(at: currentPageIndex + delta, animated: false, reason: .userNavigation)
+        } else {
+            // Cross prepared chapters one at a time so the host can promote their
+            // identity. A cold boundary sends exactly one load, never skips a chapter.
+            if adjacentChapterPageModels[currentChapterIndex + step]?.isEmpty == false {
+                pendingTurns -= step
+            } else { pendingTurns = 0 }
+            if step > 0 { gotoNextPage(animated: false) } else { gotoPreviousPage(animated: false) }
+        }
+    }
+
     private func reportPositionUnlessSuperseded(reason: ReaderPositionChangeReason) {
         if pendingChapter != nil || pendingNavigation != nil {
             needsPositionReport = true
@@ -831,6 +856,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     private var pendingSpeakingRightRange: NSRange?
 
     public func gotoPage(at index: Int, animated: Bool) {
+        pendingTurns = 0
         if isTransitionBusy { pendingHighlight = nil }
         pendingSpeakingPageIndex = nil
         pendingSpeakingLeftRange = nil
@@ -862,6 +888,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         autoFollow: Bool,
         animated: Bool
     ) {
+        if autoFollow { pendingTurns = 0 }
         if isTransitionBusy {
             let value = SpeechPresentation(pageIndex: pageIndex, left: left, right: right,
                                            autoFollow: autoFollow, animated: animated)
@@ -898,14 +925,15 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     }
 
     public func gotoPreviousPage(animated: Bool? = nil) {
+        pendingSpeakingPageIndex = nil
         if isTransitionBusy { pendingHighlight = nil }
         let resolvedAnimation = animated ?? pageTurnAnimationEnabled
         if isTransitionBusy {
-            pendingNavigation = .previous(resolvedAnimation)
+            pendingTurns -= 1
             return
         }
         if currentPageIndex > 0 {
-            gotoPage(at: currentPageIndex - 1, animated: resolvedAnimation)
+            gotoPageInternal(at: currentPageIndex - 1, animated: resolvedAnimation, reason: .userNavigation)
         } else if let prevPages = adjacentChapterPageModels[currentChapterIndex - 1], !prevPages.isEmpty {
             let targetModel = prevPages[prevPages.count - 1]
             let pageVC = dequeueIdlePageVC()
@@ -926,14 +954,15 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     }
 
     public func gotoNextPage(animated: Bool? = nil) {
+        pendingSpeakingPageIndex = nil
         if isTransitionBusy { pendingHighlight = nil }
         let resolvedAnimation = animated ?? pageTurnAnimationEnabled
         if isTransitionBusy {
-            pendingNavigation = .next(resolvedAnimation)
+            pendingTurns += 1
             return
         }
         if currentPageIndex < currentChapterPageModels.count - 1 {
-            gotoPage(at: currentPageIndex + 1, animated: resolvedAnimation)
+            gotoPageInternal(at: currentPageIndex + 1, animated: resolvedAnimation, reason: .userNavigation)
         } else if let nextPages = adjacentChapterPageModels[currentChapterIndex + 1], !nextPages.isEmpty {
             let targetModel = nextPages[0]
             let pageVC = dequeueIdlePageVC()
@@ -1008,9 +1037,9 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                 // Keep the index tied to the page actually on screen; otherwise the
                 // next tap starts one page ahead and the following position report
                 // makes the reader jump back.
-                if let visible = self.currentVisiblePageVC?.pageModel,
-                   visible.chapterIndex == self.currentChapterIndex {
-                    self.currentPageIndex = visible.pageIndex
+                if let visible = self.currentVisiblePageVC?.pageModel {
+                    self.promoteChapterIfNeeded(to: visible.chapterIndex, pageIndex: visible.pageIndex)
+                    self.reportPositionUnlessSuperseded(reason: reason)
                 }
                 return
             }

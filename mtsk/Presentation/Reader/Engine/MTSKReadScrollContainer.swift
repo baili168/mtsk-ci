@@ -709,6 +709,8 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         performTapAction(configuration.action(at: point, size: bounds.size))
     }
 
+    private var tapTargetY: CGFloat?
+
     func performTapAction(_ action: ReaderTapZoneConfiguration.Action) {
         if action == .menu {
             scrollDelegate?.scrollContainerDidTapCenter(self)
@@ -718,7 +720,13 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         scrollDelegate?.scrollContainerDidBeginUserNavigation(self)
         let minY = -tableView.adjustedContentInset.top
         let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
-        let current = tableView.contentOffset.y
+        let inFlight = tapTargetY != nil
+        let current = min(max(tapTargetY ?? tableView.contentOffset.y, minY), maxY)
+        if inFlight {
+            // A second tap must not start from the first animation's old frame.
+            tapTargetY = nil
+            tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: current), animated: false)
+        }
         if action == .previous, current <= minY + 1 {
             scrollDelegate?.scrollContainerRequestPreviousChapter(self)
         } else if action == .next, current >= maxY - 1 {
@@ -727,11 +735,19 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             let distance = max(44, tableView.bounds.height - tableView.adjustedContentInset.top
                 - tableView.adjustedContentInset.bottom - 44)
             let target = min(max(current + (action == .previous ? -distance : distance), minY), maxY)
-            tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: target), animated: true)
+            let animate = !inFlight && !UIAccessibility.isReduceMotionEnabled && tableView.window != nil
+            tapTargetY = animate ? target : nil
+            tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: target), animated: animate)
+            if !animate { scrollViewDidEndScrollingAnimation(tableView) }
         }
     }
 
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        tapTargetY = nil
+    }
+
     public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        tapTargetY = nil
         flushDeferredChapterSyncIfNeeded()
         scrollDelegate?.scrollContainerDidEndScrolling(self)
     }
@@ -774,6 +790,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     public func setChapters(_ chapters: [ChapterSlice], scrollToChapter: Int = 0,
                             initialPage: Int = 0, initialTextOffset: Int? = nil,
                             initialHeaderOffset: CGFloat? = nil) {
+        tapTargetY = nil
         isUpdatingChapters = true
         defer { isUpdatingChapters = false }
         self.chapters = chapters
@@ -881,6 +898,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         }
 
         UIView.performWithoutAnimation {
+            tapTargetY = nil
             self.chapters = newChapters
             tableView.reloadData()
             tableView.layoutIfNeeded()
@@ -1136,6 +1154,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     public func scrollToPage(_ pageIndex: Int, animated: Bool) {
+        tapTargetY = nil
         guard !chapters.isEmpty else { return }
         let section = chapters.firstIndex(where: { $0.chapterIndex == currentChapterIndex }) ?? 0
         guard chapters.indices.contains(section), !chapters[section].slices.isEmpty else { return }

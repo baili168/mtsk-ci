@@ -21,6 +21,8 @@ case "$MODE" in
            -only-testing:mtskTests/BackupIdentityTests -only-testing:mtskTests/StrictSourceBackupTests
            -only-testing:mtskUITests/BackupPickerSmokeTests
            -only-testing:mtskTests/ChapterBodyTitleTests -only-testing:mtskTests/ThemeLoginStatusTests
+           -only-testing:mtskTests/ReaderRapidTurnTests -only-testing:mtskTests/ReaderZoneTapTests
+           -only-testing:mtskTests/ReaderPageTurnPolicyTests
            -only-testing:mtskTests/ReaderSourceSwitchTests -only-testing:mtskUITests/ReaderSourceSwitchUITests
            -only-testing:mtskTests/ReaderSourceCompatibilityTests -only-testing:mtskUITests/CatalogShareImportUITests
            -only-testing:mtskTests/SourceSubscriptionTests -only-testing:mtskTests/SourceBatchImportTests

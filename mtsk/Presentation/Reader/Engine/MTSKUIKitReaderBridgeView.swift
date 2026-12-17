@@ -470,6 +470,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         /// 滚动模式没有单页上报，改由 didCompletePagination 清。
         var awaitingInitialPageReport = false
         var pendingReportedPage: Int?
+        private var pageReportSequence: UInt64 = 0
         var requestedPage: Int
 
         init(_ parent: MTSKUIKitReaderBridgeView) {
@@ -493,12 +494,18 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
             let generation = presentationGeneration
             let layoutRevision = host.layoutRevision
             let reportedTextOffset = host.currentVisibleSourceUTF16Range?.location ?? 0
+            pageReportSequence &+= 1
+            let sequence = pageReportSequence
             pendingReportedPage = pageIndex
             DispatchQueue.main.async {
+                guard self.pageReportSequence == sequence else { return }
+                self.pendingReportedPage = nil
                 guard self.presentationGeneration == generation, host.layoutRevision == layoutRevision else { return }
                 self.reportedLayoutRevision = layoutRevision
                 self.awaitingInitialPageReport = false
-                self.pendingReportedPage = nil
+                // The binding is acknowledging this page, not asking UIKit to seek
+                // back to it while a subsequent tap is already being presented.
+                self.requestedPage = pageIndex
                 if self.parent.currentPage != pageIndex {
                     self.parent.currentPage = pageIndex
                 }
