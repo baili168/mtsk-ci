@@ -2,6 +2,10 @@ import Foundation
 import Combine
 import LibArchiveKit
 
+extension Notification.Name {
+    static let portableBackupDidRestore = Notification.Name("portableBackupDidRestore")
+}
+
 struct LocalBackupRecord: Identifiable, Equatable, Sendable {
     let id: String
     let url: URL
@@ -134,8 +138,9 @@ final class LocalBackupController: ObservableObject {
         try begin()
         defer { isWorking = false }
         clearPrepared()
-        guard url.isFileURL, url.pathExtension.lowercased() == LocalBackupArchive.fileExtension else {
-            let reason = "请选取“导出到文件”生成的 .mtskfull 完整备份。分类备份请在“分类备份与 WebDAV”中恢复。"
+        let ext = url.pathExtension.lowercased()
+        guard url.isFileURL, ext == LocalBackupArchive.fileExtension || ext == "mtskbackup" else {
+            let reason = "请选择 .mtskfull 完整备份或 .mtskbackup 全量数据。分类备份请在“分类备份与 WebDAV”中恢复。"
             message = reason
             throw LocalBookArchiveError.invalid(reason)
         }
@@ -155,7 +160,13 @@ final class LocalBackupController: ObservableObject {
                 try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
                 do {
                     let package = try coordinator.coordinate(url) { archive in
-                        try LocalBackupArchive.extract(archive: archive, to: temporary.appendingPathComponent("package", isDirectory: true))
+                        if ext == "mtskbackup" {
+                            // Older data-only exports have no archive. Bound and validate
+                            // their data exactly as a full restore, never as a book source.
+                            let bytes = try ICloudBackupPackage.readBounded(archive, maximumBytes: ICloudBackupPackage.maximumDataBytes)
+                            return try ICloudBackupPackage.create(data: bytes, booksArchive: nil, in: temporary)
+                        }
+                        return try LocalBackupArchive.extract(archive: archive, to: temporary.appendingPathComponent("package", isDirectory: true))
                     }
                     let manifest = try ICloudBackupPackage.validate(package)
                     let bytes = try ICloudBackupPackage.readBounded(package.appendingPathComponent(ICloudBackupPackage.dataName), maximumBytes: ICloudBackupPackage.maximumDataBytes)
@@ -163,7 +174,7 @@ final class LocalBackupController: ObservableObject {
                     guard data.category == nil else { throw LocalBookArchiveError.invalid("请选择完整备份，分类数据请从高级备份恢复。") }
                     let includesBooks = manifest.files[ICloudBackupPackage.booksName] != nil
                     let books = includesBooks ? try Self.validateBooks(package.appendingPathComponent(ICloudBackupPackage.booksName), in: temporary.appendingPathComponent("books-check")) : []
-                    let summary = LocalBackupRestoreSummary(id: UUID(), createdAt: manifest.createdAt,
+                    let summary = LocalBackupRestoreSummary(id: UUID(), createdAt: ext == "mtskbackup" ? data.exportedAt : manifest.createdAt,
                         sourceCount: data.sources.count, shelfCount: data.readingProgress.filter(\.isInBookshelf).count,
                         noteCount: Set(((data.bookData?.annotations ?? []) + (data.localBookAnnotations ?? [])).map(\.id)).count,
                         booksCount: books.count, bookmarkCount: data.bookData?.bookmarks.count ?? 0,
@@ -228,6 +239,7 @@ final class LocalBackupController: ObservableObject {
             }
             message = result
             clearPrepared()
+            NotificationCenter.default.post(name: .portableBackupDidRestore, object: self)
         } catch {
             message = "恢复未完成，已恢复的数据会保留，可重试：\(error.localizedDescription)"
             throw error

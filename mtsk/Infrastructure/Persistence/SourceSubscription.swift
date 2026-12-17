@@ -9,6 +9,8 @@ struct SourceSubscription: Identifiable, Sendable {
 
     let id: UUID
     let feedID: UUID
+    /// Applies to bulk checks and updates only. It never controls a book source's enable flag.
+    let isEnabled: Bool
     var lastCheckedAt: Date? { status.checked }
     var lastUpdatedAt: Date? { status.updated }
     var lastError: String? { status.error }
@@ -32,19 +34,21 @@ struct SourceSubscription: Identifiable, Sendable {
         let status: CheckStatus
     }
 
-    init(address: String, firstName: String, members: [String: String], id: UUID = UUID(), feedID: UUID = UUID()) {
+    init(address: String, firstName: String, members: [String: String], id: UUID = UUID(), feedID: UUID = UUID(),
+         isEnabled: Bool = true) {
         self.address = address
         self.firstName = firstName
         self.members = members
         self.id = id
         self.feedID = feedID
+        self.isEnabled = isEnabled
     }
 
     func scoped(to alias: String) -> SourceSubscription? {
         guard let key = members[alias] else { return nil }
         let snapshot = bindings[alias]
         var copy = SourceSubscription(address: address, firstName: snapshot?.name ?? firstName,
-                                      members: [alias: key], id: id, feedID: feedID)
+                                      members: [alias: key], id: id, feedID: feedID, isEnabled: isEnabled)
         copy.bindings[alias] = snapshot
         copy.isScoped = isScoped || members.count > 1
         copy.status = copy.isScoped ? (snapshot?.status ?? CheckStatus()) : status
@@ -87,14 +91,21 @@ extension Database {
     /// Build 34's flat links have no persistent file ID. Keep them separate;
     /// do not infer ownership for Build 35 from a historical download URL.
     private func ensureSourceSubscriptions() throws {
-        guard try query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_feed_files'").isEmpty else { return }
+        let columns = try query("PRAGMA table_info(source_feeds)")
+        if !columns.isEmpty {
+            // Build 35/36: retain file IDs, bindings and the last successful check.
+            if !columns.contains(where: { $0.string("name") == "enabled" }) {
+                try execute("ALTER TABLE source_feeds ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+            }
+            return
+        }
         if try query("PRAGMA table_info(source_subscriptions)").contains(where: { $0.string("name") == "address" }) {
             try execute("ALTER TABLE source_subscriptions RENAME TO source_subscriptions_b34")
         }
         try execute("""
             CREATE TABLE source_feeds (
                 id TEXT PRIMARY KEY NOT NULL, address TEXT NOT NULL UNIQUE,
-                kind TEXT NOT NULL DEFAULT 'direct'
+                kind TEXT NOT NULL DEFAULT 'direct', enabled INTEGER NOT NULL DEFAULT 1
             )
             """)
         try execute("""
@@ -123,11 +134,12 @@ extension Database {
             // resurrect its old state if the same address is added again later.
             try db.pruneDirectSubscriptions()
             return try db.query("""
-                SELECT s.alias, s.source_name, f.id, f.feed_id, f.address, b.native_key, b.revision,
+                SELECT s.alias, s.source_name, f.id, f.feed_id, f.address, p.enabled, b.native_key, b.revision,
                        f.checked_at, f.updated_at, f.last_error, f.available,
                        b.checked_at AS b_checked_at, b.updated_at AS b_updated_at,
                        b.last_error AS b_last_error, b.available AS b_available
                 FROM source_feed_files f JOIN source_subscriptions b ON b.file_id = f.id
+                JOIN source_feeds p ON p.id = f.feed_id
                 JOIN sources s ON s.id = b.source_id ORDER BY f.address, f.id, s.alias
                 """)
         }
@@ -144,7 +156,8 @@ extension Database {
             }
             let name = row.string("source_name"), alias = row.string("alias")
             if feeds.last?.id != id {
-                var item = SourceSubscription(address: row.string("address"), firstName: name, members: [:], id: id, feedID: feedID)
+                var item = SourceSubscription(address: row.string("address"), firstName: name, members: [:], id: id,
+                                              feedID: feedID, isEnabled: row.integer("enabled") != 0)
                 item.status = status("")
                 feeds.append(item)
             }
@@ -153,6 +166,31 @@ extension Database {
             feeds[index].bindings[alias] = .init(name: name, revision: row.string("revision"), status: status("b_"))
         }
         return feeds
+    }
+
+    func setSourceSubscriptionEnabled(_ feed: SourceSubscription, enabled: Bool) throws {
+        try withTransaction { db in
+            try db.requireMembers(feed)
+            guard feed.isEnabled != enabled else { return }
+            let id = SQLiteValue.text(feed.feedID.uuidString)
+            try db.execute("UPDATE source_feeds SET enabled = ? WHERE id = ?",
+                           bindings: [.integer(enabled ? 1 : 0), id])
+            // Invalidate in-flight checks and commits across all files of this feed,
+            // including a disable → re-enable while the original download is pending.
+            try db.execute("""
+                UPDATE source_subscriptions SET revision = ?
+                WHERE file_id IN (SELECT id FROM source_feed_files WHERE feed_id = ?)
+                """, bindings: [.text(UUID().uuidString), id])
+        }
+    }
+
+    /// A second window can pause a feed while a previous file in the batch downloads.
+    func participatesInSubscriptionBatch(_ feed: SourceSubscription) throws -> Bool {
+        guard feed.isEnabled else { return false }
+        return try !query("""
+            SELECT 1 FROM source_feeds p JOIN source_feed_files f ON f.feed_id = p.id
+            WHERE p.id = ? AND p.enabled = 1 AND f.id = ? AND f.address = ?
+            """, bindings: [.text(feed.feedID.uuidString), .text(feed.id.uuidString), .text(feed.address)]).isEmpty
     }
 
     func removeSourceSubscription(_ subscription: SourceSubscription) throws {

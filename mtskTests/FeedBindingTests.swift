@@ -6,8 +6,7 @@ final class FeedBindingTests: XCTestCase {
     private let first = "https://updates.example/one.json"
     private let second = "https://updates.example/two.json"
 
-    private func store() throws -> Database {
-        let file = "binding-\(UUID().uuidString).sqlite"
+    private func store(file: String = "binding-\(UUID().uuidString).sqlite") throws -> Database {
         let folder = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
             .appendingPathComponent("mtsk", isDirectory: true)
         addTeardownBlock {
@@ -42,6 +41,85 @@ final class FeedBindingTests: XCTestCase {
             XCTFail("Unexpectedly accepted stale or mismatching source", file: file, line: line)
         } catch ReaderError.invalidSource { }
         catch { XCTFail("Unexpected error: \(error)", file: file, line: line) }
+    }
+
+    func testBuild36FeedsDefaultToEnabledAndPersistToggleWithoutTouchingSourcesOrCache() async throws {
+        let file = "binding-migration-\(UUID().uuidString).sqlite"
+        let db = try store(file: file)
+        try await seed(db)
+        // The same three tables and existing ownership as a Build 36 installation.
+        try await db.execute("CREATE TABLE source_feeds(id TEXT PRIMARY KEY NOT NULL, address TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'direct')")
+        try await db.execute("""
+            CREATE TABLE source_feed_files(id TEXT PRIMARY KEY NOT NULL, feed_id TEXT NOT NULL REFERENCES source_feeds(id) ON DELETE CASCADE,
+                remote_key TEXT NOT NULL, address TEXT NOT NULL, checked_at REAL, updated_at REAL, last_error TEXT, available INTEGER,
+                UNIQUE(feed_id, remote_key))
+            """)
+        try await db.execute("""
+            CREATE TABLE source_subscriptions(source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                file_id TEXT NOT NULL REFERENCES source_feed_files(id) ON DELETE CASCADE, native_key TEXT NOT NULL, revision TEXT NOT NULL,
+                checked_at REAL, updated_at REAL, last_error TEXT, available INTEGER)
+            """)
+        let feedID = UUID(), fileID = UUID()
+        try await db.execute("INSERT INTO source_feeds(id,address) VALUES(?,?)", bindings: [.text(feedID.uuidString), .text(first)])
+        try await db.execute("INSERT INTO source_feed_files(id,feed_id,remote_key,address,checked_at,available) VALUES(?,?,'direct',?,25,1)",
+                             bindings: [.text(fileID.uuidString), .text(feedID.uuidString), .text(first)])
+        try await db.execute("INSERT INTO source_subscriptions(source_id,file_id,native_key,revision) VALUES('A',?,'','rev')", bindings: [.text(fileID.uuidString)])
+        try await db.execute("INSERT INTO chapter_cache(id,source_id,chapter_url,raw_content,clean_content,fetched_at) VALUES ('c','A','1','body','body',1)")
+        try await db.execute("INSERT INTO chapter_list_cache(id,source_id,chapter_list_url,chapters_json,fetched_at) VALUES ('l','A','2','[]',1)")
+        let migrated = try await feed(db, first)
+        XCTAssertTrue(migrated.isEnabled)
+        XCTAssertEqual(migrated.id, fileID)
+        XCTAssertEqual(migrated.feedID, feedID)
+        try await db.setSourceSubscriptionEnabled(migrated, enabled: false)
+        let reopened = Database(filename: file)
+        let paused = try await feed(reopened, first)
+        XCTAssertFalse(paused.isEnabled)
+        XCTAssertEqual(paused.members, ["A":""])
+        XCTAssertEqual(paused.availableUpdates, 1)
+        XCTAssertEqual(paused.lastCheckedAt, Date(timeIntervalSince1970: 25))
+        let participating = try await reopened.participatesInSubscriptionBatch(migrated)
+        XCTAssertFalse(participating)
+        try await reopened.rebindSourceSubscription(paused, to: second, members: paused.members)
+        let moved = try await feed(db, second)
+        XCTAssertFalse(moved.isEnabled)
+        try await db.setSourceSubscriptionEnabled(moved, enabled: true)
+        let enabled = try await feed(reopened, second)
+        XCTAssertTrue(enabled.isEnabled)
+        let sources = try await db.query("SELECT id FROM sources WHERE updated_at=2 AND raw_json='{}' AND enable=0")
+        let content = try await db.query("SELECT clean_content FROM chapter_cache WHERE id='c'")
+        let catalog = try await db.query("SELECT id FROM chapter_list_cache WHERE id='l'")
+        XCTAssertEqual(sources.count, 3)
+        XCTAssertEqual(content.first?.string("clean_content"), "body")
+        XCTAssertEqual(catalog.count, 1)
+    }
+
+    @MainActor func testToggleInvalidatesAnOldBatchEvenAfterReenable() async throws {
+        let db = try store()
+        let repository = SQLiteSourceRepository(database: db)
+        let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
+                                            repository: repository, logger: AppLogger(), xbsDecoder: XBSDecoder())
+        let original = Data(#"{"bookSourceName":"源A","bookSourceUrl":"https://books.example/a"}"#.utf8)
+        _ = try await importer.execute(decodedJSON: original, selectedInputAliases: ["源A"], subscription: .subscribe(first))
+        let snapshot = try await feed(db, first)
+        try await db.setSourceSubscriptionEnabled(snapshot, enabled: false)
+        let paused = try await feed(db, first)
+        var calls = 0
+        let summary = await SourceBatchImport.updateAll([paused], using: importer, download: { _ in
+            calls += 1
+            throw URLError(.cannotConnectToHost)
+        }, progress: { _ in })
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(summary.failed, 0)
+        try await db.setSourceSubscriptionEnabled(paused, enabled: true)
+        await expectRejection { try await db.recordSubscriptionCheck(snapshot, available: 1, updated: false, error: nil) }
+        await expectRejection { try await db.setSourceSubscriptionEnabled(snapshot, enabled: false) }
+        let late = Data(#"{"bookSourceName":"过期","bookSourceUrl":"https://books.example/a"}"#.utf8)
+        let rejected = try await importer.execute(decodedJSON: late, selectedInputAliases: ["过期"], subscription: .refresh(snapshot))
+        XCTAssertEqual(rejected.failedCount, 1)
+        let current = try await feed(db, first)
+        XCTAssertTrue(current.isEnabled)
+        XCTAssertEqual(current.firstName, "源A")
+        XCTAssertNil(current.lastCheckedAt)
     }
 
     func testStableFileIdentityWholeMoveSplitAndDetachPreserveRulesAndCache() async throws {

@@ -154,6 +154,48 @@ final class PortableRestoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), Data(text.utf8))
     }
 
+    func testDataOnlyAndFullArchivesCanRestoreIntoAnEmptyListWithoutLocalBooks() async throws {
+        let old = try installation("old-export")
+        try await seed(old)
+        let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
+            repository: old.sources, logger: AppLogger(), xbsDecoder: XBSDecoder())
+        // Synthetic mixed sources only. Large fields exercise the multi-buffer read path.
+        for index in 1...12 {
+            let name = "Fixture-\(index)"
+            let site = "https://site\(index).invalid"
+            let padding = String(repeating: "n", count: 265000)
+            let raw: [String: Any]
+            if index <= 6 {
+                raw = ["sourceName": name, "sourceUrl": site, "searchBook": [:], "fixturePadding": padding]
+            } else {
+                raw = ["bookSourceName": name, "bookSourceUrl": index <= 8 ? "fixture-\(index)" : site, "fixturePadding": padding]
+            }
+            let report = try await importer.execute(rawData: JSONSerialization.data(withJSONObject: raw), fileExtension: "json")
+            XCTAssertEqual(report.importedCount, 1)
+        }
+        let full = try await exportCopy(old, includeBooks: false)
+        let folder = full.deletingLastPathComponent().appendingPathComponent("validated", isDirectory: true)
+        let extracted = try LocalBackupArchive.extract(archive: full, to: folder)
+        let dataOnly = extracted.appendingPathComponent(ICloudBackupPackage.dataName)
+        for url in [full, dataOnly] {
+            let target = try installation("clean")
+            try await target.controller.refresh()
+            XCTAssertTrue(target.controller.records.isEmpty)
+            let summary = try await target.controller.prepareRestore(url: url)
+            XCTAssertEqual(summary.sourceCount, 13)
+            XCTAssertEqual(summary.shelfCount, 1)
+            XCTAssertFalse(summary.includesBooks)
+            let before = try await target.sources.fetchAllForBackup()
+            XCTAssertTrue(before.isEmpty)
+            try await target.controller.confirmRestore()
+            let restored = try await target.sources.fetchAllForBackup()
+            let progress = try await target.progress.fetchAll(limit: 4)
+            XCTAssertEqual(restored.count, 13)
+            XCTAssertEqual(progress.first?.locator?.textOffset, 30)
+            XCTAssertTrue(target.controller.records.isEmpty)
+        }
+    }
+
     func testTruncatedCopyClearsStaleConfirmationAndAllowsRetryAtSameURL() async throws {
         let old = try installation("old")
         let target = try installation("new")

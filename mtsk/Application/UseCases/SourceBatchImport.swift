@@ -291,9 +291,11 @@ struct SourceBatchImport {
     static func updateAll(_ feeds: [SourceSubscription], using importer: ImportSourcesUseCase,
                           download: Download, progress: (String) -> Void) async -> UpdateSummary {
         var result = UpdateSummary()
-        for (index, feed) in feeds.enumerated() {
+        let active = feeds.filter(\.isEnabled)
+        if !feeds.isEmpty && active.isEmpty { progress("全部订阅均已关闭，未发起更新。") }
+        for (index, feed) in active.enumerated() {
             if Task.isCancelled { break }
-            progress("正在更新订阅 \(index + 1)/\(feeds.count)")
+            progress("正在更新订阅 \(index + 1)/\(active.count)")
             do {
                 let batch = try await prepareUpdate(feed, using: importer, download: download, progress: { _ in })
                 let next = try await batch.applyUpdate(for: feed, using: importer)

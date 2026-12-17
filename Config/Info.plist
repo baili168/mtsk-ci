@@ -55,6 +55,19 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>红笺完整备份</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.mantou.mtsk.full-backup</string>
+				<string>com.baili.yy.backup-data</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>香色书源</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -254,6 +267,13 @@
 	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.baili.yy.backup-data</string>
+			<key>UTTypeDescription</key><string>红笺数据备份</string>
+			<key>UTTypeConformsTo</key><array><string>public.json</string><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict><key>public.filename-extension</key><array><string>mtskbackup</string></array></dict>
+		</dict>
 		<dict>
             <key>UTTypeIdentifier</key><string>com.mantou.mtsk.full-backup</string>
             <key>UTTypeDescription</key><string>红笺墨语完整备份</string>

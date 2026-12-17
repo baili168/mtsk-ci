@@ -913,6 +913,10 @@ struct RootView: View {
             if #available(iOS 16.1, *) { ListeningActivityController.shared.foregrounded() }
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .portableBackupDidRestore)) { _ in
+            searchViewModel.loadHistories()
+            Task { await sourceLibraryViewModel.loadSources() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { _ in
             #if !SELF_SIGNED_FULL_ACCESS
             container.readingWidgets?.refresh()
@@ -1617,6 +1621,12 @@ struct RootView: View {
         if url.isFileURL {
             guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
             let access = url.startAccessingSecurityScopedResource()
+            #if SELF_SIGNED_FULL_ACCESS
+            if [LocalBackupArchive.fileExtension, "mtskbackup"].contains(url.pathExtension.lowercased()) {
+                sharedSources.enqueueBackup(url, didAccess: access)
+                return
+            }
+            #endif
             guard let kind = ExternalFileImportKind(fileURL: url) else {
                 if access { url.stopAccessingSecurityScopedResource() }
                 appState.showToast(String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。"))

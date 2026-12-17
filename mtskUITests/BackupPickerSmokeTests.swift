@@ -37,25 +37,38 @@ final class BackupPickerSmokeTests: XCTestCase {
         save.tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(export.waitForExistence(timeout: 8), "Export must keep the local snapshot")
+        // Simulate a fresh installation. Only the sandbox test record is removed,
+        // not the user-selected copy in the system Files provider.
+        tap("local.backup.delete")
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 12))
+        alert.buttons["删除"].firstMatch.tap()
+        let empty = app.staticTexts["local.backup.empty"].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(export.exists)
         // The iOS 16.2 runner has a clean Files provider. Depending on display
         // preferences the extension may be hidden or followed by size and date.
-        tap("local.backup.import")
-        let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", "mtsk-")).firstMatch
-        if !copy.waitForExistence(timeout: 8) {
-            let browse = app.buttons.matching(NSPredicate(format: "label IN %@", ["浏览", "Browse"])).firstMatch
-            if browse.exists && browse.isHittable { browse.tap() }
-            let local = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["我的iPhone", "我的 iPhone", "On My iPhone"])).firstMatch
-            if !copy.exists && local.exists && local.isHittable { local.tap() }
+        func openExternalCopy() {
+            tap("local.backup.import")
+            let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", "mtsk-")).firstMatch
+            if !copy.waitForExistence(timeout: 8) {
+                let browse = app.buttons.matching(NSPredicate(format: "label IN %@", ["浏览", "Browse"])).firstMatch
+                if browse.exists && browse.isHittable { browse.tap() }
+                let local = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["我的iPhone", "我的 iPhone", "On My iPhone"])).firstMatch
+                if !copy.exists && local.exists && local.isHittable { local.tap() }
+            }
+            XCTAssertTrue(copy.waitForExistence(timeout: 20), app.debugDescription)
+            copy.tap()
+            XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForExistence(timeout: 30), app.debugDescription)
         }
-        XCTAssertTrue(copy.waitForExistence(timeout: 20), app.debugDescription)
-        copy.tap()
-        XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForExistence(timeout: 30), app.debugDescription)
+        openExternalCopy()
         tap("local.backup.cancelRestore")
         XCTAssertTrue(app.buttons["local.backup.cancelRestore"].waitForNonExistence(timeout: 8))
-        tap("local.backup.restore")
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        openExternalCopy()
         tap("local.backup.confirm")
         XCTAssertTrue(app.buttons["local.backup.confirm"].waitForNonExistence(timeout: 30))
-        XCTAssertTrue(export.waitForExistence(timeout: 8))
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
         let result = app.staticTexts["local.backup.message"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 15))
         XCTAssertTrue(result.label.contains("恢复完成"), result.label)

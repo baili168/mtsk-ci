@@ -106,7 +106,7 @@ struct SiteManagerReplicaView: View {
                 Button("更新已关联书源") { Task { await viewModel.updateAllSubscriptions() } }
                     .accessibilityIdentifier("source.feeds.applyAll")
             } message: {
-                Text("仅更新已关联且匹配的书源，不自动添加新源。规则发生变化时，该源的目录和正文缓存需要重新加载。")
+                Text("仅更新已开启订阅中匹配的书源，不自动添加新源。规则发生变化时，该源的目录和正文缓存需要重新加载。")
             }
 
             overlays(snapshot)
@@ -383,6 +383,7 @@ struct SiteManagerReplicaView: View {
 
     @ViewBuilder
     private var subscriptionMenu: some View {
+        let canRunBatch = canStartSourceOperation && viewModel.subscriptionFeeds.contains(where: \.isEnabled)
         if checkingSubscriptions != nil {
             Button { checkingSubscriptions?.cancel() } label: {
                 Label("停止检查", systemImage: "stop.circle")
@@ -397,12 +398,12 @@ struct SiteManagerReplicaView: View {
             } label: {
                 Label("检查全部订阅", systemImage: "arrow.clockwise")
             }
-            .disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)
+            .disabled(!canRunBatch)
             .accessibilityIdentifier("source.feeds.checkAll")
         }
         Button { confirmUpdateAll = true } label: {
             Label("更新全部订阅", systemImage: "arrow.down.circle")
-        }.disabled(!canStartSourceOperation || viewModel.subscriptionFeeds.isEmpty)
+        }.disabled(!canRunBatch)
         .accessibilityIdentifier("source.subscriptions.updateAll")
     }
 

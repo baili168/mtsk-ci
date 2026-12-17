@@ -9,9 +9,11 @@ final class FeedUpdateTests: XCTestCase {
     @MainActor private final class Fixture {
         var rows = [("甲", "a"), ("乙", "b")]
         var requests = 0
+        var requestedPaths: [String] = []
         var failure = false
         func download(_ url: URL) async throws -> (Data, URLResponse) {
             requests += 1
+            requestedPaths.append(url.path)
             if failure { throw NSError(domain: url.absoluteString, code: 17) }
             let data = try JSONSerialization.data(withJSONObject: rows.map { name, key in
                 ["bookSourceName": name, "bookSourceUrl": "https://books.example/\(key)", "bookSourceGroup": "远程"]
@@ -38,6 +40,57 @@ final class FeedUpdateTests: XCTestCase {
             discoverEntryResolver: container.discoverEntryResolver,
             sourceCheckService: container.sourceCheckService, checkCoordinator: container.sourceCheckCoordinator,
             subscriptionDownload: { url in try await fixture.download(url) })
+    }
+
+    @MainActor func testDisabledFeedSkipsBothBulkPathsButManualCheckAndUpdateStillWork() async throws {
+        let fixture = Fixture()
+        let vm = model(fixture)
+        await vm.importFromURL(address, subscribeAll: true)
+        await vm.confirmImportPreview(selectedAliases: ["甲", "乙"])
+        let feed = try XCTUnwrap(vm.subscriptionFeeds.first)
+        XCTAssertTrue(feed.isEnabled)
+        let original = vm.sources
+        await vm.setSubscriptionEnabled(feed, enabled: false)
+        let paused = try XCTUnwrap(vm.subscriptionFeeds.first)
+        XCTAssertFalse(paused.isEnabled)
+        XCTAssertEqual(paused.scoped(to: "甲")?.isEnabled, false)
+        fixture.rows = [("新版甲", "a"), ("新版乙", "b")]
+        await vm.checkAllSubscriptions()
+        XCTAssertTrue(vm.notice?.message.contains("全部订阅均已关闭") == true)
+        await vm.updateAllSubscriptions()
+        XCTAssertTrue(vm.notice?.message.contains("全部订阅均已关闭") == true)
+        XCTAssertEqual(fixture.requests, 1)
+        XCTAssertEqual(vm.sources, original)
+        XCTAssertFalse(vm.isUpdatingSubscriptions)
+        let one = try XCTUnwrap(paused.scoped(to: "甲"))
+        let batch = try await vm.checkSubscription(one)
+        _ = try await vm.applySubscriptionUpdate(batch, feed: one)
+        XCTAssertEqual(fixture.requests, 2)
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "乙"])
+        let checked = try XCTUnwrap(vm.subscriptionFeeds.first)
+        XCTAssertFalse(checked.isEnabled)
+        await vm.setSubscriptionEnabled(checked, enabled: true)
+        await vm.updateAllSubscriptions()
+        XCTAssertEqual(fixture.requests, 3)
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
+    }
+
+    @MainActor func testMixedSubscriptionsOnlyDownloadEnabledAddresses() async throws {
+        let fixture = Fixture()
+        let vm = model(fixture)
+        await vm.importFromURL(address, subscribeAll: true)
+        await vm.confirmImportPreview(selectedAliases: ["甲"])
+        await vm.importFromURL(replacement, subscribeAll: true)
+        await vm.confirmImportPreview(selectedAliases: ["乙"])
+        let feed = try XCTUnwrap(vm.subscriptionFeeds.first { $0.address == address })
+        await vm.setSubscriptionEnabled(feed, enabled: false)
+        fixture.rows = [("新版甲", "a"), ("新版乙", "b")]
+        fixture.requestedPaths = []
+        await vm.checkAllSubscriptions()
+        await vm.updateAllSubscriptions()
+        XCTAssertEqual(fixture.requestedPaths, ["/two", "/two"])
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "新版乙"])
+        XCTAssertNil(vm.subscriptionFeeds.first { $0.address == address }?.lastCheckedAt)
     }
 
     @MainActor func testCheckIsReadOnlyAndSingleApplyUsesExactPreview() async throws {

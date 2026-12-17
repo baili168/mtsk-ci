@@ -82,25 +82,27 @@ struct SourceFeedList: View {
                     Text("没有匹配的订阅").foregroundStyle(.secondary).padding()
                     Spacer()
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                            ForEach(FeedGroup.allCases, id: \.self) { group in
-                                if let feeds = groups[group] {
-                                    Section {
-                                        ForEach(feeds) { feed in row(feed) }
-                                    } header: {
-                                        Text("\(group.rawValue) · \(feeds.count)")
-                                            .appFont(size: 13, weight: ink ? .semibold : .regular)
-                                            .foregroundStyle(InkPaper.secondaryStyle)
-                                            .padding(.horizontal, 16)
-                                            .frame(maxWidth: .infinity, minHeight: SiteManagerTableMetrics.headerHeight(ink: ink), alignment: .leading)
-                                            .background(InkPaper.groupedCanvas)
-                                            .accessibilityAddTraits(.isHeader)
-                                    }
+                    List {
+                        ForEach(FeedGroup.allCases, id: \.self) { group in
+                            if let feeds = groups[group] {
+                                Section {
+                                    ForEach(feeds) { feed in row(feed) }
+                                } header: {
+                                    Text("\(group.rawValue) · \(feeds.count)")
+                                        .appFont(size: 13, weight: ink ? .semibold : .regular)
+                                        .foregroundStyle(InkPaper.secondaryStyle)
+                                        .padding(.horizontal, 16)
+                                        .frame(maxWidth: .infinity, minHeight: SiteManagerTableMetrics.headerHeight(ink: ink), alignment: .leading)
+                                        .background(InkPaper.groupedCanvas)
+                                        .listRowInsets(EdgeInsets())
+                                        .accessibilityAddTraits(.isHeader)
                                 }
                             }
-                        }.padding(.bottom, 48)
-                    }.scrollDismissesKeyboard(.interactively)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .inkScrollBackground()
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
         }
@@ -134,11 +136,12 @@ struct SourceFeedList: View {
     private func row(_ feed: SourceSubscription) -> some View {
         let action = feed.lastError != nil ? "重试" : (feed.availableUpdates ?? 0) > 0 ? "更新" : "检查"
         let tint = feed.lastError != nil ? AppPalette.warning : AppPalette.selectionAccent
+        let open = { onOpen(SourceFeedRequest(feed: feed)) }
         return HStack(spacing: 8) {
-            Button { onOpen(.init(feed: feed)) } label: {
+            Button(action: open) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(feed.firstName).appFont(size: SiteManagerTableMetrics.titleSize(ink: ink))
-                        .foregroundStyle(InkPaper.primaryStyle).lineLimit(1)
+                        .foregroundStyle(feed.isEnabled ? InkPaper.primaryStyle : InkPaper.secondaryStyle).lineLimit(1)
                     Text(feed.host).appFont(size: 11).foregroundStyle(InkPaper.secondaryStyle)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -147,16 +150,29 @@ struct SourceFeedList: View {
             Text("\(feed.members.count) 个书源").appFont(size: 10.5, weight: .medium)
                 .foregroundStyle(InkPaper.secondaryStyle).padding(.horizontal, 5).padding(.vertical, 2)
                 .background(InkPaper.secondaryText.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                .fixedSize()
-            Button { onOpen(.init(feed: feed, quick: true)) } label: {
-                Text(action).appFont(size: 14, weight: .medium).foregroundStyle(tint)
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("source.subscription.update")
+                .fixedSize().frame(minHeight: 44).contentShape(Rectangle())
+                .onTapGesture(perform: open)
+            Toggle("\(feed.firstName) 参与批量更新", isOn: Binding(
+                get: { feed.isEnabled },
+                set: { enabled in
+                    guard !busy, enabled != feed.isEnabled else { return }
+                    Task { await library.setSubscriptionEnabled(feed, enabled: enabled) }
+                }
+            ))
+            .toggleStyle(.switch).tint(Color(uiColor: .systemGreen))
+            .labelsHidden().fixedSize().padding(.leading, 8)
+            .accessibilityIdentifier("source.subscription.enabled")
+            .accessibilityHint("只影响批量检查与更新，不改变书源启用状态")
         }
-        .padding(.leading, 16).padding(.trailing, 10)
+        .accessibilityElement(children: .contain)
         .frame(minHeight: SiteManagerTableMetrics.rowHeight(ink: ink))
-        .background(ink ? InkPaper.canvas : Color(uiColor: .systemBackground))
-        .overlay(alignment: .bottom) { Divider().padding(.leading, 16) }
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowBackground(ink ? InkPaper.canvas : Color(uiColor: .systemBackground))
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(action) { onOpen(.init(feed: feed, quick: true)) }
+                .tint(tint).disabled(busy)
+                .accessibilityIdentifier("source.subscription.update")
+        }
         .disabled(busy)
     }
 }
@@ -214,6 +230,9 @@ private struct FeedSelectionPage: View {
                     Text(request.title).font(.headline)
                     if let feed {
                         LabeledContent("更新来源", value: feed.host)
+                        if !single {
+                            LabeledContent("批量检查与更新", value: feed.isEnabled ? "已开启" : "已关闭")
+                        }
                         if let checked = feed.lastCheckedAt {
                             LabeledContent("订阅上次检查") { Text(checked, format: .dateTime.month().day().hour().minute()) }
                         }
@@ -222,7 +241,7 @@ private struct FeedSelectionPage: View {
                         }
                     }
                 } footer: {
-                    Text(single ? "仅操作当前书源，其他成员不受影响。" : "此处操作整个订阅。只想修改一个书源，请先点选下方成员。")
+                    Text(single ? "仅操作当前书源，其他成员不受影响。" : "订阅开关仅影响批量检查与更新，不改变书源启用状态。要单独修改，请点选下方成员。")
                 }
                 if let message { Text(message).foregroundStyle(.secondary).accessibilityIdentifier("source.feed.message") }
                 if let failure { Text(failure).foregroundStyle(.orange).accessibilityIdentifier("source.feed.error") }

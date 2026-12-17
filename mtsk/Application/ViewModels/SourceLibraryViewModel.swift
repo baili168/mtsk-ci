@@ -789,6 +789,18 @@ final class SourceLibraryViewModel: ObservableObject {
         subscriptionProgress = title
     }
 
+    func setSubscriptionEnabled(_ feed: SourceSubscription, enabled: Bool) async {
+        do {
+            try await changeSubscription("正在保存订阅设置…") {
+                try await sourceRepository.database.setSourceSubscriptionEnabled(feed, enabled: enabled)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            presentFailure(error.localizedDescription)
+        }
+    }
+
     func unsubscribe(_ feed: SourceSubscription) async throws {
         try await changeSubscription("正在取消订阅…") {
             try await sourceRepository.database.removeSourceSubscription(feed)
@@ -934,15 +946,22 @@ final class SourceLibraryViewModel: ObservableObject {
         do { try startSubscriptionOperation(title) } catch { return }
         defer { subscriptionProgress = nil }
         clearFeedback()
-        let feeds: [SourceSubscription]
-        do { feeds = try await subscriptions() }
+        let all: [SourceSubscription]
+        do { all = try await subscriptions() }
         catch { presentFailure("无法读取书源订阅，请稍后重试。"); return }
-        guard !feeds.isEmpty else { presentWarning("还没有书源订阅，请先添加更新地址。"); return }
+        guard !all.isEmpty else { presentWarning("还没有书源订阅，请先添加更新地址。"); return }
+        let feeds = all.filter(\.isEnabled)
+        guard !feeds.isEmpty else {
+            await reloadSubscriptions()
+            presentWarning("全部订阅均已关闭，请先开启要参与批量检查和更新的订阅。")
+            return
+        }
         var summary = SourceBatchImport.UpdateSummary()
         for (index, feed) in feeds.enumerated() {
             if Task.isCancelled { break }
             subscriptionProgress = "\(title) \(index + 1)/\(feeds.count)"
             do {
+                guard try await sourceRepository.database.participatesInSubscriptionBatch(feed) else { continue }
                 let batch = try await inspectSubscription(feed)
                 if apply {
                     let result = try await applyCheckedSubscription(batch, feed: feed)

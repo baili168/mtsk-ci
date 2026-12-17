@@ -32,6 +32,7 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
     private enum Input {
         case files([FileLease])
         case links(String)
+        case backup(FileLease)
     }
     private weak var owner: UIWindow?
     private weak var previousKey: UIWindow?
@@ -72,6 +73,11 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
         schedule()
     }
 
+    func enqueueBackup(_ url: URL, didAccess: Bool) {
+        queue.append(.backup(FileLease(url, didAccess: didAccess)))
+        schedule()
+    }
+
     private func refreshAfterImport(_ library: SourceLibraryViewModel) {
         onImported = { [weak library] in Task { await library?.loadSources() } }
     }
@@ -91,6 +97,17 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
         let input = queue.removeFirst()
         let token = UUID()
         active = token
+        if case .backup(let lease) = input {
+            let controller = container.localBackupController
+            let page = CompatibleNavigationRoot {
+                LocalBackupPage(controller: controller, incomingFile: lease.url,
+                    finishExternal: { [weak self, lease] in
+                        withExtendedLifetime(lease) { self?.finish(token, imported: false) }
+                    })
+            }
+            present(page, in: scene)
+            return
+        }
         let model = SourceLibraryViewModel(importSourcesUseCase: container.importSourcesUseCase,
             sourceRepository: container.sourceRepository, logger: container.logger,
             fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
@@ -103,8 +120,14 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
                 await model.previewFileImport(at: files.map(\.url))
             case .links(let text):
                 await model.importFromURL(text, subscribeAll: true)
+            case .backup: return
             }
         }, finish: { [weak self] imported in self?.finish(token, imported: imported) })
+        present(page, in: scene)
+    }
+
+    private func present<Page: View>(_ content: Page, in scene: UIWindowScene) {
+        let page = content
             .environmentObject(container)
             .environment(\.appSkin, container.skinStore.skin)
             .environment(\.appTheme, container.skinStore.theme)

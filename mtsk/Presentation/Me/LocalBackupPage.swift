@@ -6,6 +6,10 @@ import UIKit
 struct LocalBackupPage: View {
     @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var controller: LocalBackupController
+    var incomingFile: URL? = nil
+    var finishExternal: (() -> Void)? = nil
+    @State private var received = false
+    @State private var externalResult: String?
     @AppStorage("local.backup.includeBooks") private var includeBooks = true
     @State private var choosingBackup = false
     @State private var exportRecord: LocalBackupRecord?
@@ -16,7 +20,12 @@ struct LocalBackupPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if preparation != nil {
+            if let externalResult {
+                VStack(spacing: 20) {
+                    Text(externalResult).multilineTextAlignment(.center)
+                    Button("关闭") { finishExternal?() }.buttonStyle(.borderedProminent)
+                }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if preparation != nil {
                 VStack(spacing: 20) {
                     ProgressView("正在读取并校验完整备份…")
                         .accessibilityIdentifier("local.backup.checking")
@@ -25,8 +34,10 @@ struct LocalBackupPage: View {
                     Button("取消校验") { preparation?.cancel() }
                         .accessibilityIdentifier("local.backup.cancelCheck")
                 }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let value = controller.pendingRestore {
+            } else if let value = controller.pendingRestore, incomingFile == nil || received {
                 restorePreview(value)
+            } else if incomingFile != nil {
+                ProgressView("正在打开备份…")
             } else {
                 backupList
             }
@@ -37,9 +48,15 @@ struct LocalBackupPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .hidesNavigationBarCompat(false)
         .navigationBarBackButtonHidden(controller.pendingRestore != nil || preparation != nil)
-        .fileImporter(isPresented: $choosingBackup, allowedContentTypes: [
-            UTType(filenameExtension: LocalBackupArchive.fileExtension) ?? .data, .data
-        ], allowsMultipleSelection: false, onCompletion: pickedBackup)
+        .sheet(isPresented: $choosingBackup) {
+            // Ask Files to deliver a local copy. Reopening a transient provider URL
+            // after the picker closes can lose access to an older app's export.
+            LocalDocumentImportPicker(allowedContentTypes: [.data], allowsMultipleSelection: false,
+                asCopy: true, onPick: { result in
+                    choosingBackup = false
+                    pickedBackup(result)
+                }, onCancel: { choosingBackup = false })
+        }
         .sheet(item: $exportRecord) { record in
             LocalBackupExportPicker(url: record.url) { finishExport(saved: $0) }
         }
@@ -49,6 +66,16 @@ struct LocalBackupPage: View {
             }, secondaryButton: .cancel(Text("取消")))
         }
         .task {
+            if let incomingFile {
+                guard !received else { return }
+                guard !controller.isWorking, controller.pendingRestore == nil else {
+                    externalResult = "请先结束当前备份操作，再打开此文件。"
+                    return
+                }
+                received = true
+                prepare(incomingFile)
+                return
+            }
             guard !controller.isWorking, controller.pendingRestore == nil, preparation == nil else { return }
             do { try await controller.refresh() } catch { controller.message = error.localizedDescription }
         }
@@ -79,7 +106,7 @@ struct LocalBackupPage: View {
             } header: {
                 Text("备份与恢复")
             } footer: {
-                Text("一份 .mtskfull 文件保存书源、在线书架、阅读位置、书签、笔记和阅读设置，可选包含本地书籍。未加入书架的阅读足迹请在高级备份中单独导出。不含正文缓存、语音模型、钥匙串密码和服务凭据。")
+                Text("可以直接选择旧版导出的 .mtskfull 或全量 .mtskbackup，无需先创建本地备份。请先在“文件”中下载云端文件。校验通过后，确认才写入。")
             }
             .disabled(controller.isWorking || exporting)
 
@@ -89,8 +116,9 @@ struct LocalBackupPage: View {
                     Text(message).font(.footnote).accessibilityIdentifier("local.backup.message")
                 }
                 if controller.records.isEmpty && !controller.isWorking {
-                    Text("暂无本地备份。创建完成后会出现在这里。")
+                    Text("暂无本机创建的备份，不影响从文件恢复。")
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("local.backup.empty")
                 }
                 ForEach(controller.records) { record in
                     VStack(alignment: .leading, spacing: 10) {
@@ -116,7 +144,7 @@ struct LocalBackupPage: View {
             } header: {
                 Text("本地备份")
             } footer: {
-                Text("这些文件保存在应用内，卸载应用会一起删除。重要备份请用“导出到文件”保存到“我的 iPhone”、电脑或其他位置。取消导出不会删除本地副本。")
+                Text("完整备份含书源、在线书架、进度、书签、笔记和阅读设置，可选包含本地书籍；不含正文缓存、语音模型和密码。未入书架的足迹需单独导出。卸载会删除本机副本，请先导出到文件。")
             }
 
             Section {
@@ -137,6 +165,7 @@ struct LocalBackupPage: View {
             Section("备份内容") {
                 LabeledContent("创建时间", value: value.createdAt.formatted(date: .abbreviated, time: .shortened))
                 LabeledContent("书源", value: "\(value.sourceCount)")
+                    .accessibilityIdentifier("local.backup.sourceCount")
                 LabeledContent("在线书架", value: "\(value.shelfCount)")
                 LabeledContent("本地书籍原件", value: value.includesBooks ? "\(value.booksCount)" : "不包含")
                 LabeledContent("笔记与划线", value: "\(value.noteCount)")
@@ -156,10 +185,14 @@ struct LocalBackupPage: View {
                     Button("取消") {
                         controller.cancelRestore()
                         controller.message = "已关闭恢复预览。"
+                        finishExternal?()
                     }.buttonStyle(.bordered)
                         .accessibilityIdentifier("local.backup.cancelRestore")
                     Button("确认恢复") {
-                        perform { try await controller.confirmRestore() }
+                        perform {
+                            try await controller.confirmRestore()
+                            if incomingFile != nil { externalResult = controller.message ?? "恢复完成。" }
+                        }
                     }.buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("local.backup.confirm")
                 }
@@ -207,8 +240,10 @@ struct LocalBackupPage: View {
             } catch is CancellationError {
                 controller.cancelRestore()
                 controller.message = "已取消校验，未修改本机数据。"
+                finishExternal?()
             } catch {
                 restoreFailure = controller.message ?? error.localizedDescription
+                if incomingFile != nil { externalResult = restoreFailure }
                 container.logger.log("full restore: validation failed code=\((error as NSError).code)", category: "backup")
             }
         }
