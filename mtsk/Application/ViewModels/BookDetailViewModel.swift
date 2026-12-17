@@ -528,7 +528,10 @@ final class BookDetailViewModel: ObservableObject {
         guard !url.isEmpty, let list = chapterListViewModel, list.bookID == bookID else { return }
         let context = legadoBookContext(from: detail, url: url)
         Task { @MainActor [fetchChapterListUseCase, progressRepository] in
-            if list.chapters.isEmpty { _ = await list.ensureLoaded() }
+            // The loading detail may currently expose only the progressive
+            // opening prefix. Wait for the full request even when rows already
+            // exist; ensureLoaded() returns immediately for that prefix.
+            await list.load()
             guard list.bookID == bookID, !list.chapters.isEmpty,
                   let progress = try? await progressRepository.fetch(bookID: bookID), progress.isInBookshelf,
                   await fetchChapterListUseCase.bindShelfCatalog(bookID: bookID, sourceID: detail.sourceID,
