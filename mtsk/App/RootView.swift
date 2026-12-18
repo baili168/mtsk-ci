@@ -2163,16 +2163,8 @@ struct RootView: View {
                 audio["sourceType"] = "audio"
                 sources["ui-test-discover-audio"] = audio
                 rawJSON = String(decoding: try JSONSerialization.data(withJSONObject: sources), as: UTF8.self)
-            } else if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument),
-                      var sources = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as? [String: [String: Any]],
-                      var sample = sources["ui-test-discover"] {
-                var bookWorld = sample["bookWorld"] as? [String: Any] ?? [:]
-                // Keep the base fixture's detail/toc/content actions; only the
-                // deterministic category result is replaced for this test.
-                bookWorld["category"] = C15EarlyShelfFixture.categoryAction
-                sample["bookWorld"] = bookWorld
-                sources["ui-test-discover"] = sample
-                rawJSON = String(decoding: try JSONSerialization.data(withJSONObject: sources), as: UTF8.self)
+            } else if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument) {
+                rawJSON = C15EarlyShelfFixture.sourceJSON
             } else {
                 rawJSON = fixture
             }

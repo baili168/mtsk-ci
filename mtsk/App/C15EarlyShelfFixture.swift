@@ -8,8 +8,24 @@ enum C15EarlyShelfFixture {
     static let title = "发现加架目录回归书"
     static let author = "C15 测试作者"
     static let latest = "第169章 最新章节"
-    /// Replace only the deterministic Discover fixture's category action,
-    /// preserving its already validated bookWorld source identity.
+    /// The base reading source already has validated detail/toc/content actions;
+    /// only its Discover category result is replaced for this scenario.
+    static var sourceJSON: String {
+        guard let data = C15ReadingFlowFixture.sourceJSON.data(using: .utf8),
+              var sources = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]],
+              var source = sources[C15ReadingFlowFixture.alias] else {
+            return C15ReadingFlowFixture.sourceJSON
+        }
+        var bookWorld = source["bookWorld"] as? [String: Any] ?? [:]
+        bookWorld["category"] = categoryAction
+        source["bookWorld"] = bookWorld
+        sources[C15ReadingFlowFixture.alias] = source
+        guard let encoded = try? JSONSerialization.data(withJSONObject: sources, options: [.sortedKeys]) else {
+            return C15ReadingFlowFixture.sourceJSON
+        }
+        return String(decoding: encoded, as: UTF8.self)
+    }
+
     static var categoryAction: [String: Any] {
         let categoryBody = "<ul><li><a href=\"\(detailURL)\">\(title)</a><span>\(author)</span></li></ul>"
         return [
