@@ -401,11 +401,9 @@ struct RootView: View {
         return "discover.source.\(alias)"
     }
 
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            // iPad 与 iPhone 共用香色外壳（头部 + 抽屉）：系统分栏侧栏在 iOS 26 竖屏会浮在
-            // 内容和阅读器之上，功能又和抽屉重复。
-            CompatibleNavigationRoot {
+    /// Split out of `body`: the merged Home stage is large enough that a single
+    /// expression made Swift's type checker time out in Release.
+    private var homeStage: some View {
             GeometryReader { geo in
                 // 参考截图实测：抽屉占 338/428（约 79%），右侧露出约 90pt 书架。
                 let visibleRightStrip: CGFloat = 90
@@ -503,6 +501,14 @@ struct RootView: View {
                 }
                 .ignoresSafeArea(.keyboard)
             }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // iPad 与 iPhone 共用香色外壳（头部 + 抽屉）：系统分栏侧栏在 iOS 26 竖屏会浮在
+            // 内容和阅读器之上，功能又和抽屉重复。
+            CompatibleNavigationRoot {
+                homeStage
             .hidesNavigationBarCompat(isNavigationRoot: true)
             .onChangeCompat(of: checkJobs.display) { display in
                 // 进度条默认隐藏：检测跑完只提示一下，两秒后自动消失（toast 自带）。
