@@ -208,6 +208,8 @@ struct MeTabView: View {
 private struct ReaderSettingsPage: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
     @State private var showsAppearanceManager = false
+    @State private var showsSelectionToolbarSettings = false
+    @State private var showsReadingConfigTransfer = false
     @AppStorage("reader.theme.index") private var themeIndex = 0
     @AppStorage("tr_fontName") private var fontName = ""
     @AppStorage("tr_fontSize") private var fontSize = 20.0
@@ -234,6 +236,7 @@ private struct ReaderSettingsPage: View {
     @AppStorage("tr_iPadDoubleCol") private var iPadDoubleCol = false
     @AppStorage("changLiang") private var keepScreenOn = false
     @AppStorage("tr_autoDarkModel") private var autoDarkMode = false
+    @AppStorage("reader.dayNight.mode") private var dayNightModeRaw = ""
     @AppStorage("tr_autoHomeIndicator") private var autoHideHomeIndicator = true
     @AppStorage("r_popGestureType") private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @AppStorage("reader.page.turn.animation") private var pageTurnAnimationEnabled = true
@@ -304,6 +307,22 @@ private struct ReaderSettingsPage: View {
                     ForEach(ReaderTypesetStyle.allCases) { style in
                         Text("\(style.title) · \(style.detail)").tag(style.rawValue)
                     }
+                }
+            }
+
+            Section("阅读外观") {
+                Picker("昼夜模式", selection: dayNightModeBinding) {
+                    ForEach(ReaderDayNightMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("reader.settings.dayNightMode")
+                Text("全局模式会同步应用到正文、目录和阅读面板。单本书设置了独立阅读方案时，以单书方案为准。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("阅读配置导入/导出") {
+                    showsReadingConfigTransfer = true
                 }
             }
 
@@ -426,7 +445,6 @@ private struct ReaderSettingsPage: View {
 
             Section("设备行为") {
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
-                Toggle("阅读时自动深色模式", isOn: $autoDarkMode)
                 Toggle("阅读时自动隐藏小横条", isOn: $autoHideHomeIndicator)
                 Toggle("振动反馈（全局）", isOn: $hapticsEnabled)
                 ReaderStatusBarSettings()
@@ -470,11 +488,20 @@ private struct ReaderSettingsPage: View {
                     set: { hidesReaderTutorial = !$0 }
                 ))
                 .accessibilityIdentifier("reader.settings.tutorial.button")
+                Button("选字工具栏") {
+                    showsSelectionToolbarSettings = true
+                }
             }
         }
         .appReadableListWidth()
         .sheet(isPresented: $showsAppearanceManager) {
             ReaderAppearanceManager(fontName: $fontName, themeIndex: $themeIndex)
+        }
+        .sheet(isPresented: $showsSelectionToolbarSettings) {
+            ReaderSelectionToolbarSettingsView()
+        }
+        .sheet(isPresented: $showsReadingConfigTransfer) {
+            ReaderReadingConfigTransferView(appearance: appearance)
         }
         .inkScrollBackground()
         .navigationTitle("设置")
@@ -485,6 +512,20 @@ private struct ReaderSettingsPage: View {
         .pageLifecycleLog("ReaderSettingsPage") {
             "fontSize=\(Int(fontSize)) lineSpacing=\(Int(lineSpacing)) headIndent=\(Int(headIndentCharacters))"
         }
+    }
+
+    private var dayNightModeBinding: Binding<ReaderDayNightMode> {
+        Binding(
+            get: {
+                if let mode = ReaderDayNightMode(rawValue: dayNightModeRaw) { return mode }
+                if autoDarkMode { return .system }
+                return ReaderThemeOption.option(forStorageIndex: themeIndex).isDark ? .night : .day
+            },
+            set: { mode in
+                dayNightModeRaw = mode.rawValue
+                autoDarkMode = mode == .system
+            }
+        )
     }
 
     private func applySpeechHTTPPreset(_ preset: CustomTTSEnginePreset) {

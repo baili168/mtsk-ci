@@ -222,6 +222,9 @@ private struct ReaderScreen: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
     @State private var allowsDialogueHighlight = PremiumGate.current?.allows(.dialogueHighlight) ?? true
     @State private var showsAppearanceManager = false
+    @State private var showsSelectionToolbarSettings = false
+    @State private var showsReadingConfigTransfer = false
+    @State private var bookAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var wallpaperPaywallFeature: PremiumFeature?
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsContentFilter = false
@@ -826,6 +829,15 @@ private struct ReaderScreen: View {
             ReaderAppearanceManager(fontName: preferenceBinding(\.fontName), themeIndex: preferenceBinding(\.themeIndex),
                                     bookPreferences: readerPreferences)
         }
+        .sheet(isPresented: $showsSelectionToolbarSettings) {
+            ReaderSelectionToolbarSettingsView()
+        }
+        .sheet(isPresented: $showsReadingConfigTransfer) {
+            ReaderReadingConfigTransferView(appearance: appearance)
+        }
+        .sheet(item: $bookAppearanceDraft) { draft in
+            ReaderBookAppearanceEditor(draft: draft, preferences: readerPreferences, appearance: appearance)
+        }
         .sheet(isPresented: $showsReviewSources) {
             ReaderReviewSourcesSheet(viewModel: viewModel) {
                 showsReviewSources = false
@@ -1384,14 +1396,40 @@ private struct ReaderScreen: View {
                         .tint(readerTextColor)
                 }
             } else if viewModel.isLoading {
-                ProgressView("加载正文中…")
-                    .tint(readerTextColor)
+                readerChapterLoadingCard
             } else {
-                Text("暂无正文")
-                    .foregroundStyle(readerSubTextColor)
+                VStack(spacing: AppSpacing.standard) {
+                    Text("暂无正文")
+                        .foregroundStyle(readerSubTextColor)
+                    sourceSwitchButton(title: "换源", identifier: "reader.empty.sourceSwitch")
+                }
             }
         }
         .foregroundStyle(readerTextColor)
+    }
+
+    private var readerChapterLoadingCard: some View {
+        VStack(spacing: AppSpacing.standard) {
+            ProgressView("加载正文中…")
+                .tint(readerTextColor)
+            sourceSwitchButton(title: "换源", identifier: "reader.loading.sourceSwitch")
+        }
+        .padding(.horizontal, AppSpacing.large)
+        .padding(.vertical, AppSpacing.standard)
+        .background(readerBackgroundColor.opacity(0.86))
+        .clipShape(RoundedRectangle(cornerRadius: AppRadius.large, style: .continuous))
+    }
+
+    private func sourceSwitchButton(title: String, identifier: String) -> some View {
+        Button {
+            presentSourceSwitchPanel()
+        } label: {
+            Label(title, systemImage: "arrow.triangle.2.circlepath")
+                .appChromeFont(size: 14, weight: .medium)
+        }
+        .buttonStyle(.bordered)
+        .tint(readerChromeAccent)
+        .accessibilityIdentifier(identifier)
     }
 
     private var readerChrome: some View {
@@ -1732,27 +1770,26 @@ private struct ReaderScreen: View {
     }
 
     private var readerToolbarItems: [ReaderBottomToolbar.Item] {
-        [
-            .init(id: "catalog", title: "目录", assetName: "target_mulu", selectedAssetName: "target_mulu_hl", isSelected: activePanel == .catalog) {
-                togglePanel(.catalog)
-            },
+        ReaderBottomToolbarStandardLayout.online.map { readerToolbarItem(for: $0) }
+    }
+
+    private func readerToolbarItem(for slot: ReaderBottomToolbarSlot) -> ReaderBottomToolbar.Item {
+        switch slot {
+        case .catalog:
+            return slot.item(isSelected: activePanel == .catalog) { togglePanel(.catalog) }
+        case .cache:
             // target_yudu 是「预读」图标，即香色底栏的「缓存」。
-            .init(id: "cache", title: "缓存", assetName: "target_yudu", selectedAssetName: "target_yudu_hl", isSelected: activePanel == .cache) {
-                togglePanel(.cache)
-            },
-            .init(
-                id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl",
-                isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts,
-                action: { togglePanel(.settings) },
-                accessibilityID: "reader.settings.button"
-            ),
-            .init(
-                id: "sourceSwitch", title: "换源", assetName: "target_shuaxin", selectedAssetName: "target_shuaxin_hl",
-                isSelected: activePanel == .sourceSwitch,
-                action: { togglePanel(.sourceSwitch) },
-                accessibilityID: "reader.sourceSwitch.button"
-            ),
-        ]
+            return slot.item(isSelected: activePanel == .cache) { togglePanel(.cache) }
+        case .settings:
+            return slot.item(isSelected: activePanel == .settings || activePanel == .typography
+                || activePanel == .theme || activePanel == .paging || activePanel == .fonts) {
+                togglePanel(.settings)
+            }
+        case .sourceSwitch:
+            return slot.item(isSelected: activePanel == .sourceSwitch) { togglePanel(.sourceSwitch) }
+        case .theme, .more:
+            return slot.item(isSelected: false) {}
+        }
     }
 
     private var readerChapterStepper: ReaderBottomChapterStepper {
@@ -1789,27 +1826,11 @@ private struct ReaderScreen: View {
                     .padding(.horizontal, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            HStack(spacing: 0) {
-                InkReaderBarIcon(systemImage: "list.bullet", accessibilityLabel: "目录",
-                                 accessibilityID: "reader.catalog.button",
-                                 isSelected: activePanel == .catalog) {
-                    togglePanel(.catalog)
-                }
-                InkReaderBarIcon(systemImage: "arrow.down.circle", accessibilityLabel: "缓存",
-                                 isSelected: activePanel == .cache) {
-                    togglePanel(.cache)
-                }
-                InkReaderBarIcon(systemImage: nil, text: "A", accessibilityLabel: "设置",
-                                 accessibilityID: "reader.settings.button",
-                                 isSelected: activePanel == .settings || activePanel == .typography || activePanel == .theme || activePanel == .paging || activePanel == .fonts) {
-                    togglePanel(.settings)
-                }
-                InkReaderBarIcon(systemImage: "arrow.triangle.2.circlepath", accessibilityLabel: "换源",
-                                 accessibilityID: "reader.sourceSwitch.button",
-                                 isSelected: activePanel == .sourceSwitch) {
-                    togglePanel(.sourceSwitch)
-                }
-            }
+            ReaderBottomToolbar(
+                items: readerToolbarItems,
+                accent: readerChromeAccent,
+                animation: readerChromeAnimation
+            )
             .frame(height: Self.inkBarHeight)
         }
         .padding(.horizontal, 6)
@@ -2024,6 +2045,8 @@ private struct ReaderScreen: View {
                 Text("正在打开章节…")
                     .appChromeFont(size: 13, weight: .medium)
                     .foregroundStyle(readerSubTextColor.opacity(0.92))
+                sourceSwitchButton(title: "换源", identifier: "reader.inlineLoading.sourceSwitch")
+                    .controlSize(.small)
             }
             .padding(.horizontal, AppSpacing.compact)
             .padding(.vertical, AppSpacing.small)
@@ -2032,7 +2055,6 @@ private struct ReaderScreen: View {
             .padding(.top, 18)
             Spacer()
         }
-        .allowsHitTesting(false)
         .transition(.opacity)
     }
 
@@ -2430,6 +2452,19 @@ private struct ReaderScreen: View {
                     Toggle("阅读时自动隐藏小横条", isOn: preferenceBinding(\.autoHideHomeIndicator))
                         .toggleStyle(.switch)
                         .tint(.orange)
+                    bookAppearanceEntryRow
+                    panelLinkRow(
+                        title: "选字工具栏",
+                        subtitle: "调整长按选中文字后按钮的顺序和显示。"
+                    ) {
+                        showsSelectionToolbarSettings = true
+                    }
+                    panelLinkRow(
+                        title: "阅读配置导入导出",
+                        subtitle: "用 JSON 迁移全局、单书和选字工具栏设置。"
+                    ) {
+                        showsReadingConfigTransfer = true
+                    }
                 }
 
                 panelSection("诊断与恢复") {
@@ -2696,6 +2731,7 @@ private struct ReaderScreen: View {
         ScrollView(showsIndicators: true) {
             VStack(alignment: .leading, spacing: 18) {
                 appearanceManagementButton
+                bookAppearanceEntryRow
                 panelSection("字体") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 14) {
@@ -2938,6 +2974,7 @@ private struct ReaderScreen: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: AppSpacing.standard) {
                 appearanceManagementButton
+                bookAppearanceEntryRow
                 panelSection("主题") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: AppSpacing.standard) {
@@ -3588,7 +3625,8 @@ private struct ReaderScreen: View {
                     )
                 }
             },
-            onExportAnnotations: exportAnnotations
+            onExportAnnotations: exportAnnotations,
+            allowsEdgeSwipeBack: true
         )
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let catalogJumpTitle {
@@ -4063,6 +4101,33 @@ private struct ReaderScreen: View {
         .accessibilityIdentifier("reader.appearance.manage")
     }
 
+    private var bookAppearanceEntryRow: some View {
+        Button(action: openBookAppearanceEditor) {
+            HStack(spacing: AppSpacing.small) {
+                Label("本书阅读方案", systemImage: "book.closed")
+                    .appChromeFont(size: 14, weight: .medium)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(0.86))
+                Spacer()
+                Text(readerPreferences.hasBookAppearanceOverride ? "已启用" : "跟随全局")
+                    .appChromeFont(size: 12)
+                    .foregroundStyle(ReadingChromeStyle.secondaryText)
+                Image(systemName: "chevron.right")
+                    .appChromeFont(size: 11, weight: .semibold)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(0.38))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("reader.bookAppearance.entry")
+    }
+
+    private func openBookAppearanceEditor() {
+        performWallpaperAction {
+            guard let draft = try await readerPreferences.editBookAppearance(using: appearance) else { return }
+            bookAppearanceDraft = draft
+        }
+    }
+
     private func selectReaderFont(_ option: ReaderFontOption) {
         guard option.isAvailable else {
             Task { await showToast("当前设备未安装这个字体，请通过导入与管理添加字体文件。") }
@@ -4096,21 +4161,8 @@ private struct ReaderScreen: View {
         wallpaperActionTask?.cancel()
         if readerPreferences.toggleSessionAppearanceIfFollowingSystem(isDark: readerTheme.isDark) { return }
         if readerPreferences.toggleBookAppearance() { return }
-        let wasDark = readerTheme.isDark
-        if wasDark { readerPreferences.preferredNightThemeIndex = readerTheme.storageIndex }
-        guard appearance.theme(for: themeIndex).isDark == wasDark else { return }
-        if wasDark {
-            // Leaving night mode restores the previously used non-dark theme
-            // (day theme when nothing was recorded), never a fixed default.
-            let fallback = readerThemeOption(id: ReaderChromeAppearanceKind.active.defaultDayThemeID).storageIndex
-            let restored = appearance.theme(for: readerPreferences.previousThemeIndex)
-            themeIndex = !restored.isDark && appearance.canRestoreTheme(restored) ? restored.storageIndex : fallback
-        } else {
-            readerPreferences.previousThemeIndex = themeIndex
-            themeIndex = appearance.preferredNightPaper(for: readerPreferences)?.storageIndex ?? readerThemeOption(
-                id: ReaderChromeAppearanceKind.active.defaultNightThemeID
-            ).storageIndex
-        }
+        readerPreferences.dayNightMode = readerTheme.isDark ? .day : .night
+        readerPreferences.clearSessionAppearanceOverride()
     }
 
     private var readerQuickThemeChoices: [ReaderQuickThemeChoice] {

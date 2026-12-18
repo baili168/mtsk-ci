@@ -248,7 +248,15 @@ final class ReaderAppearanceLibrary: ObservableObject {
             return bookAppearanceTheme(for: preferences.themeIndex, isDark: isDark)
         }
         let selected = theme(for: preferences.themeIndex)
-        let targetDark = preferences.autoDarkMode ? systemScheme.map { $0 == .dark } : nil
+        let targetDark: Bool?
+        switch preferences.dayNightMode {
+        case .system:
+            targetDark = systemScheme.map { $0 == .dark }
+        case .day:
+            targetDark = false
+        case .night:
+            targetDark = true
+        }
         guard let dark = targetDark else { return selected }
         guard selected.isDark != dark else { return selected }
 
@@ -274,8 +282,13 @@ final class ReaderAppearanceLibrary: ObservableObject {
                             systemScheme: ColorScheme?) async throws {
         try await requireThemeSelection(selected)
         if preferences.applyBookAppearanceTheme(selected) { return }
-        if preferences.autoDarkMode, let systemScheme, selected.isDark != (systemScheme == .dark) {
-            preferences.autoDarkMode = false
+        switch preferences.dayNightMode {
+        case .system:
+            if let systemScheme, selected.isDark != (systemScheme == .dark) {
+                preferences.dayNightMode = selected.isDark ? .night : .day
+            }
+        case .day, .night:
+            preferences.dayNightMode = selected.isDark ? .night : .day
         }
         let previous = theme(for: preferences.themeIndex)
         if selected.isDark { preferences.preferredNightThemeIndex = selected.storageIndex }

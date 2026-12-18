@@ -67,7 +67,8 @@ struct ChapterListView: View {
             },
             catalogSnapshot: viewModel.catalogSnapshot,
             accent: XiangseStyle.accent,
-            conversionMode: viewModel.bookExtra?.effectiveFanjianMode(global: globalFanjianMode) ?? globalFanjianMode
+            conversionMode: viewModel.bookExtra?.effectiveFanjianMode(global: globalFanjianMode) ?? globalFanjianMode,
+            allowsEdgeSwipeBack: true
         )
         .task {
             if viewModel.sourceType.isEmpty {

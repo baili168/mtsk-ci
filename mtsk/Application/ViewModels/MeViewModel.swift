@@ -445,6 +445,8 @@ enum BackupConstants {
         "tr_iPadDoubleCol": .bool,
         "changLiang": .bool,
         "tr_autoDarkModel": .bool,
+        "reader.dayNight.mode": .string,
+        "reader.selectionToolbar.config.v1": .string,
         "tr_autoHomeIndicator": .bool,
         "r_statusBarStatus": .int,
         ReaderStatusBarVisibility.defaultsKey: .int,

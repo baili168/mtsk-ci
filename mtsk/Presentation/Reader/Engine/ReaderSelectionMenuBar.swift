@@ -131,6 +131,7 @@ public final class ReaderSelectionMenuBar: UIView {
     private var currentStyle: BookHighlightStyle = .wave
     private var currentColor: BookHighlightColor = .terracotta
     private var lastAnchorRect: CGRect = .zero
+    private var configuration = ReaderSelectionToolbarConfiguration.default
 
     private let bubbleLayer = CAShapeLayer()
     private let contentStack = UIStackView()
@@ -186,6 +187,7 @@ public final class ReaderSelectionMenuBar: UIView {
         self.mode = mode
         self.showingSecondaryPage = false
         self.lastAnchorRect = selectionRect
+        self.configuration = ReaderSelectionToolbarPreferences.load()
         if case .existingAnnotation(let item) = mode {
             self.currentStyle = item.style
             self.currentColor = item.color
@@ -291,94 +293,34 @@ public final class ReaderSelectionMenuBar: UIView {
         case .newSelection:
             styleRow.isHidden = true
             if showingSecondaryPage {
-                actionsRow.addArrangedSubview(makeChevronButton(pointingLeft: true) { [weak self] in
-                    self?.togglePage()
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "角色",
-                    systemImage: "person.wave.2",
-                    identifier: "reader.selection.role"
-                ) { [weak self] in
-                    self?.onAction?(.configureRole)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "词典",
-                    systemImage: "book",
-                    identifier: "reader.selection.dict"
-                ) { [weak self] in
-                    self?.onAction?(.lookupDictionary)
-                })
+                if !configuration.primaryPageActions.isEmpty {
+                    actionsRow.addArrangedSubview(makeChevronButton(pointingLeft: true) { [weak self] in
+                        self?.togglePage()
+                    })
+                }
+                for action in configuration.secondaryPageActions {
+                    actionsRow.addArrangedSubview(makeActionButton(for: action))
+                }
             } else {
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "从本段听",
-                    systemImage: "headphones",
-                    identifier: "reader.selection.listen"
-                ) { [weak self] in
-                    self?.onAction?(.readFromHere)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "复制",
-                    systemImage: "doc.on.doc",
-                    identifier: "reader.selection.copy"
-                ) { [weak self] in
-                    self?.onAction?(.copy)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "划线",
-                    systemImage: "underline",
-                    identifier: "reader.selection.underline"
-                ) { [weak self] in
-                    self?.onAction?(.underline)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "分享",
-                    systemImage: "square.and.arrow.up",
-                    identifier: "reader.selection.share"
-                ) { [weak self] in
-                    self?.onAction?(.share)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "写笔记",
-                    systemImage: "square.and.pencil",
-                    identifier: "reader.selection.note"
-                ) { [weak self] in
-                    self?.onAction?(.writeNote)
-                })
-                actionsRow.addArrangedSubview(makeChevronButton(pointingLeft: false) { [weak self] in
-                    self?.togglePage()
-                })
+                for action in configuration.primaryPageActions {
+                    actionsRow.addArrangedSubview(makeActionButton(for: action))
+                }
+                if configuration.usesSecondaryPage {
+                    actionsRow.addArrangedSubview(makeChevronButton(pointingLeft: false) { [weak self] in
+                        self?.togglePage()
+                    })
+                }
             }
 
         case .existingAnnotation(let item):
             styleRow.isHidden = false
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: "从本段听",
-                systemImage: "headphones",
-                identifier: "reader.selection.listen"
-            ) { [weak self] in
-                self?.onAction?(.readFromHere)
-            })
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: "复制",
-                systemImage: "doc.on.doc",
-                identifier: "reader.selection.copy"
-            ) { [weak self] in
-                self?.onAction?(.copy)
-            })
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: "分享",
-                systemImage: "square.and.arrow.up",
-                identifier: "reader.selection.share"
-            ) { [weak self] in
-                self?.onAction?(.share)
-            })
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: item.hasNote ? "改笔记" : "写笔记",
-                systemImage: "square.and.pencil",
-                identifier: "reader.selection.note"
-            ) { [weak self] in
-                self?.onAction?(.writeNote)
-            })
+            let existingActions = configuration.visibleActions.filter {
+                [.readFromHere, .copy, .share, .writeNote].contains($0)
+            }
+            for action in existingActions {
+                let title = action == .writeNote && item.hasNote ? "改笔记" : nil
+                actionsRow.addArrangedSubview(makeActionButton(for: action, title: title))
+            }
             actionsRow.addArrangedSubview(makeActionButton(
                 title: "删划线",
                 systemImage: "trash",
@@ -389,6 +331,28 @@ public final class ReaderSelectionMenuBar: UIView {
             })
 
             rebuildStyleRow(itemID: item.id)
+        }
+    }
+
+    private func makeActionButton(for action: ReaderSelectionToolbarAction, title: String? = nil) -> UIButton {
+        makeActionButton(
+            title: title ?? action.title,
+            systemImage: action.systemImage,
+            identifier: action.accessibilityIdentifier
+        ) { [weak self] in
+            self?.onAction?(Self.menuAction(for: action))
+        }
+    }
+
+    private static func menuAction(for action: ReaderSelectionToolbarAction) -> ReaderSelectionMenuAction {
+        switch action {
+        case .readFromHere: return .readFromHere
+        case .copy: return .copy
+        case .underline: return .underline
+        case .share: return .share
+        case .writeNote: return .writeNote
+        case .configureRole: return .configureRole
+        case .lookupDictionary: return .lookupDictionary
         }
     }
 

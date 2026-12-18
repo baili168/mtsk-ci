@@ -3674,7 +3674,14 @@ final class ReaderStore: ObservableObject {
         var message: String
         var suggestion: String
         let presentation: ReaderIssue.Presentation
+        // Loading and parsing failures are exactly when a source switch is the
+        // fastest way forward. Keep retry first, but expose 换源 directly
+        // instead of forcing users to find the bottom toolbar.
         var actions: [ReaderRecoveryAction] = [.retryFailedLoad]
+        if case .catalogLoad = context {
+        } else {
+            actions.append(.switchSource)
+        }
 
         switch context {
         case .nextChapter:

@@ -123,10 +123,26 @@ struct ReaderBookAppearanceEditor: View {
                 Text("行距 \(Int(variant.layout.lineSpacing))")
             }
             .accessibilityIdentifier("reader.bookAppearance.lineSpacing")
+            Stepper(value: variantLayoutBinding(\.paragraphSpacing), in: 0...40) {
+                Text("段间距 \(Int(variant.layout.paragraphSpacing))")
+            }
+            .accessibilityIdentifier("reader.bookAppearance.paragraphSpacing")
+            Stepper(value: variantLayoutBinding(\.horizontalPadding), in: ReaderTypographyLimits.horizontalPadding) {
+                Text("左右边距 \(Int(variant.layout.horizontalPadding))")
+            }
+            .accessibilityIdentifier("reader.bookAppearance.horizontalPadding")
+            Picker("对齐", selection: variantLayoutBinding(\.alignmentRaw)) {
+                Text("左对齐").tag(0)
+                Text("居中").tag(1)
+                Text("右对齐").tag(2)
+                Text("两端对齐").tag(3)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("reader.bookAppearance.alignment")
         }
     }
 
-    private func variantLayoutBinding(_ keyPath: WritableKeyPath<ReaderLayoutPreferences, Double>) -> Binding<Double> {
+    private func variantLayoutBinding<Value>(_ keyPath: WritableKeyPath<ReaderLayoutPreferences, Value>) -> Binding<Value> {
         Binding(
             get: { variant.layout[keyPath: keyPath] },
             set: { draft.profile[previewIsDark].layout[keyPath: keyPath] = $0 }

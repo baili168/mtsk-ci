@@ -30,6 +30,8 @@ struct CatalogPageView: View {
     /// 划线导出 PR3：非空时在「笔记」分段顶部显示导出按钮；为 nil 时不显示（两种阅读器都已接入，
     /// 不存在"没有导出能力"的场景，这里仍留 nil 默认值方便未来别处复用这个组件时按需开启）。
     var onExportAnnotations: (() -> Void)? = nil
+    /// 全屏目录允许从左边缘右滑返回，关闭目录但不改变阅读位置。
+    var allowsEdgeSwipeBack = false
 
     private var showsCatalogList: Bool {
         selectedSegment == 0 || (selectedSegment == 1 && !showsBookmarks) || (selectedSegment == 2 && !showsAnnotations)
@@ -48,6 +50,7 @@ struct CatalogPageView: View {
     @StateObject private var displayProjection = CatalogDisplayProjection()
     @StateObject private var scrollController = CatalogScrollController()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var edgeSwipeOffset: CGFloat = 0
 
     private var readingColor: Color { accent }
 
@@ -129,6 +132,32 @@ struct CatalogPageView: View {
                 debouncedSearchText = value
             }
         }
+        .offset(x: edgeSwipeOffset)
+        .simultaneousGesture(edgeSwipeBackGesture)
+    }
+
+    private var edgeSwipeBackGesture: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .onChanged { value in
+                guard allowsEdgeSwipeBack,
+                      value.startLocation.x <= 28,
+                      value.translation.width > 0,
+                      abs(value.translation.width) > abs(value.translation.height) else { return }
+                edgeSwipeOffset = min(value.translation.width, 260)
+            }
+            .onEnded { value in
+                guard allowsEdgeSwipeBack, edgeSwipeOffset > 0 else { return }
+                let shouldClose = CatalogEdgeSwipeBackPolicy.shouldDismiss(
+                    translation: value.translation.width,
+                    predictedEndTranslation: value.predictedEndTranslation.width
+                )
+                if shouldClose {
+                    onClose()
+                }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    edgeSwipeOffset = 0
+                }
+            }
     }
 
     // MARK: - Header

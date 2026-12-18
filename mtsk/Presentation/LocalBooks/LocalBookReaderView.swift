@@ -225,10 +225,11 @@ struct LocalBookReaderView: View {
                             onPrevious: { changeChapter(-1) }, onNext: { changeChapter(1) }, onScrub: seek,
                             previousTitle: usesPageControls ? "上一页" : "上一章",
                             nextTitle: usesPageControls ? "下一页" : "下一章")
-                        ReaderBottomToolbar(items: [
-                            .init(id: "catalog", title: "目录", assetName: "target_mulu", selectedAssetName: "target_mulu_hl", isSelected: false) { open(.contents) },
-                            .init(id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl", isSelected: false) { open(.settings) }
-                        ], accent: ReadingChromeStyle.accent, animation: AppMotion.panel(reduceMotion: reduceMotion))
+                        ReaderBottomToolbar(
+                            items: ReaderBottomToolbarStandardLayout.local.map { localToolbarItem(for: $0) },
+                            accent: ReadingChromeStyle.accent,
+                            animation: AppMotion.panel(reduceMotion: reduceMotion)
+                        )
                     }
                     .frame(height: ReadingChromeStyle.stepperHeight + ReadingChromeStyle.toolbarHeight)
                     .padding(.leading, geometry.safeAreaInsets.leading)
@@ -676,6 +677,25 @@ struct LocalBookReaderView: View {
         brightness = Double(UIScreen.main.brightness)
         withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { panel = target; barsVisible = true }
     }
+
+    private func localToolbarItem(for slot: ReaderBottomToolbarSlot) -> ReaderBottomToolbar.Item {
+        switch slot {
+        case .catalog:
+            return slot.item(isSelected: panel == .contents) { open(.contents) }
+        case .theme:
+            return slot.item(isSelected: panel == .theme) { open(.theme) }
+        case .settings:
+            let isSettings = panel.map {
+                $0 == .settings || $0 == .layout || $0 == .fonts || $0 == .paging
+            } ?? false
+            return slot.item(isSelected: isSettings) { open(.settings) }
+        case .more:
+            return slot.item(isSelected: panel == .more) { open(.more) }
+        case .cache, .sourceSwitch:
+            return slot.item(isSelected: false) {}
+        }
+    }
+
     private func closePanel() {
         withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { panel = nil }
     }
@@ -696,17 +716,8 @@ struct LocalBookReaderView: View {
         wallpaperActionTask?.cancel()
         if !usesPDFImageLayout, preferences.toggleSessionAppearanceIfFollowingSystem(isDark: theme.isDark) { return }
         if preferences.toggleBookAppearance() { return }
-        let wasDark = theme.isDark
-        if wasDark { preferences.preferredNightThemeIndex = theme.storageIndex }
-        guard appearance.theme(for: preferences.themeIndex).isDark == wasDark else { return }
-        if wasDark {
-            let previous = appearance.theme(for: preferences.previousThemeIndex)
-            preferences.themeIndex = !previous.isDark && appearance.canRestoreTheme(previous) ? previous.storageIndex : 0
-        }
-        else {
-            preferences.previousThemeIndex = preferences.themeIndex
-            preferences.themeIndex = appearance.preferredNightPaper(for: preferences)?.storageIndex ?? 11
-        }
+        preferences.dayNightMode = theme.isDark ? .day : .night
+        preferences.clearSessionAppearanceOverride()
     }
 
     private func selectTheme(_ selected: ReaderThemeOption) {
@@ -1243,7 +1254,8 @@ struct LocalBookReaderView: View {
                     )
                 }
             },
-            onExportAnnotations: exportAnnotations)
+            onExportAnnotations: exportAnnotations,
+            allowsEdgeSwipeBack: true)
         }
     }
 
