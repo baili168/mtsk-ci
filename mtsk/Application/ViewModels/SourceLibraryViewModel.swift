@@ -1130,6 +1130,12 @@ final class SourceLibraryViewModel: ObservableObject {
                         } else {
                             singleReview = nil
                         }
+                    } else {
+                        // Pull-to-check must move an unchanged feed out of the
+                        // 待检查 bucket, exactly like the single-row check.
+                        try? await sourceRepository.database.recordSubscriptionCheck(
+                            feed, available: 0, updated: false, error: nil
+                        )
                     }
                 }
             } catch is CancellationError { break }
