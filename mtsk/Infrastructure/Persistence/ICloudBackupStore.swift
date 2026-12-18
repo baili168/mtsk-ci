@@ -2,6 +2,23 @@ import Foundation
 import Combine
 import CryptoKit
 
+/// Container identity comes from build configuration (`MTSK_ICLOUD_CONTAINER_ID`);
+/// never hardcode a team container in Swift.
+enum ICloudConfiguration {
+    static let containerIdentifier: String = {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "MTSKICloudContainerIdentifier") as? String) ?? ""
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty, !value.contains("$(") { return value }
+        if let containers = Bundle.main.object(forInfoDictionaryKey: "NSUbiquitousContainers") as? [String: Any],
+           let key = containers.keys.first, !key.isEmpty, !key.contains("$(") {
+            return key
+        }
+        return ""
+    }()
+
+    static var isConfigured: Bool { !containerIdentifier.isEmpty }
+}
+
 struct ICloudBackupRecord: Identifiable, Equatable, Sendable {
     let url: URL
     let modifiedAt: Date
