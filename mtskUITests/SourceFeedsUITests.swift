@@ -45,6 +45,8 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["source.feed.currentAddress"].waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(app.staticTexts["source.feed.currentAddress"].label.contains("/five"))
         type("source.feed.newAddress", "https://feed.invalid/eight")
+        let keyboardDone = app.buttons["source.feed.keyboardDone"].firstMatch
+        if keyboardDone.exists && keyboardDone.isHittable { keyboardDone.tap() }
         button("source.feed.binding.validate").tap()
         let matchCount = app.staticTexts["source.feed.binding.count"].firstMatch
         XCTAssertTrue(matchCount.waitForExistence(timeout: 20), app.debugDescription)
@@ -72,7 +74,10 @@ final class SourceFeedsUITests: XCTestCase {
         let delete = app.buttons["source.subscription.delete"].firstMatch
         if !delete.exists || !delete.isHittable { expanded.swipeLeft() }
         button("source.subscription.delete").tap()
-        let confirmation = app.alerts.firstMatch
+        // A destructive confirmationDialog is exposed as a sheet on iPhone,
+        // while alert-style confirmations remain under `alerts`.
+        let sheet = app.sheets.firstMatch
+        let confirmation = sheet.exists ? sheet : app.alerts.firstMatch
         XCTAssertTrue(confirmation.waitForExistence(timeout: 12), app.debugDescription)
         confirmation.buttons["取消"].tap()
         XCTAssertTrue(expanded.waitForExistence(timeout: 10), "取消删除保留订阅和书源成员")
@@ -347,6 +352,8 @@ final class SourceFeedsUITests: XCTestCase {
         row.swipeLeft()
         button("source.subscription.changeAddress")
         type("source.feed.newAddress", "https://feed.invalid/two")
+        let done = app.buttons["source.feed.keyboardDone"].firstMatch
+        if done.exists && done.isHittable { done.tap() }
         button("source.feed.binding.validate")
         XCTAssertTrue(app.staticTexts["source.feed.binding.count"].waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.staticTexts["source.feed.binding.count"].label.contains("2"))

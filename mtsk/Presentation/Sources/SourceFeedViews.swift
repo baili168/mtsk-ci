@@ -331,11 +331,12 @@ struct SourceFeedAddressSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }.disabled(busy || selectingNewLink)
-                        .accessibilityIdentifier("source.feed.address.close")
+                        .accessibilityIdentifier("source.feed.close")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("完成") { addressFocused = false }
+                        .accessibilityIdentifier("source.feed.keyboardDone")
                 }
             }
         }
