@@ -51,15 +51,24 @@ private enum FeedFilter: String, CaseIterable {
     }
 }
 
+enum SourceSubscriptionAction {
+    case check(SourceSubscription)
+    case changeAddress(SourceSubscription)
+    case copyAddress(SourceSubscription)
+    case rename(SourceSubscription, String?)
+    case delete(SourceSubscription)
+}
+
 struct SourceFeedList: View {
     @ObservedObject var library: SourceLibraryViewModel
     let onAdd: () -> Void
-    let onOpen: (SourceFeedRequest) -> Void
-    let onCheck: (SourceSubscription) -> Void
+    let onAction: (SourceSubscriptionAction) -> Void
+    let onToggleMember: (SourceSummary, Bool) -> Void
     let onRefresh: @MainActor () async -> Void
     @State private var query = ""
     @State private var appliedQuery = ""
     @State private var filter = FeedFilter.all
+    @State private var expandedFeedIDs: Set<UUID> = []
 
     private var busy: Bool { library.isUpdatingSubscriptions || library.isImporting || library.importPreview != nil }
     private var ink: Bool { AppSkinLayout.active.siteManager.isInk }
@@ -141,58 +150,236 @@ struct SourceFeedList: View {
         let hasUpdate = feed.listGroup == .updates
         let action = feed.lastError != nil ? "重试" : hasUpdate ? "更新" : "检查"
         let tint = feed.lastError != nil ? AppPalette.warning : AppPalette.selectionAccent
-        let open = { onOpen(SourceFeedRequest(feed: feed)) }
         let title = feed.displayTitle
         let subtitle = title != feed.host ? feed.host : (feed.isEnabled ? "参与批量检查与更新" : "批量检查与更新已关闭")
-        return HStack(spacing: 8) {
-            Button(action: open) {
+        let sources = Dictionary(library.sources.lazy.filter { feed.members[$0.alias] != nil }
+            .map { ($0.alias, $0) }, uniquingKeysWith: { old, _ in old })
+        let expanded = expandedFeedIDs.contains(feed.id)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).appFont(size: SiteManagerTableMetrics.titleSize(ink: ink))
                         .foregroundStyle(feed.isEnabled ? InkPaper.primaryStyle : InkPaper.secondaryStyle).lineLimit(1)
+                        .accessibilityIdentifier("source.subscription.title.\(feed.id.uuidString)")
                     Text(subtitle).appFont(size: 11).foregroundStyle(InkPaper.secondaryStyle)
                         .lineLimit(1).truncationMode(.middle)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("source.subscription.open")
-            Text("\(feed.members.count) 个书源").appFont(size: 10.5, weight: .medium)
-                .foregroundStyle(InkPaper.secondaryStyle).padding(.horizontal, 5).padding(.vertical, 2)
-                .background(InkPaper.secondaryText.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                .fixedSize().frame(minHeight: 44).contentShape(Rectangle())
-                .onTapGesture(perform: open)
-            Toggle("\(title) 参与批量更新", isOn: Binding(
-                get: { feed.isEnabled },
-                set: { enabled in
-                    guard !busy, enabled != feed.isEnabled else { return }
-                    Task { await library.setSubscriptionEnabled(feed, enabled: enabled) }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                Button {
+                    if expanded { expandedFeedIDs.remove(feed.id) }
+                    else { expandedFeedIDs.insert(feed.id) }
+                } label: {
+                    Label("\(feed.members.count) 个书源", systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .labelStyle(.titleAndIcon)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(InkPaper.secondaryStyle)
+                        .fixedSize()
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-            ))
-            .toggleStyle(.switch).tint(Color(uiColor: .systemGreen))
-            .labelsHidden().fixedSize().padding(.leading, 8)
-            .accessibilityIdentifier("source.subscription.enabled")
-            .accessibilityHint("只影响批量检查与更新，不改变书源启用状态")
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("source.subscription.members.\(feed.id.uuidString)")
+                .accessibilityHint("展开或收起此订阅已关联的书源")
+                Toggle("\(title) 参与批量更新", isOn: Binding(
+                    get: { feed.isEnabled },
+                    set: { enabled in
+                        guard !busy, enabled != feed.isEnabled else { return }
+                        Task { await library.setSubscriptionEnabled(feed, enabled: enabled) }
+                    }
+                ))
+                .toggleStyle(.switch).tint(Color(uiColor: .systemGreen))
+                .labelsHidden().fixedSize().padding(.leading, 8)
+                .accessibilityIdentifier("source.subscription.enabled")
+                .accessibilityHint("只影响批量检查与更新，不改变书源启用状态")
+            }
+            if expanded {
+                ForEach(feed.members.keys.sorted(), id: \.self) { alias in
+                    let source = sources[alias]
+                    HStack(spacing: 8) {
+                        Image(systemName: "book.closed")
+                            .font(.caption)
+                            .foregroundStyle(InkPaper.secondaryStyle)
+                        Text(source?.name ?? alias)
+                            .font(.subheadline)
+                            .foregroundStyle(source?.isEnabled == false ? InkPaper.secondaryStyle : InkPaper.primaryStyle)
+                            .lineLimit(1)
+                        Spacer()
+                        if let source {
+                            Toggle("\(source.name) 启用", isOn: Binding(get: { source.isEnabled }, set: { onToggleMember(source, $0) }))
+                                .labelsHidden().fixedSize()
+                                .accessibilityIdentifier("source.feed.member.enabled")
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .frame(minHeight: 34)
+                    .accessibilityIdentifier("source.subscription.member.\(alias)")
+                }
+                SubscriptionAdditionsSection(library: library, feed: feed, busy: busy)
+            }
         }
         .accessibilityElement(children: .contain)
-        .frame(minHeight: SiteManagerTableMetrics.rowHeight(ink: ink))
+        .accessibilityIdentifier("source.subscription.row.\(feed.id.uuidString)")
+        .frame(minHeight: SiteManagerTableMetrics.rowHeight(ink: ink), alignment: .leading)
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowBackground(ink ? InkPaper.canvas : Color(uiColor: .systemBackground))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(action) {
                 guard !busy else { return }
-                if hasUpdate {
-                    // Re-fetch the proposal; only an explicit confirmation may commit it.
-                    onOpen(.init(feed: feed, quick: true))
-                } else {
-                    onCheck(feed)
-                }
+                onAction(.check(feed))
             }
                 .tint(tint).disabled(busy)
                 .accessibilityIdentifier("source.subscription.update")
+            Button { onAction(.changeAddress(feed)) } label: { Label("改链接", systemImage: "link") }
+                .tint(AppPalette.selectionAccent).disabled(busy)
+                .accessibilityIdentifier("source.subscription.changeAddress")
+            Button { onAction(.copyAddress(feed)) } label: { Label("复制", systemImage: "doc.on.doc") }
+                .tint(.gray).disabled(busy)
+                .accessibilityIdentifier("source.subscription.copyAddress")
+            Button {
+                onAction(.rename(feed, feed.customName))
+            } label: { Label("改名", systemImage: "pencil") }
+                .tint(.indigo).disabled(busy)
+                .accessibilityIdentifier("source.subscription.rename")
+            Button(role: .destructive) { onAction(.delete(feed)) } label: { Label("删除", systemImage: "trash") }
+                .accessibilityIdentifier("source.subscription.delete")
         }
         .disabled(busy)
     }
 }
 
-/// Shared by source details and swipe actions. A saved link never applies a rule implicitly.
+/// Small, single-purpose link editor launched directly from a subscription row.
+/// On save, the subscription is rebound by identity and the new document is
+/// checked immediately; its normal selection preview follows after dismissal.
+struct SourceFeedAddressSheet: View {
+    @ObservedObject var library: SourceLibraryViewModel
+    let feed: SourceSubscription
+    let onRebound: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
+    @State private var bindingPreview: [String: String]?
+    @State private var message: String?
+    @State private var failure: String?
+    @State private var busy = false
+    @State private var selectingNewLink = false
+    @FocusState private var addressFocused: Bool
+
+    private var normalizedAddress: String? {
+        SourceSubscription.address(for: address.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    var body: some View {
+        CompatibleNavigationRoot {
+            Form {
+                Section("当前订阅地址") {
+                    Text(feed.address)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("source.feed.currentAddress")
+                    Button {
+                        UIPasteboard.general.string = feed.address
+                        message = "已复制当前订阅地址。"
+                    } label: {
+                        Label("复制当前地址", systemImage: "doc.on.doc")
+                    }.accessibilityIdentifier("source.feed.copyCurrentAddress")
+                } footer: {
+                    Text("订阅包含 \(feed.members.count) 个已安装书源。更换后先保留现有关联，再检查新文件中的变化。")
+                }
+
+                Section("新订阅地址") {
+                    TextField("输入新的 JSON/XBS 订阅链接", text: $address)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                        .keyboardType(.URL)
+                        .focused($addressFocused)
+                        .accessibilityIdentifier("source.feed.newAddress")
+                    if let bindingPreview {
+                        Label("唯一匹配 \(bindingPreview.count) 个现有书源", systemImage: "checkmark.circle")
+                            .foregroundStyle(InkPaper.accent)
+                            .accessibilityIdentifier("source.feed.binding.count")
+                    }
+                    Button {
+                        validateAddress()
+                    } label: {
+                        if selectingNewLink { ProgressView() }
+                        else { Label("检查新地址", systemImage: "checkmark.shield") }
+                    }
+                    .disabled(busy || selectingNewLink || normalizedAddress == nil)
+                    .accessibilityIdentifier("source.feed.binding.validate")
+                    if bindingPreview != nil {
+                        Button {
+                            saveAndReview()
+                        } label: {
+                            Label("保存并检查新增/更新", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(busy)
+                        .accessibilityIdentifier("source.feed.binding.save")
+                    }
+                } footer: {
+                    Text("匹配只按书源身份，不按显示名称。保存后会弹出导入预览，逐项选择本机未安装或规则有变化的书源；不会自动覆盖。")
+                }
+
+                if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                if let failure { Text(failure).font(.footnote).foregroundStyle(.orange) }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("修改订阅链接")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }.disabled(busy || selectingNewLink)
+                        .accessibilityIdentifier("source.feed.address.close")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { addressFocused = false }
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy || selectingNewLink)
+    }
+
+    private func validateAddress() {
+        guard !selectingNewLink, let target = normalizedAddress else { return }
+        selectingNewLink = true
+        message = nil
+        failure = nil
+        Task { @MainActor in
+            defer { selectingNewLink = false }
+            do {
+                let matches = try await library.previewSubscriptionBinding(address: target, aliases: Set(feed.members.keys))
+                guard normalizedAddress == target else { return }
+                bindingPreview = matches
+            } catch {
+                bindingPreview = nil
+                failure = (error as? ReaderError)?.errorDescription ?? "无法检查此更新地址，请确认链接和网络。"
+            }
+        }
+    }
+
+    private func saveAndReview() {
+        guard !busy, let target = normalizedAddress, let bindingPreview else { return }
+        busy = true
+        addressFocused = false
+        message = nil
+        failure = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await library.bindSubscription(feed, address: target, members: bindingPreview)
+                message = "新地址已保存，正在准备导入预览…"
+                // Let this link-editor sheet dismiss before the subscription
+                // result preview takes over the source-manager import sheet.
+                onRebound(target)
+                dismiss()
+            } catch {
+                failure = (error as? ReaderError)?.errorDescription ?? "未能保存新地址，原订阅保持不变。"
+            }
+        }
+    }
+}
+
+/// Retained for single-book-source operations (bind/check); group subscriptions
+/// now stay in the flat list and expose group actions through swipe operations.
 struct SourceFeedSheet: View {
     @ObservedObject var library: SourceLibraryViewModel
     let request: SourceFeedRequest
@@ -216,6 +403,13 @@ private struct FeedSelectionPage: View {
     @State private var editingAddress = false
     @State private var address = ""
     @State private var bindingPreview: [String: String]?
+    private struct AdditionsProposal: Identifiable {
+        let id = UUID()
+        let batch: SourceBatchImport
+    }
+    @State private var reboundFeed: SourceSubscription?
+    @State private var additionsProposal: AdditionsProposal?
+    @State private var isAddingSources = false
     @State private var update: SourceBatchImport?
     @State private var message: String?
     @State private var failure: String?
@@ -229,6 +423,10 @@ private struct FeedSelectionPage: View {
     // Checks rotate the write token. A full subscription can gain members, but a
     // member request must never expand its scope to another source.
     private var feed: SourceSubscription? {
+        if let reboundFeed, !single,
+           reboundFeed.id == request.feed?.id, reboundFeed.feedID == request.feed?.feedID {
+            return reboundFeed
+        }
         guard let initial = request.feed else { return nil }
         guard let latest = library.subscriptionFeeds.first(where: {
             $0.id == initial.id && $0.feedID == initial.feedID && $0.address == initial.address
@@ -310,6 +508,24 @@ private struct FeedSelectionPage: View {
         }
         .sheet(isPresented: $showScanner) {
             SourceQRScanner(onResult: { text in showScanner = false; useLink(text) }, onCancel: { showScanner = false })
+        }
+        .sheet(item: $additionsProposal) { proposal in
+            SourceImportPreviewSheet(preview: proposal.batch.preview, isImporting: isAddingSources,
+                subscriptionHint: "仅补充选中的新书源，不覆盖原有规则。\(proposal.batch.warnings.joined())",
+                onCancel: { if !isAddingSources { additionsProposal = nil } }, onImport: { selected in
+                    guard !isAddingSources, !selected.isEmpty else { return }
+                    isAddingSources = true
+                    Task { @MainActor in
+                        defer { isAddingSources = false; additionsProposal = nil }
+                        do {
+                            let result = try await library.addMissingSources(proposal.batch, selected: selected)
+                            message = "已补充 \(result.importedCount) 个书源。"
+                        } catch {
+                            failure = "未能补充新增书源，请重新检查更新地址。"
+                        }
+                    }
+                })
+                .interactiveDismissDisabled(isAddingSources)
         }
         .alert(single ? "解除当前书源的更新关联？" : "取消整个订阅？", isPresented: $confirmDetach) {
             Button("取消", role: .cancel) {}
@@ -430,7 +646,6 @@ private struct FeedSelectionPage: View {
                 }
             }
         }
-        if !single { SubscriptionAdditionsSection(library: library, feed: feed, busy: busy) }
         Section {
             Button(single ? "解除更新关联" : "取消订阅", role: .destructive) { confirmDetach = true }
                 .disabled(busy).accessibilityIdentifier("source.feed.detach")
@@ -454,7 +669,26 @@ private struct FeedSelectionPage: View {
                     let original = feed
                     perform(write: true) {
                         try await library.bindSubscription(original, address: target, members: bindingPreview)
-                        dismiss()
+                        editingAddress = false
+                        bindingPreview = nil
+                        address = ""
+                        guard !single,
+                              let refreshed = library.subscriptionFeeds.first(where: {
+                                  $0.address == target && $0.members == original?.members
+                              }) else {
+                            dismiss()
+                            return
+                        }
+                        reboundFeed = refreshed
+                        // Address rebinding only maps already-installed members.
+                        // Immediately surface unmatched new file members instead
+                        // of making the user unsubscribe and import again.
+                        let additions = try await library.previewAdditions(to: refreshed)
+                        if additions.preview.items.isEmpty {
+                            message = "更新地址已保存；该订阅没有新的书源。"
+                        } else {
+                            additionsProposal = AdditionsProposal(batch: additions)
+                        }
                     }
                 }.accessibilityIdentifier("source.feed.save")
             } else {

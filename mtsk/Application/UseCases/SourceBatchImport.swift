@@ -292,9 +292,13 @@ struct SourceBatchImport {
 
     struct UpdateSummary {
         var updated = 0
+        /// Members present in the file but not yet installed by this subscription.
+        var additions = 0
         var unchanged = 0
         var failed = 0
-        var message: String { "订阅书源更新 \(updated) 个，未变化 \(unchanged) 个，失败 \(failed) 个" }
+        var message: String {
+            "订阅书源更新 \(updated) 个，新书源 \(additions) 个，未变化 \(unchanged) 个，失败 \(failed) 个"
+        }
     }
 
     /// Only commit changed rows of this particular preview. The repository checks

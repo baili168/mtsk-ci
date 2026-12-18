@@ -1994,11 +1994,7 @@ struct RootView: View {
     }
 
     private func loadDiscoverUITestFixture() async {
-        let fixture: String
-        if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument) {
-            fixture = C15EarlyShelfFixture.sourceJSON
-        } else {
-        fixture = """
+        let fixture = """
         {
           "ui-test-discover": {
             "sourceName": "发现测试书源",
@@ -2075,7 +2071,6 @@ struct RootView: View {
           }
         }
         """
-        }
 
         do {
             let rawJSON: String
@@ -2093,6 +2088,12 @@ struct RootView: View {
                 audio["sourceUrl"] = "https://audio.example"
                 audio["sourceType"] = "audio"
                 sources["ui-test-discover-audio"] = audio
+                rawJSON = String(decoding: try JSONSerialization.data(withJSONObject: sources), as: UTF8.self)
+            } else if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument),
+                      var sources = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as? [String: [String: Any]],
+                      var sample = sources["ui-test-discover"] {
+                sample["bookWorld"] = ["category": C15EarlyShelfFixture.categoryAction]
+                sources["ui-test-discover"] = sample
                 rawJSON = String(decoding: try JSONSerialization.data(withJSONObject: sources), as: UTF8.self)
             } else {
                 rawJSON = fixture

@@ -19,7 +19,6 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         let discover = mode.buttons["发现"]
         XCTAssertTrue(discover.waitForExistence(timeout: 10), app.debugDescription)
         discover.tap()
-        XCTAssertTrue(app.buttons["discover.source.c15-reading-flow"].waitForExistence(timeout: 30), app.debugDescription)
         let result = app.buttons["discover.book.\(title)"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 30), app.debugDescription)
         result.tap()
@@ -32,7 +31,7 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         // Exit immediately: do not revisit the detail page to warm its TOC cache.
         XCTAssertTrue(back.waitForExistence(timeout: 15), app.debugDescription)
         back.tap()
-        XCTAssertTrue(discover.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.scrollViews["discover.scroll"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
 
         let shelfMode = app.descendants(matching: .any)["home.mode.picker"].firstMatch.buttons["书架"]
         XCTAssertTrue(shelfMode.waitForExistence(timeout: 15), app.debugDescription)

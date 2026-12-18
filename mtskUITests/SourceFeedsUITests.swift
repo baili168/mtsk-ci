@@ -2,6 +2,82 @@ import XCTest
 
 @MainActor
 final class SourceFeedsUITests: XCTestCase {
+    func testRebindSubscriptionFromFiveToEightShowsSelectionPreviewAndKeepsNewMembers() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-source-feeds"]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "feed-rebind-five-eight-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+
+        func button(_ id: String, timeout: TimeInterval = 20) -> XCUIElement {
+            let element = app.buttons[id].firstMatch
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                element.exists && element.isEnabled && element.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: timeout), .completed, "\(id): \(app.debugDescription)")
+            return element
+        }
+        func type(_ id: String, _ text: String) {
+            let field = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 15), app.debugDescription)
+            field.tap()
+            field.typeText(text)
+        }
+
+        button("root.drawer.button").tap()
+        button("drawer.siteManager").tap()
+        button("source.import.button").tap()
+        type("source.urlimport.field", "https://feed.invalid/five")
+        button("source.urlimport.confirm.button").tap()
+        XCTAssertTrue(app.staticTexts["source.import.preview.subscription"].firstMatch.waitForExistence(timeout: 15))
+        button("source.import.confirmSelected.button").tap()
+        button("书源订阅").tap()
+
+        let members = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members."))
+        XCTAssertEqual(members.count, 1, app.debugDescription)
+        XCTAssertTrue(members.firstMatch.label.contains("5 个书源"), app.debugDescription)
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.row.")).firstMatch
+        XCTAssertTrue(row.exists, app.debugDescription)
+        row.swipeLeft()
+        button("source.subscription.changeAddress").tap()
+
+        XCTAssertTrue(app.staticTexts["source.feed.currentAddress"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["source.feed.currentAddress"].label.contains("/five"))
+        type("source.feed.newAddress", "https://feed.invalid/eight")
+        button("source.feed.binding.validate").tap()
+        let matchCount = app.staticTexts["source.feed.binding.count"].firstMatch
+        XCTAssertTrue(matchCount.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(matchCount.label.contains("5"), matchCount.label)
+        button("source.feed.binding.save").tap()
+
+        let summary = app.staticTexts["source.import.preview.summary"].firstMatch
+        let previewReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            summary.exists && summary.label.contains("8 个书源") && summary.label.contains("新增")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [previewReady], timeout: 45), .completed, app.debugDescription)
+        XCTAssertTrue(summary.label.contains("更新"), summary.label)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "新增己书源")).firstMatch.exists, app.debugDescription)
+        // New additions are selectable; cancelling leaves the rebind intact and
+        // keeps the group flat rather than forcing an unsubscribe/re-import cycle.
+        button("source.import.confirmSelected.button").tap()
+        let expanded = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members.")).firstMatch
+        XCTAssertTrue(expanded.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(expanded.label.contains("8 个书源"), app.debugDescription)
+        expanded.tap()
+        XCTAssertTrue(app.staticTexts["source.subscription.member.新增己书源"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["source.subscription.member.新增庚书源"].exists)
+        XCTAssertTrue(app.staticTexts["source.subscription.member.新增辛书源"].exists)
+
+        let delete = app.buttons["source.subscription.delete"].firstMatch
+        if !delete.exists || !delete.isHittable { expanded.swipeLeft() }
+        button("source.subscription.delete").tap()
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 12), app.debugDescription)
+        confirmation.buttons["取消"].tap()
+        XCTAssertTrue(expanded.waitForExistence(timeout: 10), "取消删除保留订阅和书源成员")
+    }
+
     func testSourceRowSwipeExposesFiveActionsAtOneLevel() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -125,35 +201,40 @@ final class SourceFeedsUITests: XCTestCase {
         tap("source.import.confirmSelected.button")
         XCTAssertTrue(app.cells["source.manager.row.甲样例"].firstMatch.waitForExistence(timeout: 15))
         tap("书源订阅")
-        tap("source.subscription.open")
-        tap("source.feed.name.edit")
-        let input = app.textFields["source.feed.name.field"].firstMatch
-        XCTAssertTrue(input.waitForExistence(timeout: 10))
-        input.tap()
-        input.typeText("My Feed")
-        let done = app.buttons["source.feed.keyboardDone"].firstMatch
-        if done.exists && done.isHittable { tap("source.feed.keyboardDone") }
-        tap("source.feed.name.save")
-        let title = app.staticTexts["source.feed.name.title"].firstMatch
-        wait({ title.exists && title.label == "My Feed" }, "保存订阅名")
-        tap("source.feed.close")
-        tap("source.subscription.open")
-        wait({ title.exists && title.label == "My Feed" }, "重新进入名称不变")
+        let subscriptionRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members.")).firstMatch
+        XCTAssertTrue(subscriptionRow.waitForExistence(timeout: 15))
+        subscriptionRow.swipeLeft()
+        tap("source.subscription.rename")
+        let rename = app.alerts.textFields.firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 10), app.debugDescription)
+        rename.tap()
+        rename.typeText("My Feed")
+        app.alerts.buttons["保存"].tap()
+        let title = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.title.")).firstMatch
+        wait({ title.exists && title.label == "My Feed" }, "保存订阅名称")
+        subscriptionRow.tap()
+        XCTAssertTrue(app.staticTexts["source.subscription.member.甲样例"].waitForExistence(timeout: 10))
         let more = app.buttons["source.feed.additions"].firstMatch
         if !more.exists || !more.isHittable { app.swipeUp() }
         tap("source.feed.additions")
         wait({ count.exists && count.label.contains("1 个关闭") }, "补源预览应保留发布方关闭设置")
         XCTAssertTrue(app.staticTexts["source.import.preview.summary"].firstMatch.label.contains("共 1 个书源"))
         tap("source.import.confirmSelected.button")
-        tap("乙样例")
+        let member = app.staticTexts["source.subscription.member.乙样例"].firstMatch
+        XCTAssertTrue(member.waitForExistence(timeout: 15))
         let toggle = app.switches["source.feed.member.enabled"].firstMatch
         wait({ toggle.exists && toggle.value as? String == "0" }, "补充项应默认关闭")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         wait({ toggle.isEnabled && toggle.value as? String == "1" }, "手动开启只影响该成员")
-        tap("source.feed.back")
-        tap("source.feed.name.edit")
-        tap("source.feed.name.reset")
-        wait({ title.exists && title.label == "feed.invalid" }, "恢复多源订阅自动名")
+        subscriptionRow.swipeLeft()
+        tap("source.subscription.rename")
+        let resetName = app.alerts.textFields.firstMatch
+        XCTAssertTrue(resetName.waitForExistence(timeout: 10))
+        resetName.tap()
+        resetName.typeText("Renamed Feed")
+        app.alerts.buttons["保存"].tap()
+        XCTAssertTrue(subscriptionRow.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(title.label.contains("Renamed Feed"), "改名操作不离开列表")
     }
 
     func testSubscriptionSwitchDoesNotDisableSourcesAndSwipeCheckIsStillAvailable() {
@@ -196,20 +277,21 @@ final class SourceFeedsUITests: XCTestCase {
         expectSwitch("0")
         XCTAssertFalse(app.buttons["source.feed.close"].exists, "切换不应打开订阅详情")
 
-        button("source.subscription.open")
-        button("订阅甲")
-        XCTAssertTrue(app.buttons["source.feed.edit"].firstMatch.waitForExistence(timeout: 15))
-        button("source.feed.back")
-        button("source.feed.close")
+        let entry = ready(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members.")).firstMatch, "订阅行展开按钮")
+        entry.swipeLeft()
+        button("source.subscription.copyAddress")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已复制订阅地址")).firstMatch.waitForExistence(timeout: 10))
         expectSwitch("0")
-        let entry = ready(app.buttons["source.subscription.open"].firstMatch, "订阅行")
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["source.subscription.member.订阅甲"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["source.subscription.member.订阅乙"].exists)
         let swipeAction = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "source.subscription.update", "检查")).firstMatch
         XCTAssertFalse(swipeAction.exists && swipeAction.isHittable)
         entry.swipeLeft()
         ready(swipeAction, "左滑检查").tap()
         let status = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "已是最新")).firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertFalse(app.buttons["source.feed.close"].exists, "检查应只刷新列表，不打开订阅详情")
+        XCTAssertFalse(app.buttons["source.feed.close"].exists, "检查留在订阅列表，不打开二级详情")
         expectSwitch("0")
         button("我的书源")
         XCTAssertTrue(installed.waitForExistence(timeout: 15))
@@ -225,7 +307,7 @@ final class SourceFeedsUITests: XCTestCase {
         expectSwitch("1")
     }
 
-    func testLinkImportAndRebindOnlyOneMemberWithoutChangingItsSibling() {
+    func testRebindGroupLinkPreviewsUpdatesWithoutOpeningNestedDetails() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-source-feeds"]
@@ -260,52 +342,25 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 20))
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         button("书源订阅")
-        XCTAssertTrue(app.descendants(matching: .any)["2 个书源"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(app.buttons.matching(identifier: "source.subscription.open").count, 1)
-        button("source.subscription.open")
-        button("订阅甲")
-        button("source.feed.edit")
-        type("source.feed.address", "https://feed.invalid/two")
-        let keyboardDone = app.buttons["source.feed.keyboardDone"].firstMatch
-        if keyboardDone.exists && keyboardDone.isHittable {
-            button("source.feed.keyboardDone")
-        } else if app.keyboards.firstMatch.exists {
-            app.textFields["source.feed.address"].firstMatch.typeText("\n")
-        }
-        button("source.feed.validate")
-        button("source.feed.save")
-        // Both feeds start unchecked. Pulling the empty filtered list must still
-        // inspect the hidden subscriptions, without applying either set of rules.
-        button("可更新")
-        let empty = app.descendants(matching: .any)["source.feeds.noMatches"].firstMatch
-        XCTAssertTrue(empty.waitForExistence(timeout: 12), app.debugDescription)
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.43))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.91))
-        start.press(forDuration: 0.12, thenDragTo: end)
-        let match = app.buttons["source.subscription.open"].firstMatch
-        XCTAssertTrue(match.waitForExistence(timeout: 18), app.debugDescription)
-        XCTAssertTrue(empty.waitForNonExistence(timeout: 8))
-        XCTAssertEqual(app.buttons.matching(identifier: "source.subscription.open").count, 1)
-        XCTAssertFalse(app.buttons["source.feed.close"].exists, "下拉检查不能跳转到详情")
-        button("全部")
-        let latest = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "已是最新")).firstMatch
-        XCTAssertTrue(latest.waitForExistence(timeout: 12), "原订阅乙也应完成检查")
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members.")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), app.debugDescription)
+        row.swipeLeft()
+        button("source.subscription.changeAddress")
+        type("source.feed.newAddress", "https://feed.invalid/two")
+        button("source.feed.binding.validate")
+        XCTAssertTrue(app.staticTexts["source.feed.binding.count"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["source.feed.binding.count"].label.contains("2"))
+        button("source.feed.binding.save")
+        let preview = app.staticTexts["source.import.preview.summary"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            preview.exists && preview.label.contains("2 个书源") && preview.label.contains("更新")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 35), .completed, app.debugDescription)
+        button("source.import.confirmSelected.button")
         button("我的书源")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        XCTAssertTrue(first.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "订阅甲")).firstMatch.exists)
-        first.swipeLeft()
-        button("更新")
-        let apply = app.buttons["source.feed.apply"].firstMatch
-        XCTAssertTrue(apply.waitForExistence(timeout: 20))
-        if !apply.isHittable { app.swipeUp() }
-        tap(apply, "apply single update")
-        let done = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !apply.exists && app.staticTexts["source.feed.message"].firstMatch.exists
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 15), .completed)
-        button("source.feed.close")
         XCTAssertTrue(first.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "新版甲")).firstMatch.waitForExistence(timeout: 15))
-        XCTAssertTrue(second.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "订阅乙")).firstMatch.exists)
+        XCTAssertTrue(second.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "新版乙")).firstMatch.waitForExistence(timeout: 10))
         button("source.manager.back.button")
         XCTAssertTrue(app.buttons["root.drawer.button"].waitForExistence(timeout: 10))
     }

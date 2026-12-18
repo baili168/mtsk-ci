@@ -117,7 +117,7 @@ enum C15ReadingFlowFixture {
             guard let data = try? JSONSerialization.data(withJSONObject: [fixture]) else { return "[]" }
             return String(decoding: data, as: UTF8.self)
         }
-        var source: [String: Any] = [
+        let source: [String: Any] = [
             "sourceName": sourceName,
             "sourceUrl": sourceURL,
             "sourceType": ProcessInfo.processInfo.arguments.contains("-ui-test-video-catalog") ? "video" : "text",

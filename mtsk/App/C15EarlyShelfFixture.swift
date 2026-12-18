@@ -8,24 +8,15 @@ enum C15EarlyShelfFixture {
     static let title = "发现加架目录回归书"
     static let author = "C15 测试作者"
     static let latest = "第169章 最新章节"
-    /// The base reading source is already valid and discoverable in the C15
-    /// harness; this switch adds the deterministic discovery result to it.
-    static var sourceJSON: String {
-        guard let json = C15ReadingFlowFixture.sourceJSON.data(using: .utf8),
-              var sources = try? JSONSerialization.jsonObject(with: json) as? [String: [String: Any]],
-              var source = sources[C15ReadingFlowFixture.alias] else { return C15ReadingFlowFixture.sourceJSON }
+    /// Replace only the deterministic Discover fixture's category action,
+    /// preserving its already validated bookWorld source identity.
+    static var categoryAction: [String: Any] {
         let categoryBody = "<ul><li><a href=\"\(detailURL)\">\(title)</a><span>\(author)</span></li></ul>"
-        let category = [
-            "actionID": "category", "validConfig": "true", "parserID": "DOM", "host": C15ReadingFlowFixture.sourceURL,
+        return [
+            "actionID": "category", "validConfig": "true", "parserID": "DOM", "host": "https://10.255.255.1",
             "requestInfo": dataURLRequestScript(categoryBody), "responseFormatType": "html",
             "list": "//li", "bookName": "//a/text()", "detailUrl": "//a/@href", "author": "//span/text()"
         ]
-        source["bookWorld"] = ["category": category]
-        sources[C15ReadingFlowFixture.alias] = source
-        guard let data = try? JSONSerialization.data(withJSONObject: sources, options: [.sortedKeys]) else {
-            return C15ReadingFlowFixture.sourceJSON
-        }
-        return String(decoding: data, as: UTF8.self)
     }
 
     static var detailURL: String {

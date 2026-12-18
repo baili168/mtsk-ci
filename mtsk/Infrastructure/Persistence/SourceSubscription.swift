@@ -61,6 +61,10 @@ struct SourceSubscription: Identifiable, Sendable {
     }
     var host: String { URLComponents(string: address)?.host ?? "书源订阅" }
 
+    /// True only for a per-member settings view. A genuine one-member group is
+    /// still a feed, so the group review path must not treat it as a member row.
+    var isMemberScoped: Bool { representsMember }
+
     var displayTitle: String { customName ?? automaticTitle }
 
     /// Never use a signed URL, query item or arbitrary filename as a display name.

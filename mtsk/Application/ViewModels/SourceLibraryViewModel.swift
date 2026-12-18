@@ -733,14 +733,33 @@ final class SourceLibraryViewModel: ObservableObject {
     private static let downloadImport: SourceBatchImport.Download = { url in
         #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("-ui-testing"), args.contains("-ui-test-source-feeds"),
-           url.scheme == "https", url.host == "feed.invalid", ["/one", "/two", "/mixed"].contains(url.path),
-           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+            if args.contains("-ui-testing"), args.contains("-ui-test-source-feeds"),
+               url.scheme == "https", url.host == "feed.invalid", ["/one", "/two", "/mixed", "/five", "/eight"].contains(url.path),
+               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
             if url.path == "/mixed" {
                 let rows: [[String: Any]] = [
                     ["bookSourceName": "甲样例", "bookSourceUrl": "https://books.invalid/a", "enabled": true],
                     ["bookSourceName": "乙样例", "bookSourceUrl": "https://books.invalid/b", "enabled": false]
                 ]
+                return (try JSONSerialization.data(withJSONObject: rows), response)
+            }
+            if url.path == "/five" || url.path == "/eight" {
+                let keys = ["a", "b", "c", "d", "e"]
+                let baseNames = ["旧甲书源", "旧乙书源", "旧丙书源", "旧丁书源", "旧戊书源"]
+                let base = zip(baseNames, keys).map { name, key in
+                    ["bookSourceName": name, "bookSourceUrl": "https://books.invalid/\(key)"]
+                }
+                let rows: [[String: String]]
+                if url.path == "/five" {
+                    rows = base
+                } else {
+                    let updated = ["bookSourceName": "新版甲书源", "bookSourceUrl": "https://books.invalid/a"]
+                    let unchanged = Array(base.dropFirst())
+                    let additions = zip(["新增己书源", "新增庚书源", "新增辛书源"], ["f", "g", "h"]).map { name, key in
+                        ["bookSourceName": name, "bookSourceUrl": "https://books.invalid/\(key)"]
+                    }
+                    rows = [updated] + unchanged + additions
+                }
                 return (try JSONSerialization.data(withJSONObject: rows), response)
             }
             let prefix = url.path == "/two" ? "新版" : "订阅"
@@ -926,29 +945,102 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    /// A manual check remains available for paused feeds. It records status only;
-    /// never carry a checked proposal into the shared import or edit sheets.
+    /// Read the subscription document once and compare every row with the local
+    /// library. `.new` rows are not members yet; `.update` rows are members whose
+    /// rules changed. Nothing is written and no shared preview is published.
+    func inspectSubscriptionSnapshot(_ feed: SourceSubscription) async throws -> SourceBatchImport {
+        guard let address = SourceSubscription.address(for: feed.address) else {
+            throw ReaderError.invalidSource("订阅地址无效，请更换更新地址。")
+        }
+        return try await SourceBatchImport.prepare(address, using: importSourcesUseCase,
+                                                   subscribeAll: true, download: subscriptionDownload,
+                                                   progress: { _ in })
+    }
+
+    /// Manual check from the flat subscription row. A changed or extended file
+    /// opens the standard selection preview; new members never appear silently.
     func checkSubscriptionInPlace(_ feed: SourceSubscription) async {
         guard !Task.isCancelled, !isUpdatingSubscriptions, !isImporting, importPreview == nil else { return }
         clearFeedback()
+        if feed.isMemberScoped {
+            // A single source only refreshes its own rules. Expanding it to the
+            // whole file would label every sibling as a new source.
+            do {
+                let batch = try await checkSubscription(feed)
+                guard !Task.isCancelled else { return }
+                if batch.preview.updateCount > 0 {
+                    presentSuccess("发现 \(batch.preview.updateCount) 个规则更新，请从订阅行左滑进入预览。")
+                } else {
+                    presentSuccess("该更新来源已是最新版本。")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                presentFailure((error as? ReaderError)?.errorDescription ?? "检查订阅失败，请检查链接和网络后重试。")
+            }
+            return
+        }
         do {
-            let batch = try await checkSubscription(feed)
+            try startSubscriptionOperation("正在检查订阅…")
+            let current: SourceSubscription
+            let batch: SourceBatchImport
+            do {
+                current = try await currentSubscription(feed)
+                batch = try await inspectSubscriptionSnapshot(current)
+            } catch {
+                subscriptionProgress = nil
+                await reloadSubscriptions()
+                throw error
+            }
+            subscriptionProgress = nil
             guard !Task.isCancelled else { return }
-            let missing = max(0, feed.members.count - batch.preview.items.count)
-            let count = batch.preview.updateCount
+            let additions = batch.preview.items.filter { $0.status == .new && current.members[$0.alias] == nil }.count
+            let updates = batch.preview.items.filter { current.members[$0.alias] != nil && $0.status == .update }.count
+            if additions > 0 || updates > 0 {
+                try await publishSubscriptionReview(batch, feed: current, additions: additions, updates: updates)
+                return
+            }
+            let missing = max(0, current.members.count - batch.preview.items.filter { current.members[$0.alias] != nil }.count)
+            try? await sourceRepository.database.recordSubscriptionCheck(current, available: 0, updated: false, error: nil)
+            await reloadSubscriptions()
             if missing > 0 {
-                presentWarning("可更新 \(count) 个，\(missing) 个书源未唯一匹配，已保留原规则。")
-            } else if count > 0 {
-                presentSuccess("发现 \(count) 个书源可更新，左滑点「更新」可预览并确认。")
+                presentWarning("\(missing) 个已关联书源未唯一匹配，已保留原规则。")
             } else {
                 presentSuccess("该订阅已是最新版本。")
             }
         } catch is CancellationError {
+            subscriptionProgress = nil
             return
         } catch {
+            subscriptionProgress = nil
             guard !Task.isCancelled else { return }
             presentFailure((error as? ReaderError)?.errorDescription ?? "检查订阅失败，请检查链接和网络后重试。")
         }
+    }
+
+    /// Publish a reviewed snapshot into the shared selection sheet. The caller
+    /// has already cleared `subscriptionProgress`; commit stays explicit.
+    private func publishSubscriptionReview(_ batch: SourceBatchImport, feed: SourceSubscription,
+                                           additions: Int, updates: Int) async throws {
+        guard !isImporting, importPreview == nil else {
+            throw ReaderError.storageFailure("有其他导入操作正在进行，请稍后重试。")
+        }
+        guard !batch.preview.items.isEmpty else {
+            throw ReaderError.invalidSource(batch.subscriptionFailure)
+        }
+        clearFeedback()
+        importWarnings = batch.warnings
+        importProgress = nil
+        importReport = nil
+        pendingImportPayload = batch
+        importPreview = batch.preview
+        try? await sourceRepository.database.recordSubscriptionCheck(feed, available: additions + updates,
+                                                                     updated: false, error: nil)
+        await reloadSubscriptions()
+        let parts = [additions > 0 ? "\(additions) 个新书源" : nil,
+                     updates > 0 ? "\(updates) 个规则更新" : nil].compactMap { $0 }
+        presentSuccess("发现 " + parts.joined(separator: "、") + "，请在预览中确认。")
     }
 
     private func applyCheckedSubscription(_ batch: SourceBatchImport, feed: SourceSubscription) async throws -> SourceBatchImport.UpdateSummary {
@@ -1000,29 +1092,63 @@ final class SourceLibraryViewModel: ObservableObject {
             return
         }
         var summary = SourceBatchImport.UpdateSummary()
+        // Keep at most one reviewed snapshot: a single changed feed can open its
+        // selection preview directly; several changed feeds stay a toast so the
+        // user reviews each row consciously instead of an unexpected queue.
+        var singleReview: (feed: SourceSubscription, batch: SourceBatchImport, additions: Int, updates: Int)?
         for (index, feed) in feeds.enumerated() {
             if Task.isCancelled { break }
             subscriptionProgress = "\(title) \(index + 1)/\(feeds.count)"
             do {
                 guard try await sourceRepository.database.participatesInSubscriptionBatch(feed) else { continue }
-                let batch = try await inspectSubscription(feed)
                 if apply {
+                    let batch = try await inspectSubscription(feed)
                     let result = try await applyCheckedSubscription(batch, feed: feed)
                     summary.updated += result.updated
                     summary.unchanged += result.unchanged
                     summary.failed += result.failed
                 } else {
-                    try await finishCheck(batch, feed: feed)
-                    summary.updated += batch.preview.updateCount
-                    summary.unchanged += batch.preview.unchangedCount
-                    summary.failed += feed.members.count - batch.preview.items.count
+                    // Check mode must see the whole file, including members that
+                    // are not installed yet. A refresh-only batch only reports
+                    // changed rules of existing members.
+                    let snapshot = try await inspectSubscriptionSnapshot(feed)
+                    try Task.checkCancellation()
+                    let additions = snapshot.preview.items.filter {
+                        $0.status == .new && feed.members[$0.alias] == nil
+                    }.count
+                    let updates = snapshot.preview.items.filter {
+                        feed.members[$0.alias] != nil && $0.status == .update
+                    }.count
+                    let matched = snapshot.preview.items.filter { feed.members[$0.alias] != nil }.count
+                    summary.additions += additions
+                    summary.updated += updates
+                    summary.unchanged += snapshot.preview.items.count - additions - updates
+                    summary.failed += max(0, feed.members.count - matched)
+                    if additions > 0 || updates > 0 {
+                        if singleReview == nil {
+                            singleReview = (feed, snapshot, additions, updates)
+                        } else {
+                            singleReview = nil
+                        }
+                    }
                 }
             } catch is CancellationError { break }
             catch { summary.failed += feed.members.count }
         }
         if apply, summary.updated > 0 || summary.failed > 0 { await loadSources() } else { await reloadSubscriptions() }
         guard !Task.isCancelled else { return }
-        let message = apply ? summary.message : "可更新 \(summary.updated) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
+        let message = apply ? summary.message
+            : "可更新 \(summary.updated) 个，新书源 \(summary.additions) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
+        if !apply, let review = singleReview, importPreview == nil {
+            subscriptionProgress = nil
+            do {
+                try await publishSubscriptionReview(review.batch, feed: review.feed,
+                                                    additions: review.additions, updates: review.updates)
+            } catch {
+                presentFailure((error as? ReaderError)?.errorDescription ?? message)
+            }
+            return
+        }
         if summary.failed > 0 { presentWarning(message) } else { presentSuccess(message) }
     }
 

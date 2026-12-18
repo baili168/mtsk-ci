@@ -20,7 +20,11 @@ struct SiteManagerReplicaView: View {
     @State private var projectionCache = SiteManagerProjectionCache()
     @State private var isImportPresented = false
     @State private var showingSubscriptions = false
-    @State private var feedRequest: SourceFeedRequest?
+    @State private var subscriptionAddressFeed: SourceSubscription?
+    @State private var pendingSubscriptionReviewAddress: String?
+    @State private var subscriptionDeleteTarget: SourceSubscription?
+    @State private var subscriptionRenameTarget: SourceSubscription?
+    @State private var subscriptionRenameDraft = ""
     @State private var confirmUpdateAll = false
     @State private var checkingSubscriptions: Task<Void, Never>?
     @State private var importDraft = SourceImportDraft()
@@ -72,11 +76,13 @@ struct SiteManagerReplicaView: View {
                     .accessibilityIdentifier("source.manager.tabs")
                 }
                 if showingSubscriptions {
-                    SourceFeedList(library: viewModel, onAdd: { isImportPresented = true },
-                                   onOpen: { feedRequest = $0 },
-                                   onCheck: { startSubscriptionCheck($0) },
+                    SourceFeedList(library: viewModel,
+                                   onAdd: { isImportPresented = true }, onAction: handleSubscriptionAction,
+                                   onToggleMember: { source, enabled in
+                                       Task { await viewModel.setSourcesEnabled([source], enabled: enabled) }
+                                   },
                                    onRefresh: {
-                                       if let task = startSubscriptionCheck() { await task.value }
+                                         if let task = startSubscriptionCheck() { await task.value }
                                    })
                 } else {
                     sourceList(snapshot, linked: linked)
@@ -89,8 +95,58 @@ struct SiteManagerReplicaView: View {
             }) {
                 SourceImportSheet(viewModel: viewModel, draft: importDraft)
             }
-            .sheet(item: $feedRequest) { request in
-                SourceFeedSheet(library: viewModel, request: request)
+            .sheet(item: $subscriptionAddressFeed, onDismiss: {
+                guard let address = pendingSubscriptionReviewAddress else { return }
+                pendingSubscriptionReviewAddress = nil
+                Task { @MainActor in
+                    await Task.yield()
+                    await viewModel.importFromURL(address, subscribeAll: true)
+                }
+            }) { feed in
+                SourceFeedAddressSheet(library: viewModel, feed: feed) { address in
+                    pendingSubscriptionReviewAddress = address
+                    subscriptionAddressFeed = nil
+                }
+            }
+            .confirmationDialog(subscriptionDeleteTarget.map { "删除订阅“\($0.displayTitle)”？" } ?? "删除订阅？",
+                isPresented: Binding(get: { subscriptionDeleteTarget != nil }, set: { if !$0 { subscriptionDeleteTarget = nil } }),
+                titleVisibility: .visible) {
+                Button("删除订阅", role: .destructive) {
+                    guard let target = subscriptionDeleteTarget else { return }
+                    subscriptionDeleteTarget = nil
+                    Task {
+                        do {
+                            try await viewModel.unsubscribe(target)
+                            showToast("已删除订阅；已安装书源和阅读记录保留")
+                        } catch {
+                            showToast((error as? ReaderError)?.errorDescription ?? "删除订阅失败，请重试")
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) { subscriptionDeleteTarget = nil }
+            } message: {
+                Text("只移除订阅及成员关联，不会删除已安装书源或阅读记录。")
+            }
+            .alert("重命名订阅", isPresented: Binding(get: { subscriptionRenameTarget != nil }, set: { if !$0 { subscriptionRenameTarget = nil } })) {
+                TextField("订阅名称（留空恢复自动名称）", text: $subscriptionRenameDraft)
+                Button("取消", role: .cancel) { subscriptionRenameTarget = nil }
+                Button("保存") {
+                    guard let target = subscriptionRenameTarget else { return }
+                    subscriptionRenameTarget = nil
+                    Task {
+                        do {
+                            try await viewModel.renameSubscription(target, name: SourceSubscription.validCustomName(subscriptionRenameDraft))
+                            showToast("订阅名称已保存")
+                        } catch {
+                            showToast((error as? ReaderError)?.errorDescription ?? "无法修改订阅名称")
+                        }
+                    }
+                }
+            } message: {
+                Text("名称只影响本机显示，不修改订阅文件；留空则恢复自动名称。")
+            }
+            .onChangeCompat(of: viewModel.importPreview != nil) { isReady in
+                if isReady, !isImportPresented { isImportPresented = true }
             }
             .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
             .sheet(isPresented: $isCheckSheetPresented) {
@@ -130,7 +186,31 @@ struct SiteManagerReplicaView: View {
 
     private func openFeed(for source: SourceSummary, quick: Bool) {
         guard canStartSourceOperation else { showToast("请先完成当前书源操作"); return }
-        feedRequest = SourceFeedRequest(source: source, feeds: viewModel.subscriptionFeeds, quick: quick)
+        guard let feed = viewModel.subscriptionFeeds.first(where: { $0.members[source.alias] != nil })?.scoped(to: source.alias) else {
+            showToast("此书源没有更新订阅"); return
+        }
+        if quick { handleSubscriptionAction(.check(feed)) }
+        else { handleSubscriptionAction(.changeAddress(feed)) }
+    }
+
+    private func handleSubscriptionAction(_ action: SourceSubscriptionAction) {
+        switch action {
+        case .check(let feed):
+            guard !isImportPresented, subscriptionAddressFeed == nil, canStartSourceOperation else { return }
+            Task { @MainActor in
+                await viewModel.checkSubscriptionInPlace(feed)
+            }
+        case .changeAddress(let feed):
+            subscriptionAddressFeed = feed
+        case .copyAddress(let feed):
+            UIPasteboard.general.string = feed.address
+            showToast("已复制订阅地址")
+        case .rename(let feed, let name):
+            subscriptionRenameDraft = name ?? ""
+            subscriptionRenameTarget = feed
+        case .delete(let feed):
+            subscriptionDeleteTarget = feed
+        }
     }
 
     private func sourceList(_ snapshot: ListSnapshot, linked: Set<String>) -> some View {
@@ -223,7 +303,7 @@ struct SiteManagerReplicaView: View {
                 .transition(.appMoveFade(edge: .bottom))
             }
 
-            if !isImportPresented, feedRequest == nil, let progress = viewModel.subscriptionProgress ?? viewModel.importProgress {
+            if !isImportPresented, subscriptionAddressFeed == nil, let progress = viewModel.subscriptionProgress ?? viewModel.importProgress {
                 ProgressView(progress)
                     .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     .padding(.bottom, 26)
@@ -382,7 +462,7 @@ struct SiteManagerReplicaView: View {
     /// always queries the enabled subscriptions in storage, never the visible rows.
     @discardableResult
     private func startSubscriptionCheck(_ feed: SourceSubscription? = nil) -> Task<Void, Never>? {
-        guard checkingSubscriptions == nil, canStartSourceOperation, feedRequest == nil,
+        guard checkingSubscriptions == nil, canStartSourceOperation, subscriptionAddressFeed == nil,
               !isImportPresented, !Task.isCancelled else { return nil }
         let task = Task { @MainActor in
             defer { checkingSubscriptions = nil }

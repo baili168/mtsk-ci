@@ -44,16 +44,19 @@ final class ExternalDocumentShareUITests: XCTestCase {
         if welcome.waitForExistence(timeout: 3), welcome.isHittable { welcome.tap() }
         let browse = files.tabBars.buttons.matching(NSPredicate(format: "label IN %@", ["Browse", "浏览"])).firstMatch
         if browse.waitForExistence(timeout: 5) { browse.tap() }
-        if !item("HJJson").exists && !isShareSenderFolder() {
+        // The system Files app can return from a shared document in a sidebar or
+        // a different folder. Re-enter ShareSender before every attempt instead
+        // of relying on the previous iteration's collection view state.
+        func enterShareSenderFolder() -> Bool {
+            files.activate()
+            if isShareSenderFolder() { return true }
+            if browse.exists && browse.isHittable { browse.tap() }
             let device = labeled(["On My iPhone", "我的 iPhone", "我的iPhone"])
-            if !device.waitForExistence(timeout: 3), browse.exists { browse.tap() }
-            XCTAssertTrue(device.waitForExistence(timeout: 12), files.debugDescription)
-            device.tap()
-        }
-        if !item("HJJson").exists && !isShareSenderFolder() {
+            if device.waitForExistence(timeout: 5), device.isHittable { device.tap() }
             let folder = item("ShareSender")
-            XCTAssertTrue(folder.waitForExistence(timeout: 20), files.debugDescription)
+            guard folder.waitForExistence(timeout: 10) else { return false }
             folder.tap()
+            return isShareSenderFolder() || item("HJJson").waitForExistence(timeout: 10)
         }
         switchFilesToListIfNeeded()
         for (prefix, name) in [("HJJson", "文件交接阅读"), ("HJNative", "文件交接原生")] {
@@ -61,25 +64,26 @@ final class ExternalDocumentShareUITests: XCTestCase {
                 if prefix == "HJJson" {
                     XCTAssertEqual(app.state, .notRunning)
                 } else {
-                    files.activate()
                     XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
                 }
-                let more = files.buttons["DOC.itemCollectionMenuButton.Ellipsis"].firstMatch
-                XCTAssertTrue(more.waitForExistence(timeout: 10), files.debugDescription)
-                more.tap()
-                let select = labeled(["选择", "Select"])
-                XCTAssertTrue(select.waitForExistence(timeout: 8), files.debugDescription)
-                select.tap()
+                XCTAssertTrue(enterShareSenderFolder(), files.debugDescription)
                 let document = item(prefix)
                 XCTAssertTrue(document.waitForExistence(timeout: 15), files.debugDescription)
-                document.tap() // Select the actual file, rather than preview it.
+                document.press(forDuration: 1.2)
+                let contextShare = labeled(["共享", "共享…", "分享", "分享…", "Share", "Share…", "Share..."])
+                XCTAssertTrue(contextShare.waitForExistence(timeout: 10), files.debugDescription)
+                contextShare.tap()
                 let share = labeled(["Share", "Share…", "Share...", "共享", "共享…", "分享", "分享…"])
                 let shareReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                     share.exists && share.isEnabled && share.isHittable
                 }, object: nil)
-                XCTAssertEqual(XCTWaiter.wait(for: [shareReady], timeout: 12), .completed, files.debugDescription)
-                share.tap()
-                guard chooseReader(in: files) else { return }
+                // iOS 16.2 either opens the activity sheet directly (the context
+                // menu item itself carries the share action) or shows a second
+                // share row. Tap only when a distinct, enabled row exists.
+                if XCTWaiter.wait(for: [shareReady], timeout: 4) == .completed {
+                    share.tap()
+                }
+                guard chooseReaderFromFiles() else { return }
                 XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25), files.debugDescription)
                 let summary = app.staticTexts["source.import.preview.summary"].firstMatch
                 let source = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
@@ -142,6 +146,49 @@ final class ExternalDocumentShareUITests: XCTestCase {
                 XCTAssertEqual(app.state, .runningForeground)
             }
         }
+    }
+
+    /// Files can host the activity sheet itself or hand it to SpringBoard.
+    /// Prefer a labelled 红笺 destination; otherwise tap the leftmost app cell of
+    /// the top row (the reader is the only installed document handler).
+    private func chooseReaderFromFiles() -> Bool {
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func labelledTarget(in app: XCUIApplication) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format:
+                "label CONTAINS %@ OR label CONTAINS %@ OR identifier CONTAINS %@",
+                "红笺", "紅箋", "com.baili.yy")).firstMatch
+        }
+        for app in [files, springboard] {
+            let target = labelledTarget(in: app)
+            if target.waitForExistence(timeout: 6), target.isHittable {
+                target.tap()
+                return true
+            }
+        }
+        for app in [files, springboard] {
+            let list = app.otherElements["ActivityListView"].firstMatch
+            guard list.waitForExistence(timeout: 6) else { continue }
+            let cells = list.descendants(matching: .cell)
+            var candidates: [(x: CGFloat, element: XCUIElement)] = []
+            for index in 0..<min(cells.count, 8) {
+                let cell = cells.element(boundBy: index)
+                guard cell.exists, cell.isHittable else { continue }
+                let frame = cell.frame
+                guard frame.width > 30, frame.height > 30, frame.minY > 40 else { continue }
+                candidates.append((frame.minX, cell))
+            }
+            if let first = candidates.sorted(by: { $0.x < $1.x }).first {
+                first.element.tap()
+                return true
+            }
+        }
+        let attachment = XCTAttachment(screenshot: files.screenshot())
+        attachment.name = "Files share sheet missing reader"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTFail("Missing 红笺 in the Files share sheet.\nFiles:\n\(files.debugDescription)")
+        return false
     }
 
     private func chooseReader(in sender: XCUIApplication) -> Bool {
