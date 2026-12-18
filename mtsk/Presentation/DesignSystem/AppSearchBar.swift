@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Unified search input field used across Search, Site Manager, Catalog, and Debuggers.
+/// Unified search input field used across Search, Site Manager, Catalog, and Settings.
 struct AppSearchBar: View {
     enum Style {
         /// Standard 40pt capsule search bar for primary page headers.

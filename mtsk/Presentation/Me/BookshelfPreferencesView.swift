@@ -14,7 +14,6 @@ struct BookshelfPreferencesView: View {
     @AppStorage("autoRead") private var autoRead = false
     @AppStorage("bs_tapCoverOpensDetail") private var tapCoverOpensDetail = false
     @AppStorage("bs_showUpdateBadge") private var showsUpdateBadge = true
-    @AppStorage(BookOpenAnimationPreference.key) private var bookOpenAnimation = true
     
     var body: some View {
         Form {
@@ -50,8 +49,6 @@ struct BookshelfPreferencesView: View {
                 
                 Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
                     .accessibilityIdentifier("settings.bookshelf.updateBadge")
-                Toggle("打开书籍时播放翻书动画", isOn: $bookOpenAnimation)
-                    .accessibilityIdentifier("settings.bookshelf.openAnimation")
             }
         }
         .navigationTitle("书架设置")

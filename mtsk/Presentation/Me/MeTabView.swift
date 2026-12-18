@@ -20,9 +20,7 @@ struct MeTabView: View {
     /// 云备份页里的「本地书库」用；为 nil 时不显示该分区。
     let localLibrary: LocalBookLibrary?
     @State private var selectedDestination: MeDestination?
-    @State private var showsDictionaryRules = false
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
-    @AppStorage("bs_shiDu") private var showTrialHint = false
     @AppStorage("changLiang") private var keepScreenOn = false
     @AppStorage("bs_sortType") private var sortTypeRaw = BookshelfSortMode.mixed.rawValue
     @AppStorage("bs_updateType") private var updateTypeRaw = BookshelfUpdatePolicy.everyHalfHour.rawValue
@@ -32,7 +30,6 @@ struct MeTabView: View {
     @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
-    @AppStorage(BookOpenAnimationPreference.key) private var bookOpenAnimation = true
 
     init(viewModel: MeViewModel, initialDestination: MeDestination? = nil, localLibrary: LocalBookLibrary? = nil) {
         _viewModel = StateObject(wrappedValue: viewModel)
@@ -58,7 +55,6 @@ struct MeTabView: View {
             }
 
             Section("阅读") {
-                Toggle("试读提示", isOn: $showTrialHint)
                 Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
                 Toggle("文本阅读界面长按选择文字", isOn: $longPressSelectText)
@@ -81,15 +77,12 @@ struct MeTabView: View {
                     .accessibilityIdentifier("settings.bookshelf.tapDetail")
                 Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
                     .accessibilityIdentifier("settings.bookshelf.updateBadge")
-                Toggle("打开书籍时播放翻书动画", isOn: $bookOpenAnimation)
-                    .accessibilityIdentifier("settings.bookshelf.openAnimation")
                 settingsRow(title: String(localized: "书本搜索界面设置"), destination: .searchSettings)
             }
 
             Section {
                 settingsRow(title: String(localized: "漫画阅读界面设置"), destination: .comicReaderSettings)
                 settingsRow(title: String(localized: "文本阅读界面设置"), destination: .readerSettings)
-                Button("词典规则") { showsDictionaryRules = true }
                 Toggle("显示书源检测进度条", isOn: $showSourceCheckBanner)
             } header: {
                 Text("书源与内容")
@@ -112,7 +105,6 @@ struct MeTabView: View {
             destinationView(for: destination)
         }
         .inkScrollBackground()
-        .sheet(isPresented: $showsDictionaryRules) { ReaderDictionaryRulesView() }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .hidesNavigationBarCompat(false)
@@ -603,7 +595,6 @@ private struct SearchSettingsPage: View {
 
 private struct BookshelfSettingsPage: View {
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
-    @AppStorage("bs_shiDu") private var showTrialHint = false
     @AppStorage("autoRead") private var autoRead = false
     @AppStorage("bs_sortType") private var sortTypeRaw = BookshelfSortMode.mixed.rawValue
     @AppStorage("bs_updateType") private var updateTypeRaw = BookshelfUpdatePolicy.everyHalfHour.rawValue
@@ -612,7 +603,6 @@ private struct BookshelfSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Toggle("试读提示", isOn: $showTrialHint)
                 Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
                 Picker("书架排序方式", selection: $sortTypeRaw) {
                     ForEach(BookshelfSortMode.allCases) { mode in

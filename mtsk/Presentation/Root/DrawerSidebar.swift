@@ -68,16 +68,15 @@ struct DrawerSidebar: View {
     }
 
     var body: some View {
-        // 经典、纸墨在本文件；灯下、黑洞在 DrawerSidebar+Dengxia.swift / DrawerSidebar+BlackHole.swift。
+        // 经典、纸墨在本文件；灯下在 DrawerSidebar+Dengxia.swift。
         switch DrawerSidebarAppearanceKind.active {
         case .classic: classicBody
         case .ink: inkBody
         case .dengxia: dengxiaBody
-        case .blackHole: blackHoleBody
         }
     }
 
-    // 以下三个灯下、黑洞抽屉共用（两个主题文件都会调用）。
+    // 以下三个灯下抽屉共用。
     func dengxiaCount(for item: DrawerMenuItem) -> Int? {
         switch item {
         case .defaultShelf: return defaultShelfCount

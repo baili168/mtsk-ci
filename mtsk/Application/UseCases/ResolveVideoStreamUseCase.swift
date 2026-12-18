@@ -37,7 +37,7 @@ struct ResolveVideoStreamUseCase {
         #if DEBUG && targetEnvironment(simulator)
         if chapter.sourceID == C15ReadingFlowFixture.alias,
            ProcessInfo.processInfo.arguments.contains("-ui-test-video-catalog"),
-           let local = Bundle.main.url(forResource: "BlackHoleDiskDay", withExtension: "mp4") {
+           let local = Bundle.main.url(forResource: "VideoPlaybackFixture", withExtension: "mp4") {
             return VideoStream(url: local, headers: [:], cookies: [])
         }
         #endif

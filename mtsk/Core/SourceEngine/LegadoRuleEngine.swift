@@ -371,7 +371,6 @@ final class LegadoRuleAnalyzer {
         guard let normalized = rawRule?.trimmingCharacters(in: .whitespacesAndNewlines), !normalized.isEmpty else {
             return []
         }
-        let started = Date()
         let (rule, reversed) = stripListOrderingPrefix(normalized)
         let parseContext = sourceRuleContext ?? LegadoSourceRuleParseContext(
             content: content,
@@ -405,18 +404,6 @@ final class LegadoRuleAnalyzer {
                 redirectURL: resolvedRedirectURL
             )
             let output = reversed ? reindexedNodes(Array(chainNodes.reversed())) : chainNodes
-            if let override = recordTrace(
-                params: params,
-                ruleKind: "nodes",
-                rule: normalized,
-                input: content,
-                output: output.map { stringValue($0.value) },
-                started: started
-            ) {
-                return reindexedNodes(override.map {
-                    LegadoRuleNode(value: $0, baseURL: baseURL, redirectURL: resolvedRedirectURL)
-                })
-            }
             return output
         }
         return []
@@ -1676,7 +1663,6 @@ final class LegadoRuleAnalyzer {
         guard let normalized = rawRule?.trimmingCharacters(in: .whitespacesAndNewlines), !normalized.isEmpty else {
             return (values: [], backend: nil)
         }
-        let started = Date()
 
         // SourceRule's `<js>`/`@js:` segments are separate Android rules, not
         // a special suffix of the preceding CSS/XPath expression. Every
@@ -1745,16 +1731,6 @@ final class LegadoRuleAnalyzer {
                backend == .jsonPath || backend == .xpath,
                !values.isEmpty {
                 values = [values.joined(separator: "\n")]
-            }
-            if let override = recordTrace(
-                params: params,
-                ruleKind: isURL ? "url" : "string",
-                rule: normalized,
-                input: node.value,
-                output: values,
-                started: started
-            ) {
-                values = override
             }
             state?.setResult(values.count == 1 ? values[0] : values)
             return (values: values, backend: evaluatedBackend)
@@ -1971,37 +1947,6 @@ final class LegadoRuleAnalyzer {
     func chapterRuleVariables(for params: LegadoRuntimeParams) -> [String: String] {
         guard let chapterScopeID = params.ruleScope.chapterScopeID else { return [:] }
         return javaScriptRuntime.legadoVariableSnapshot(sourceKey: chapterScopeID)
-    }
-
-    private func recordTrace(
-        params: LegadoRuntimeParams,
-        ruleKind: String,
-        rule: String,
-        input: Any,
-        output: [String],
-        started: Date
-    ) -> [String]? {
-        guard let override = SourceRuleDebugTrace.recorder?.record(
-            sourceKey: params.source.bookSourceUrl,
-            actionID: params.extras["actionID"] as? String ?? "",
-            ruleKind: ruleKind,
-            rule: rule,
-            input: input,
-            output: output,
-            elapsedMs: Int(Date().timeIntervalSince(started) * 1_000)
-        ) else {
-            return nil
-        }
-        let scopeID = legadoPutScopeID(params: params)
-        for (key, value) in override.variables {
-            putGetVariableSet(value, for: putGetVariableKey(key, scopeID: scopeID))
-            javaScriptRuntime.setLegadoVariable(
-                sourceKey: scopeID,
-                key: key,
-                value: value
-            )
-        }
-        return override.output
     }
 
     private func normalizedRuleValues(
@@ -7548,7 +7493,7 @@ final class LegadoRuleAnalyzer {
         (function(__legadoBindings, __legadoPublicGlobal) {
           var __legadoPublicNames = [
             "key", "page", "index", "baseUrl", "book", "chapter", "chapters", "filters", "title",
-            "content", "src", "rssArticle", "nextChapterUrl", "speakText", "speakSpeed", "source", "requestInfo",
+            "content", "src", "nextChapterUrl", "speakText", "speakSpeed", "source", "requestInfo",
             "responseUrl", "responseURL", "redirectUrl", "redirectURL", "queryInfo", "cookie", "cache",
             "java", "__legadoContentWasSet", "__legadoInitialResult",
             "__normalizeAndroidLegacyJSLib", "__promoteAndroidLegacyJSLibLexicals"
@@ -7605,7 +7550,6 @@ final class LegadoRuleAnalyzer {
         var content = __legadoRuntimeParams.content !== undefined && __legadoRuntimeParams.content !== null ? __legadoRuntimeParams.content : (__legadoRuntimeParams.src || result);
         var src = __legadoRuntimeParams.src !== undefined && __legadoRuntimeParams.src !== null ? __legadoRuntimeParams.src : content;
         var __legadoContentWasSet = false;
-        var rssArticle = __legadoRuntimeParams.rssArticle || __legadoRuntimeParams.article || {};
         var nextChapterUrl = __legadoRuntimeParams.nextChapterUrl || __legadoRuntimeParams.nextChapterURL || __legadoChapter.nextChapterUrl || __legadoChapter.nextChapterURL || "";
         var speakText = (__legadoRuntimeParams.speakText !== undefined && __legadoRuntimeParams.speakText !== null)
           ? String(__legadoRuntimeParams.speakText)
@@ -12148,7 +12092,6 @@ final class LegadoRuleAnalyzer {
             title = undefined;
             src = undefined;
             nextChapterUrl = undefined;
-            rssArticle = undefined;
             return;
           }
           if (__legadoJavaExecutionContext === "base-source") {
@@ -12216,7 +12159,6 @@ final class LegadoRuleAnalyzer {
             title = undefined;
             src = __legadoRuntimeParams.src === undefined ? undefined : __legadoRuntimeParams.src;
             nextChapterUrl = undefined;
-            rssArticle = undefined;
             return;
           }
           // AnalyzeRule exposes nullable model bindings exactly as the
@@ -12230,7 +12172,6 @@ final class LegadoRuleAnalyzer {
           nextChapterUrl = __legadoRuntimeParams.hasChapterContext === true
             ? (__legadoRuntimeParams.nextChapterUrl || __legadoRuntimeParams.nextChapterURL || __legadoChapter.nextChapterUrl || __legadoChapter.nextChapterURL || null)
             : null;
-          rssArticle = __legadoRuntimeParams.hasRssArticleContext === true ? rssArticle : null;
           chapters = __legadoRuntimeParams.chapters || (__legadoRuntimeParams.extras && __legadoRuntimeParams.extras.chapters) || null;
         }
         // 新版发现筛选：`infoMap` 是「控件标题 → 当前值」，由 Swift 经 exploreInfoMap 传入并持久化；
@@ -12378,7 +12319,6 @@ final class LegadoRuleAnalyzer {
           get title() { return title; }, set title(value) { title = value; },
           get content() { return content; }, set content(value) { content = value; },
           get src() { return src; }, set src(value) { src = value; },
-          get rssArticle() { return rssArticle; }, set rssArticle(value) { rssArticle = value; },
           get nextChapterUrl() { return nextChapterUrl; }, set nextChapterUrl(value) { nextChapterUrl = value; },
           get speakText() { return speakText; }, set speakText(value) { speakText = value; },
           get speakSpeed() { return speakSpeed; }, set speakSpeed(value) { speakSpeed = value; },
@@ -12755,8 +12695,7 @@ struct LegadoRuntimeParams {
             "filters": filters,
             "hasBookContext": ruleScope.hasBookContext,
             "hasChapterContext": ruleScope.hasChapterContext,
-            "hasRuleDataContext": modelObjects.ruleData != nil,
-            "hasRssArticleContext": extras["rssArticle"] != nil || extras["article"] != nil
+            "hasRuleDataContext": modelObjects.ruleData != nil
         ]
         if let bookScopeID = ruleScope.bookScopeID {
             payload["bookScopeID"] = bookScopeID

@@ -130,14 +130,12 @@ struct DengxiaDiscoverHome<Detail: View>: View {
         return result
     }
 
-    /// 夜阑的精选大卡用铺开的封面，不立书。
-    private var usesSpreadHeroCard: Bool { DiscoverAppearanceKind.active == .yelan }
     private var heroVerticalPadding: CGFloat { 24 }
 
     var body: some View {
         // Lazy：横排滚到才出现，出现才请求。
         LazyVStack(alignment: .leading, spacing: 0) {
-            if !usesSpreadHeroCard || tabs.count <= 1 { sourceRow }
+            sourceRow
             if allEntries.isEmpty {
                 emptyState
             } else {
@@ -170,43 +168,39 @@ struct DengxiaDiscoverHome<Detail: View>: View {
 
     private var sourceRow: some View {
         HStack(spacing: 8) {
-            if !usesSpreadHeroCard {
-                Button(action: onSwitchSource) {
-                    HStack(spacing: 4) {
-                        Text(sourceName)
-                            .dengxiaSerif(size: 22, bold: true)
-                            .foregroundStyle(InkPaper.ink)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(InkPaper.inkTertiary)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(AppPressableButtonStyle())
-                .accessibilityLabel("当前书源\(sourceName)，切换书源")
-                .accessibilityIdentifier("root.discover.source.button")
-                Spacer(minLength: 0)
-                // 需要登录的书源（大灰狼、书山等）：登录 / 注册入口，显示当前登录状态；登录完成后重新加载发现内容。
-                DiscoverSourceLoginButton(
-                    source: viewModel.selectedSource,
-                    container: container,
-                    viewModel: viewModel,
-                    authCoordinator: authCoordinator
-                ) { source in
-                    SourceLoginStatusLabel(source: source, compact: true)
-                        .appFont(size: 14, weight: .medium)
+            Button(action: onSwitchSource) {
+                HStack(spacing: 4) {
+                    Text(sourceName)
+                        .dengxiaSerif(size: 22, bold: true)
                         .foregroundStyle(InkPaper.ink)
                         .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .background(Capsule().fill(InkPaper.surface.opacity(0.75)))
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(InkPaper.inkTertiary)
                 }
-            } else {
-                Spacer(minLength: 0)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityLabel("当前书源\(sourceName)，切换书源")
+            .accessibilityIdentifier("root.discover.source.button")
+            Spacer(minLength: 0)
+            // 需要登录的书源（大灰狼、书山等）：登录 / 注册入口，显示当前登录状态；登录完成后重新加载发现内容。
+            DiscoverSourceLoginButton(
+                source: viewModel.selectedSource,
+                container: container,
+                viewModel: viewModel,
+                authCoordinator: authCoordinator
+            ) { source in
+                SourceLoginStatusLabel(source: source, compact: true)
+                    .appFont(size: 14, weight: .medium)
+                    .foregroundStyle(InkPaper.ink)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(Capsule().fill(InkPaper.surface.opacity(0.75)))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             sourceActions
         }
@@ -264,10 +258,6 @@ struct DengxiaDiscoverHome<Detail: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("dengxia.discover.tab.\(item.rawValue)")
-            }
-            if usesSpreadHeroCard {
-                Spacer(minLength: 0)
-                HStack(spacing: 4) { sourceActions }
             }
         }
         .padding(.horizontal, 24)
@@ -333,14 +323,7 @@ struct DengxiaDiscoverHome<Detail: View>: View {
                 .padding(.top, 16)
         } else {
             Group {
-                if usesSpreadHeroCard {
-                    GeometryReader { proxy in
-                        heroPages(items, entry: entry, pageWidth: max(1, proxy.size.width))
-                    }
-                    .frame(height: YelanDiscoverHeroCard.height + 2 * heroVerticalPadding)
-                } else {
-                    heroPages(items, entry: entry, pageWidth: WindowMetrics.current.width)
-                }
+                heroPages(items, entry: entry, pageWidth: WindowMetrics.current.width)
             }
             .padding(.vertical, -14)
             HStack(spacing: 6) {
@@ -366,19 +349,11 @@ struct DengxiaDiscoverHome<Detail: View>: View {
                     let subtitle = Self.meta(item, includeWordCount: false)
                     let blurb = item.desc?.nonEmptySingleLine
                     Button { pushedBook = item } label: {
-                        if usesSpreadHeroCard {
-                            YelanDiscoverHeroCard(
-                                sourceID: item.sourceID, coverURL: item.cover, title: item.bookName,
-                                kicker: kicker, buttonTitle: String(localized: "查看书籍"),
-                                subtitle: subtitle, blurb: blurb, cardWidth: max(1, pageWidth - 48)
-                            )
-                        } else {
-                            DengxiaHeroCard(
-                                sourceID: item.sourceID, coverURL: item.cover, title: item.bookName,
-                                author: item.author, kicker: kicker, subtitle: subtitle, blurb: blurb,
-                                buttonTitle: String(localized: "查看书籍"), coverWidth: 136
-                            )
-                        }
+                        DengxiaHeroCard(
+                            sourceID: item.sourceID, coverURL: item.cover, title: item.bookName,
+                            author: item.author, kicker: kicker, subtitle: subtitle, blurb: blurb,
+                            buttonTitle: String(localized: "查看书籍"), coverWidth: 136
+                        )
                     }
                     .buttonStyle(AppPressableButtonStyle())
                     .accessibilityIdentifier("dengxia.discover.hero.\(index)")

@@ -14,8 +14,6 @@ import Combine
 
 extension AppTheme {
     static let dengxiaID = "builtin.dengxia"
-    /// 已移除的「清白」：启动时迁移到灯下。
-    static let retiredClearID = "builtin.clear"
 
     static let dengxia = AppTheme(
         id: dengxiaID, title: String(localized: "灯下"), base: .refined,

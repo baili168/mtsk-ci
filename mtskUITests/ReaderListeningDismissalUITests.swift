@@ -7,7 +7,7 @@ final class ReaderListeningDismissalUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture",
                                "-ui-test-reader-rapid-taps", "-ui-test-listening-system",
-                               "-reader.tapZones", "2,2,3,2,1,3,3,3,3", "-bookshelf.openAnimation", "NO",
+                               "-reader.tapZones", "2,2,3,2,1,3,3,3,3",
                                "-search_filterSourceT", "all", "-search_filterResultT", "0",
                                "-app.skin", "refined", "-app.theme", "builtin.refined"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "reader-listening-\(UUID()).sqlite"

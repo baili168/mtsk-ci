@@ -66,7 +66,6 @@ final class SourceDetailNavigationUITests: XCTestCase {
             // Stay clear of the enable switch at the trailing edge.
             row.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.5)).tap()
             ready(back, "Return control must be available inside the detail")
-            XCTAssertFalse(app.buttons["source.detail.debugger"].exists, "Source debugger was removed from source detail")
             if index == 1 {
                 let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.55))
                 let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.55))

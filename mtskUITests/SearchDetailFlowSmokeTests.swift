@@ -230,7 +230,6 @@ final class SearchDetailFlowSmokeTests: XCTestCase {
             "-ui-testing",
             "-ui-test-reset-navigation",
             "-ui-test-reading-fixture",
-            "-bookshelf.openAnimation", "NO",
             "-search_filterResultT", "0",
             "-search_filterSourceT", "all",
             "-app.skin", theme.skin,

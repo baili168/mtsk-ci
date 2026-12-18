@@ -3,49 +3,6 @@ import XCTest
 
 final class ThemeLoginStatusTests: XCTestCase {
     @MainActor
-    func testRetiredThemesPersistRefinedAndMigrateOnlyRetiredPapers() throws {
-        let suite = "retired-theme-\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let original = AppTheme.current
-        defer {
-            AppTheme.current = original
-            defaults.removePersistentDomain(forName: suite)
-        }
-        XCTAssertEqual(AppTheme.builtins.map(\.id), ["builtin.classic", "builtin.refined", "builtin.dengxia"])
-        XCTAssertEqual(AppTheme.canonicalID("builtin.clear"), AppTheme.dengxiaID)
-        for (id, paper, expected) in [("builtin.blackhole", 20, 12), ("builtin.blackhole", 21, 11),
-                                      ("builtin.yelan", 22, 12), ("builtin.yelan", 23, 12),
-                                      ("builtin.yelan", 24, 11), ("builtin.yelan", 25, 11)] {
-            defaults.removePersistentDomain(forName: suite)
-            defaults.set(id, forKey: AppSkinStore.themeDefaultsKey)
-            defaults.set(paper, forKey: "reader.theme.index")
-            defaults.set(21, forKey: "reader.theme.preferredNightIndex")
-            defaults.set(23, forKey: "reader.theme.previousIndex")
-            let store = AppSkinStore(defaults: defaults, notifications: NotificationCenter())
-            XCTAssertNil(store.fallbackReason)
-            XCTAssertEqual(store.theme.id, "builtin.refined")
-            XCTAssertEqual(defaults.string(forKey: AppSkinStore.themeDefaultsKey), "builtin.refined")
-            XCTAssertEqual(defaults.string(forKey: AppSkin.defaultsKey), "refined")
-            XCTAssertEqual(defaults.integer(forKey: "reader.theme.index"), expected)
-            XCTAssertEqual(defaults.integer(forKey: "reader.theme.preferredNightIndex"), 11)
-            XCTAssertEqual(defaults.integer(forKey: "reader.theme.previousIndex"), 12)
-            XCTAssertEqual(ReaderThemeOption.option(forStorageIndex: paper).storageIndex, expected)
-            let relaunched = AppSkinStore(defaults: defaults, notifications: NotificationCenter())
-            XCTAssertEqual(relaunched.theme.id, "builtin.refined")
-        }
-        for (paper, expected) in [(24, 6), (-7, -7), (4, 4)] {
-            defaults.set("builtin.yelan", forKey: AppSkinStore.themeDefaultsKey)
-            defaults.set("classic", forKey: AppSkin.defaultsKey)
-            defaults.set(paper, forKey: "reader.theme.index")
-            defaults.set(6, forKey: "yelan.previousReaderThemeIndex")
-            let store = AppSkinStore(defaults: defaults, notifications: NotificationCenter())
-            XCTAssertEqual(store.theme.id, "builtin.refined")
-            XCTAssertEqual(defaults.integer(forKey: "reader.theme.index"), expected)
-            XCTAssertNil(defaults.object(forKey: "yelan.previousReaderThemeIndex"))
-        }
-    }
-
-    @MainActor
     func testCustomThemeSurvivesRetirementOfBuiltinSkins() throws {
         let suite = "custom-theme-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

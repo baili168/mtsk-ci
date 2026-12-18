@@ -3,7 +3,7 @@
 //  mtsk
 //
 //  主书源工作流（Reader / Search / SourceDetail）的唯一登录/验证呈现入口
-//  （根导航或独立模态导航各自一个）。RSS 订阅页保留自有登录页。
+//  （根导航或独立模态导航各自一个）。
 //  产品页只向 SourceAuthenticationCoordinator 发 request，不拥有 .sheet；
 //  恢复执行也在这里统一触发，凭一次性、带身份的令牌。
 //

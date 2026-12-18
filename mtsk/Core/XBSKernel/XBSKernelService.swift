@@ -451,7 +451,7 @@ struct XBSKernelService: XBSKernelExecuting {
             actionID: config.actionID.rawValue,
             success: true,
             runtimeEngine: Self.runtimeEngine,
-            // 搜索、发现没有输入地址，用实际请求到的地址，调试界面才有东西可看。
+            // 搜索、发现没有输入地址，用实际请求到的地址，诊断信息才有东西可看。
             requestURL: requestURL ?? finalURL,
             finalResponseURL: finalURL,
             message: messageParts.joined(separator: " "),

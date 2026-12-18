@@ -70,7 +70,7 @@ struct SourceAccessFailure: Equatable, Sendable {
 }
 
 extension Error {
-    /// Source debuggers and rule replay show the rule callback; account and reader UI use localizedDescription.
+    /// Source checks show the rule callback; account and reader UI use localizedDescription.
     var sourceRuleDiagnosticMessage: String {
         guard let failure = SourceAccessFailure.from(self) else { return localizedDescription }
         if let message = failure.xbsConfigError { return message }

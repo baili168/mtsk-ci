@@ -13,7 +13,7 @@ import zipfile
 
 APP = "Payload/mtsk.app/"
 REMOVED_KEYS = ("NSUbiquitousContainers", "NSSupportsLiveActivities")
-EXCLUDED_ASSETS = ("BlackHoleDisk*.mp4", "builtin-comic-*.jpg", "builtin-novel.txt",
+EXCLUDED_ASSETS = ("VideoPlaybackFixture.mp4", "builtin-comic-*.jpg", "builtin-novel.txt",
                    "sample_*_source.json", "sample_*_source.xbs")
 
 

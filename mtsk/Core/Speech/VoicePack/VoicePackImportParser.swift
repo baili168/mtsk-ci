@@ -128,7 +128,7 @@ enum VoicePackImportParser {
 
     private static func looksLikeLegadoHTTPTTSDictionary(_ dict: [String: Any]) -> Bool {
         // Align with Android Legado `BaseAssociationViewModel.importJson` disambiguation:
-        // exclude bookSource / rssSource / replaceRule / theme / dictRule / txtTocRule / appTheme.
+        // exclude bookSource / replaceRule / theme / txtTocRule / appTheme.
         let excludedKeys = [
             "bookSourceUrl", "sourceUrl", "pattern", "themeName",
             "showRule", "rule", "ruleSearch", "ruleToc", "ruleContent",

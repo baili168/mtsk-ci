@@ -1376,7 +1376,7 @@ struct SourceImportPreview: Hashable, Sendable {
 
     static func reasonCategory(_ reason: String) -> String {
         if reason.contains("协议不被当前构建支持") { return "使用 http 地址（当前版本只支持 https）" }
-        if reason.contains("editor-safe") || reason.contains("香色传输配置") { return "规则格式不规范" }
+        if reason.contains("导入兼容") || reason.contains("香色传输配置") { return "规则格式不规范" }
         if reason.contains("not dictionary") || reason.contains("not valid JSON") { return "不是有效的书源" }
         return "其他原因"
     }

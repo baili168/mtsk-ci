@@ -44,7 +44,7 @@ final class PremiumGate {
         self.defaults = defaults
     }
 
-    var isEnforced: Bool { PremiumAvailability.isEntryVisible(defaults) }
+    var isEnforced: Bool { PremiumAvailability.isEntryVisible() }
 
     func allows(_ feature: PremiumFeature) -> Bool {
         !isEnforced || entitlements.isUnlocked(feature)

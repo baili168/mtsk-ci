@@ -117,17 +117,6 @@ enum PremiumFeature: String, CaseIterable, Sendable, Hashable {
     }
 }
 
-/// Release always exposes the purchase entry. Debug retains a launch-only override
-/// for regression checks of the historical hidden-entry behavior.
 enum PremiumAvailability {
-    static let entryVisibleKey = "premium.entryVisible"
-
-    static func isEntryVisible(_ defaults: UserDefaults = .standard) -> Bool {
-        #if DEBUG
-        guard defaults.object(forKey: entryVisibleKey) != nil else { return true }
-        return defaults.bool(forKey: entryVisibleKey)
-        #else
-        return true
-        #endif
-    }
+    static func isEntryVisible() -> Bool { true }
 }

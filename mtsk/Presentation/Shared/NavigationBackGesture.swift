@@ -9,7 +9,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
     /// 非空时，系统返回手势只当作「用户想返回」的信号：不 pop，改为调用它（例如先问要不要加入书架）。
     /// 用系统手势而不是自己盖一层视图，点按照常落到下面的页面上。
     var onInterceptedBack: (() -> Void)? = nil
-    var interactiveClose: BookInteractiveCloseAction? = nil
     /// 页面要「隐藏」导航栏、但栏和返回键实际保留着（全透明）：iOS 26 起栏一隐藏（或没有返回键），
     /// 系统返回手势就收不到触摸。这里把栏占的安全区退回给页面，并让触摸穿过栏落到页面自己的顶栏上。
     var keepsInvisibleBar = false
@@ -19,7 +18,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
         let controller = Controller()
         controller.allowsBack = isEnabled
         controller.onInterceptedBack = onInterceptedBack
-        controller.interactiveClose = interactiveClose
         controller.keepsInvisibleBar = keepsInvisibleBar
         controller.onBodySwipeBack = onBodySwipeBack
         return controller
@@ -28,7 +26,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.allowsBack = isEnabled
         controller.onInterceptedBack = onInterceptedBack
-        controller.interactiveClose = interactiveClose
         controller.keepsInvisibleBar = keepsInvisibleBar
         controller.onBodySwipeBack = onBodySwipeBack
         controller.applyInvisibleBar()
@@ -44,9 +41,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         var allowsBack = true
         var onInterceptedBack: (() -> Void)?
-        var interactiveClose: BookInteractiveCloseAction?
-        private var activeInteractiveClose: BookInteractiveCloseAction?
-        private weak var pendingPopSource: UIViewController?
         private var installations: [GestureDelegate] = []
         private var hasAppeared = false
         private var isInAppearanceCycle = false
@@ -403,7 +397,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             )
             installations.removeAll { $0.gesture === gesture }
             installations.append(delegate)
-            gesture.addTarget(self, action: #selector(observeInteractivePop(_:)))
             gesture.delegate = delegate
             if gesture.isEnabled != enabled { gesture.isEnabled = enabled }
         }
@@ -454,58 +447,11 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             removeBodyBackPan()
             for installation in installations {
                 guard let gesture = installation.gesture else { continue }
-                gesture.removeTarget(self, action: #selector(observeInteractivePop(_:)))
                 guard gesture.delegate === installation else { continue }
                 gesture.delegate = installation.original
                 if gesture.isEnabled != installation.originalEnabled { gesture.isEnabled = installation.originalEnabled }
             }
             installations.removeAll()
-        }
-
-        @objc private func observeInteractivePop(_ gesture: UIPanGestureRecognizer) {
-            switch gesture.state {
-            case .began:
-                // UIKit may update topViewController before delivering .began;
-                // capture the source in the delegate before UIKit starts its pop.
-                guard onInterceptedBack == nil, let action = interactiveClose,
-                      let navigation = navigationController, let originalTop = pendingPopSource,
-                      action.canBegin(), action.begin() else { return }
-                activeInteractiveClose = action
-                // UIKit may install its transition coordinator after sending
-                // .began. Wait briefly for it instead of predicting success from
-                // distance or velocity, which could disagree with UIKit.
-                func observeOutcome(_ remaining: Int) {
-                    if let coordinator = navigation.transitionCoordinator {
-                        let registered = coordinator.animate(alongsideTransition: nil) { [weak self] context in
-                            self?.activeInteractiveClose = nil
-                            if context.isCancelled { action.cancel() } else { action.finish() }
-                        }
-                        if !registered {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                                self?.activeInteractiveClose = nil
-                                if navigation.topViewController !== originalTop { action.finish() } else { action.cancel() }
-                            }
-                        }
-                    } else if remaining > 0 || gesture.state == .began || gesture.state == .changed {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) {
-                            observeOutcome(max(0, remaining - 1))
-                        }
-                    } else {
-                        self.activeInteractiveClose = nil
-                        if navigation.topViewController !== originalTop { action.finish() } else { action.cancel() }
-                    }
-                }
-                DispatchQueue.main.async { observeOutcome(12) }
-            case .changed:
-                guard let action = activeInteractiveClose, let width = gesture.view?.bounds.width, width > 0 else { return }
-                action.update(max(0, gesture.translation(in: gesture.view).x / width))
-            case .cancelled, .failed:
-                // The transition coordinator owns the final cancellation and
-                // restores the cover after UIKit restores the reader.
-                break
-            default:
-                break
-            }
         }
 
         private func canUseBackGesture(in navigation: UINavigationController) -> Bool {
@@ -520,7 +466,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
                 let translation = pan.translation(in: gesture.view)
                 guard velocity.x > 0, translation.x >= 0, abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
             }
-            pendingPopSource = navigation.topViewController
             return beginOrIntercept()
         }
 
@@ -585,9 +530,6 @@ struct ReaderChromeInteractionSurface: View {
     let allowsReturn: Bool
     let onHideChrome: () -> Void
     let onReturn: () -> Void
-    var onReturnProgress: ((CGFloat) -> Bool)? = nil
-    var onReturnEnd: ((Bool) -> Void)? = nil
-    @State private var isInteractiveReturn = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -596,25 +538,12 @@ struct ReaderChromeInteractionSurface: View {
                 .onTapGesture(perform: onHideChrome)
                 .gesture(
                     DragGesture(minimumDistance: 18)
-                        .onChanged { value in
-                            guard allowsReturn, value.startLocation.x >= 0,
-                                  value.startLocation.x <= geometry.size.width * 0.37,
-                                  value.translation.width > 0,
-                                  value.translation.width > abs(value.translation.height) * 1.5,
-                                  geometry.size.width > 0 else { return }
-                            if onReturnProgress?(min(1, value.translation.width / geometry.size.width)) == true {
-                                isInteractiveReturn = true
-                            }
-                        }
                         .onEnded { value in
                             let shouldReturn = allowsReturn && value.startLocation.x >= 0
                                 && value.startLocation.x <= geometry.size.width * 0.37
                                 && value.translation.width >= 56
                                 && value.translation.width > abs(value.translation.height) * 1.5
-                            if isInteractiveReturn {
-                                isInteractiveReturn = false
-                                onReturnEnd?(shouldReturn)
-                            } else if shouldReturn {
+                            if shouldReturn {
                                 onReturn()
                             }
                         }
@@ -622,12 +551,6 @@ struct ReaderChromeInteractionSurface: View {
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
-        .onDisappear {
-            if isInteractiveReturn {
-                isInteractiveReturn = false
-                onReturnEnd?(false)
-            }
-        }
     }
 }
 

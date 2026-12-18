@@ -32,7 +32,7 @@ final class ReaderIssueCatalogUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture",
-                               "-ui-test-reader-blocked-body", "-bookshelf.openAnimation", "NO",
+                               "-ui-test-reader-blocked-body",
                                "-search_filterSourceT", "all", "-search_filterResultT", "0",
                                "-app.skin", "refined", "-app.theme", "builtin.refined"] + extra
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "blocked-reader-\(UUID()).sqlite"

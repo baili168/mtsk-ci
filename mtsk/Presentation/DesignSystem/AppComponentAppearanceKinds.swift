@@ -18,15 +18,13 @@ import SwiftUI
 // MARK: - 书封 bookCover
 
 enum AppBookCoverAppearanceKind: Equatable {
-    case classic, ink, dengxia, blackHole, yelan
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
         case .ink: self = .ink
         case .dengxia: self = .dengxia
-        case .blackHole: self = .blackHole
-        case .yelan: self = .yelan
         }
     }
 
@@ -35,14 +33,8 @@ enum AppBookCoverAppearanceKind: Equatable {
     /// 纸墨书封：圆角加 2pt、两层投影、真封面带书脊并淡入。经典用香色占位与发丝描边。
     var usesInkCover: Bool { self != .classic }
 
-    /// 文字书没有封面时，直接画横排书名的布面书（黑洞）。
-    var drawsHorizontalClothForTextBooks: Bool { self == .blackHole }
-
     /// 纸墨占位（InkPlaceholderCover）改画竖排书名的布面书（灯下）。
     var inkPlaceholderDrawsCloth: Bool { self == .dengxia }
-
-    /// 没有封面时用内置的水墨封面（夜阑）。
-    var usesBundledInkCoverFallback: Bool { self == .yelan }
 
     /// 纸墨书封的主投影：灯下更淡、更散。
     var shadowOpacity: Double { self == .dengxia ? 0.10 : 0.14 }
@@ -57,8 +49,7 @@ enum AppBookFeedRowAppearanceKind: Equatable {
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
-        // 黑洞、夜阑没有单独设计结果行，沿用纸墨（与改动前 isDengxia → isInk 的判断顺序一致）。
-        case .ink, .blackHole, .yelan: self = .ink
+        case .ink: self = .ink
         case .dengxia: self = .dengxia
         }
     }
@@ -78,17 +69,15 @@ enum AppBookFeedRowAppearanceKind: Equatable {
 
 // MARK: - 左侧抽屉 drawerSidebar
 
-/// 抽屉四套外观都是整块界面：经典、纸墨在 DrawerSidebar.swift，灯下、黑洞各在以主题命名的文件里。
+/// 抽屉三套外观都是整块界面：经典、纸墨在 DrawerSidebar.swift，灯下在 DrawerSidebar+Dengxia.swift。
 enum DrawerSidebarAppearanceKind: Equatable {
-    case classic, ink, dengxia, blackHole
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
         case .ink: self = .ink
         case .dengxia: self = .dengxia
-        // 夜阑直接用黑洞那套抽屉结构，只换色板。
-        case .blackHole, .yelan: self = .blackHole
         }
     }
 
@@ -98,15 +87,13 @@ enum DrawerSidebarAppearanceKind: Equatable {
 // MARK: - 发现页 discoverTabs
 
 enum DiscoverAppearanceKind: Equatable {
-    case classic, ink, dengxia, blackHole, yelan
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
         case .ink: self = .ink
-        case .yelan: self = .yelan
         case .dengxia: self = .dengxia
-        case .blackHole: self = .blackHole
         }
     }
 
@@ -119,40 +106,25 @@ enum DiscoverAppearanceKind: Equatable {
         case capsule
         /// 灯下：纯文字，选中项墨色、其余淡灰。
         case plainText
-        /// 黑洞：强调色文字 + 短下划线，栏底一道发丝线。
-        case accentUnderline
     }
 
     /// 顶部频道栏的样式。
     var tabBarStyle: TabBarStyle {
         switch self {
         case .classic: return .classicUnderline
-        case .ink, .yelan: return .capsule
+        case .ink: return .capsule
         case .dengxia: return .plainText
-        case .blackHole: return .accentUnderline
         }
     }
 
     /// 选中频道、筛选项的强调色。
-    var accent: Color {
-        switch self {
-        case .blackHole: return InkPaper.accent
-        case .yelan: return YelanStyle.accent
-        default: return XiangseStyle.accent
-        }
-    }
+    var accent: Color { XiangseStyle.accent }
 
     /// 「切换书源」页的强调色。
-    var sourcePickerAccent: Color {
-        switch self {
-        case .blackHole: return InkPaper.accent
-        case .yelan: return YelanStyle.accent
-        default: return XiangseStyle.readerAccent
-        }
-    }
+    var sourcePickerAccent: Color { XiangseStyle.readerAccent }
 
-    /// 首页换成精选 / 分类 / 榜单（DengxiaDiscoverHome），不显示通用书流（灯下、夜阑）。
-    var usesCuratedHome: Bool { self == .dengxia || self == .yelan }
+    /// 首页换成精选 / 分类 / 榜单（DengxiaDiscoverHome），不显示通用书流（灯下）。
+    var usesCuratedHome: Bool { self == .dengxia }
 
     /// 页面底透明，透出首页铺的宣纸（灯下）。
     var hasTransparentPageBackground: Bool { self == .dengxia }
@@ -160,31 +132,18 @@ enum DiscoverAppearanceKind: Equatable {
     /// 书源控件弹窗里的下拉成对排列（灯下）。
     var pairsExploreControls: Bool { self == .dengxia }
 
-    /// 列表上方单独一条书源栏（黑洞）。
-    var showsSourceBar: Bool { self == .blackHole }
-
-    /// 频道栏放在书源操作栏上面（黑洞）；其余放在下面。
-    var placesTabBarAboveSourceActions: Bool { self == .blackHole }
-
-    /// 分类入口少时直接当频道显示，此时不再画分类流（黑洞）。
-    var canShowEntriesAsTabs: Bool { self == .blackHole }
-
-    /// 没有选书源时显示「未选择书源」空态（黑洞）。
-    var showsNoSourcePrompt: Bool { self == .blackHole }
 }
 
 // MARK: - 书籍详情 bookDetail（PR-T7）
 
 enum BookDetailAppearanceKind: Equatable {
-    case classic, ink, dengxia, blackHole, yelan
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
         case .ink: self = .ink
         case .dengxia: self = .dengxia
-        case .blackHole: self = .blackHole
-        case .yelan: self = .yelan
         }
     }
 
@@ -199,34 +158,26 @@ enum BookDetailAppearanceKind: Equatable {
     /// 整本封面立在页面正中，代替「左封面右书名」的头部和操作行（灯下）。
     var usesCenteredCoverHero: Bool { self == .dengxia }
 
-    /// 封面按宽度铺满上半屏、向下溶解进页面，书名和操作行压在溶解带上（夜阑）。
-    var usesSpreadCoverHero: Bool { self == .yelan }
-
-    /// 顶部铺一层模糊封面色雾（纸墨、经典）。夜阑的色雾画在铺开的封面后面，由 `yelanHero` 自己带。
+    /// 顶部铺一层模糊封面色雾（纸墨、经典）。
     var showsCoverBackdrop: Bool { self == .classic || self == .ink }
 
     /// 整页铺宣纸（灯下）。
     var usesPaperBackdrop: Bool { self == .dengxia }
 
-    /// 顶栏返回、更多是半透明圆片，返回不带文字（灯下、夜阑）；纸墨是「‹ 返回」。
-    var usesCircularTopBarButtons: Bool { self == .dengxia || self == .yelan }
+    /// 顶栏返回、更多是半透明圆片，返回不带文字（灯下）；纸墨是「‹ 返回」。
+    var usesCircularTopBarButtons: Bool { self == .dengxia }
 
     // MARK: 头部（左封面、右侧标签 / 书名 / 作者）
 
-    var heroAlignment: VerticalAlignment { self == .blackHole ? .center : .bottom }
-
-    /// 夜阑的封面是铺开的，不用这里的预设（`yelanHero` 自己按屏宽算）。
     var heroCoverPreset: AppBookCoverPreset {
         switch self {
-        case .blackHole: return .custom(width: 98, height: 138, cornerRadius: 4)
         case .dengxia: return .custom(width: 112, height: 158, cornerRadius: 3)
-        case .classic, .ink, .yelan: return .custom(width: 124, height: 172, cornerRadius: 10)
+        case .classic, .ink: return .custom(width: 124, height: 172, cornerRadius: 10)
         }
     }
 
     var heroCoverShadowOpacity: Double {
         switch self {
-        case .blackHole, .yelan: return 0
         case .dengxia: return 0.12
         case .classic, .ink: return 0.22
         }
@@ -234,54 +185,43 @@ enum BookDetailAppearanceKind: Equatable {
     var heroCoverShadowRadius: CGFloat { self == .dengxia ? 10 : 16 }
     var heroCoverShadowY: CGFloat { self == .dengxia ? 6 : 10 }
 
-    /// 标签是一行强调色文字（灯下、黑洞）；纸墨是三枚彩色胶囊。
-    var usesPlainHeroTags: Bool { self == .dengxia || self == .blackHole }
+    /// 标签是一行强调色文字（灯下）；纸墨是三枚彩色胶囊。
+    var usesPlainHeroTags: Bool { self == .dengxia }
 
-    /// 书名用宋体（灯下、黑洞）。
-    var usesSerifTitle: Bool { self == .dengxia || self == .blackHole }
+    /// 书名用宋体（灯下）。
+    var usesSerifTitle: Bool { self == .dengxia }
 
     // MARK: 操作行（开始阅读 + 书架 + 目录）
 
-    /// 主操作色：灯下、黑洞用主题强调色，纸墨用墨绿；夜阑是白底墨字（夜间）/ 墨底纸字（日间）。
+    /// 主操作色：灯下用主题强调色，纸墨用墨绿。
     var primaryActionColor: Color {
         switch self {
-        case .yelan: return YelanStyle.buttonFill
-        case .dengxia, .blackHole: return InkPaper.accent
+        case .dengxia: return InkPaper.accent
         case .classic, .ink: return Color(red: 0.19, green: 0.37, blue: 0.31)
         }
     }
 
-    var primaryActionTextColor: Color {
-        switch self {
-        case .yelan: return YelanStyle.buttonText
-        case .blackHole: return BlackHoleStyle.buttonText
-        case .classic, .ink, .dengxia: return .white
-        }
-    }
+    var primaryActionTextColor: Color { .white }
 
     /// 主按钮带同色柔光（纸墨）。
-    var primaryActionGlows: Bool { self != .dengxia && self != .blackHole && self != .yelan }
+    var primaryActionGlows: Bool { self == .classic || self == .ink }
 
     var actionButtonHeight: CGFloat {
         switch self {
-        case .yelan: return 52
         case .dengxia: return 50
-        case .blackHole: return 48
         case .classic, .ink: return 54
         }
     }
     var actionButtonRadius: CGFloat {
         switch self {
-        case .yelan: return 26
-        case .dengxia, .blackHole: return 12
+        case .dengxia: return 12
         case .classic, .ink: return 18
         }
     }
 
-    /// 漫画 / 视频的目录方钮。注意黑洞下是 54 / 18，和同一行其他方钮的 48 / 12 不一致；
-    /// 迁移前就是这样，这里原样保留，要统一另行修改。
-    var mediaCatalogButtonSize: CGFloat { self == .yelan ? 52 : (self == .dengxia ? 50 : 54) }
-    var mediaCatalogButtonRadius: CGFloat { self == .yelan ? 26 : (self == .dengxia ? 12 : 18) }
+    /// 漫画 / 视频的目录方钮。
+    var mediaCatalogButtonSize: CGFloat { self == .dengxia ? 50 : 54 }
+    var mediaCatalogButtonRadius: CGFloat { self == .dengxia ? 12 : 18 }
 }
 
 // MARK: - 目录 catalog（PR-T7）
@@ -293,8 +233,7 @@ enum CatalogAppearanceKind: Equatable {
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
-        // 黑洞、夜阑没有单独设计目录，沿用纸墨（与改动前 isDengxia → isInk 的判断顺序一致）。
-        case .ink, .blackHole, .yelan: self = .ink
+        case .ink: self = .ink
         case .dengxia: self = .dengxia
         }
     }
@@ -315,15 +254,13 @@ enum CatalogAppearanceKind: Equatable {
 // MARK: - 书架书封模式 shelfCover（PR-T8）
 
 enum ShelfCoverAppearanceKind: Equatable {
-    case classic, ink, dengxia, blackHole, yelan
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
         case .ink: self = .ink
         case .dengxia: self = .dengxia
-        case .blackHole: self = .blackHole
-        case .yelan: self = .yelan
         }
     }
 
@@ -334,42 +271,27 @@ enum ShelfCoverAppearanceKind: Equatable {
         case standard
         /// 宋体刊头（灯下）。
         case masthead
-        /// 吸积盘场景 + 继续阅读（黑洞）。
-        case orbitScene
     }
 
     var headerStyle: HeaderStyle {
         switch self {
-        case .classic, .ink, .yelan: return .standard
+        case .classic, .ink: return .standard
         case .dengxia: return .masthead
-        case .blackHole: return .orbitScene
         }
     }
 
-    /// 默认书架顶部铺吸积盘场景，点选书本会聚焦（黑洞）。还要叠加「默认书架、不在编辑」两个条件，见页面。
-    var showsOrbitScene: Bool { self == .blackHole }
+    /// 书封模式是完整彩色封面的固定列网格（灯下）；否则是经典 / 纸墨的自适应网格。
+    var usesFullColorCoverGrid: Bool { self == .dengxia }
 
-    /// 书封模式是完整彩色封面的固定列网格（灯下、黑洞、夜阑）；否则是经典 / 纸墨的自适应网格。
-    var usesFullColorCoverGrid: Bool { self == .dengxia || self == .blackHole || self == .yelan }
-
-    /// 灯下保留布面封面。夜阑和黑洞使用各自的通用书封样式。
+    /// 灯下保留布面封面。
     var usesDengxiaCover: Bool { self == .dengxia }
 
-    /// 黑洞聚焦时给通用书封加一道光圈。
-    var usesFocusRingCovers: Bool { self == .blackHole }
-
     /// 彩色封面网格的左右边距、行距。
-    var fullColorGridPadding: CGFloat { (self == .blackHole || self == .yelan) ? 20 : 24 }
-    var fullColorGridRowSpacing: CGFloat { (self == .blackHole || self == .yelan) ? 18 : 22 }
-
-    /// 无障碍大字号下彩色封面网格降到两列（黑洞、夜阑）。
-    var reducesColumnsAtAccessibilitySizes: Bool { self == .blackHole || self == .yelan }
-
-    /// 彩色封面网格的进度文字直接用阅读进度原文（黑洞、夜阑）；灯下换算成「读到 N%」。
-    var showsPlainProgressText: Bool { self == .blackHole || self == .yelan }
+    var fullColorGridPadding: CGFloat { 24 }
+    var fullColorGridRowSpacing: CGFloat { 22 }
 
     /// 「有更新」角标的文字色。
-    var updateBadgeTextColor: Color { self == .blackHole ? BlackHoleStyle.buttonText : .white }
+    var updateBadgeTextColor: Color { .white }
 
     /// 经典 / 纸墨自适应网格的行距、列距（灯下的值只在彩色网格关闭时才会用到，原样保留）。
     var standardGridRowSpacing: CGFloat { self == .dengxia ? 26 : 16 }
@@ -391,8 +313,7 @@ enum ShelfListAppearanceKind: Equatable {
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
-        // 黑洞、夜阑没有单独设计列表模式，沿用纸墨（与改动前 isDengxia → isInk 的判断顺序一致）。
-        case .ink, .blackHole, .yelan: self = .ink
+        case .ink: self = .ink
         case .dengxia: self = .dengxia
         }
     }
@@ -415,28 +336,25 @@ enum ShelfListAppearanceKind: Equatable {
 // MARK: - 首页顶部 homeHeader（PR-T9）
 
 enum HomeHeaderAppearanceKind: Equatable {
-    case classic, ink, dengxia, blackHole
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
-        // 夜阑的首页顶栏先沿用纸墨控件。
-        case .ink, .yelan: self = .ink
+        case .ink: self = .ink
         case .dengxia: self = .dengxia
-        case .blackHole: self = .blackHole
         }
     }
 
     static var active: HomeHeaderAppearanceKind { HomeHeaderAppearanceKind(AppSkinLayout.active.homeHeader) }
 
-    /// 顶栏三套整块界面：灯下、黑洞各一套；其余按 usesInkControls 走纸墨 / 经典。
-    enum HeaderStyle: Equatable { case standard, dengxia, blackHole }
+    /// 顶栏两套整块界面：灯下；其余按 usesInkControls 走纸墨 / 经典。
+    enum HeaderStyle: Equatable { case standard, dengxia }
 
     var headerStyle: HeaderStyle {
         switch self {
         case .classic, .ink: return .standard
         case .dengxia: return .dengxia
-        case .blackHole: return .blackHole
         }
     }
 
@@ -447,11 +365,11 @@ enum HomeHeaderAppearanceKind: Equatable {
     var usesPaperBackdrop: Bool { self == .dengxia }
     var hasTransparentPageBackground: Bool { self == .dengxia }
 
-    /// 顶栏下画一条分隔线（灯下、黑洞不画）。
-    var showsHeaderDivider: Bool { self != .dengxia && self != .blackHole }
+    /// 顶栏下画一条分隔线（灯下不画）。
+    var showsHeaderDivider: Bool { self != .dengxia }
 
-    /// 切换书架 / 发现时带过渡动画（黑洞不带，避免和吸积盘动画叠在一起）。
-    var animatesModeSwitch: Bool { self != .blackHole }
+    /// 切换书架 / 发现时带过渡动画。
+    var animatesModeSwitch: Bool { true }
 
     /// 顶栏按钮底色：灯下不铺底，只留图标和字。
     var headerButtonFill: Color { self == .dengxia ? .clear : InkPaper.fill }
@@ -466,15 +384,13 @@ enum HomeHeaderAppearanceKind: Equatable {
 // MARK: - 阅读器外框 readerChrome（PR-T10）
 
 enum ReaderChromeAppearanceKind: Equatable {
-    case classic, ink, dengxia, yelan
+    case classic, ink, dengxia
 
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
-        // 黑洞没有单独设计阅读器外框，沿用纸墨（与改动前 isDengxia / isInk 的判断一致）。
-        case .ink, .blackHole: self = .ink
+        case .ink: self = .ink
         case .dengxia: self = .dengxia
-        case .yelan: self = .yelan
         }
     }
 
@@ -520,13 +436,13 @@ enum ReaderChromeAppearanceKind: Equatable {
     var defaultDayThemeID: String {
         switch self {
         case .dengxia: return ReaderThemeOption.dengxiaPaperID
-        case .classic, .ink, .yelan: return "theme_baitian"
+        case .classic, .ink: return "theme_baitian"
         }
     }
     var defaultNightThemeID: String {
         switch self {
         case .dengxia: return ReaderThemeOption.dengxiaNightID
-        case .classic, .ink, .yelan: return "theme_yejian"
+        case .classic, .ink: return "theme_yejian"
         }
     }
 

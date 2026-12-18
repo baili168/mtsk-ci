@@ -95,7 +95,7 @@ final class SourceWebsiteDataStoreProvider {
         dataStore(for: CookieOwner(sourceKey: sourceKey))
     }
 
-    /// 启动时调用一次，重复调用返回同一个任务。仍使用 `.default()` 的页面（RSS 正文）
+    /// 启动时调用一次，重复调用返回同一个任务。仍使用 `.default()` 的页面
     /// 加载前要先 `waitForLegacyDefaultStoreCleanup()`，免得清理把它刚写的数据删掉。
     @discardableResult
     func startLegacyDefaultStoreCleanup() -> Task<Bool, Never> {

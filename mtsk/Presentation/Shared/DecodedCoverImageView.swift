@@ -75,7 +75,7 @@ struct DecodedCoverImageView<Placeholder: View>: View {
     let width: CGFloat
     let height: CGFloat
     let cornerRadius: CGFloat
-    /// 铺开的封面不画书脊（夜阑详情页的封面是整幅铺满的，不是立在纸上的一本书）。
+    /// 铺开的封面不画书脊（整幅铺满时不是立在纸上的一本书）。
     var showsSpine: Bool = true
     let placeholder: () -> Placeholder
 

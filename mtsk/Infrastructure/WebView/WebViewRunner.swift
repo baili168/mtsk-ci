@@ -1213,7 +1213,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKScript
     }
 
     /// 书源页面的证书错误放行，和 Android Legado 的 WebView 一致：它的三个 WebViewClient
-    /// （`WebViewActivity` / `ReadRssActivity` / `BottomWebViewDialog`）在 `onReceivedSslError`
+    /// （`WebViewActivity` / `BottomWebViewDialog`）在 `onReceivedSslError`
     /// 里都是直接 `handler.proceed()`。HTTP 那条链路由 `AppEnvironment.allowsInsecureCertificates`
     /// 控制，WebView 这条以前漏了——带 `"webView": true` 的书源（如老8站）照样连不上。
     func webView(

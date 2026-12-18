@@ -203,16 +203,6 @@ struct ReaderThemeOption: Identifiable, Equatable {
         "theme_dengxia_letter", "theme_dengxia_ink", dengxiaNightID
     ]
 
-    // Keep the old paper IDs reserved for older backups. Never reuse their
-    // storage indices for a new preset or change a custom (negative) index.
-    static func canonicalStorageIndex(_ index: Int) -> Int {
-        switch index {
-        case 20, 22, 23: return 12
-        case 21, 24, 25: return 11
-        default: return index
-        }
-    }
-
     private static func paper(_ id: String, _ title: String, index: Int, image: String,
                               text: (Double, Double, Double), sub: (Double, Double, Double),
                               base: (Double, Double, Double), dark: Bool = false) -> ReaderThemeOption {
@@ -225,8 +215,7 @@ struct ReaderThemeOption: Identifiable, Equatable {
     }
 
     static func option(forStorageIndex index: Int) -> ReaderThemeOption {
-        let resolved = canonicalStorageIndex(index)
-        return presets.first(where: { $0.storageIndex == resolved }) ?? presets[0]
+        presets.first(where: { $0.storageIndex == index }) ?? presets[0]
     }
 
     /// These bundled assets are framed thumbnail swatches with transparent margins, not page textures.

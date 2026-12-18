@@ -210,7 +210,6 @@ private struct ReaderScreen: View {
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
-    @Environment(\.bookInteractiveCloseAction) private var bookInteractiveCloseAction
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: DependencyContainer
@@ -245,7 +244,6 @@ private struct ReaderScreen: View {
     @State private var isShowingTTSConfigSheet = false
     @State private var listeningRequest: SpeechListeningRequest?
     @State private var didRequestReaderExit = false
-    @State private var isChromeClosingInteractive = false
     @State private var bookshelfSaveError: String?
     @State private var currentPage = 0
     @State private var totalPages = 1
@@ -639,29 +637,7 @@ private struct ReaderScreen: View {
                 ReaderChromeInteractionSurface(
                     allowsReturn: allowsReaderBackGesture,
                     onHideChrome: closeChrome,
-                    onReturn: { exitReader(reason: "toolbarLeftRegion") },
-                    onReturnProgress: { progress in
-                        guard let action = bookInteractiveCloseAction else { return false }
-                        if !isChromeClosingInteractive {
-                            guard action.canBegin(), action.begin() else { return false }
-                            isChromeClosingInteractive = true
-                        }
-                        action.update(progress)
-                        return true
-                    },
-                    onReturnEnd: { shouldReturn in
-                        guard isChromeClosingInteractive, let action = bookInteractiveCloseAction else { return }
-                        isChromeClosingInteractive = false
-                        if shouldReturn {
-                            didRequestReaderExit = true
-                            logReaderEvent("exitRequest reason=toolbarInteractive")
-                            viewModel.cancelReaderLoads()
-                            AppHaptics.light()
-                            action.commit()
-                        } else {
-                            action.cancel()
-                        }
-                    }
+                    onReturn: { exitReader(reason: "toolbarLeftRegion") }
                 )
                     .transition(.opacity)
                     .zIndex(1)
@@ -893,8 +869,7 @@ private struct ReaderScreen: View {
         // 关闭系统 pop，避免同一滑动又 pop 又 dismiss 而跨过原入口。
         // 不另盖一层视图截手势，左边缘的点按照常翻页。
         .hidesNavigationBarCompat(
-            allowsBackGesture: allowsReaderBackGesture && barsHidden,
-            interactiveClose: bookInteractiveCloseAction
+            allowsBackGesture: allowsReaderBackGesture && barsHidden
         )
         .alert("加入书架失败", isPresented: Binding(
             get: { bookshelfSaveError != nil },
@@ -926,10 +901,6 @@ private struct ReaderScreen: View {
             chapterCacheTask?.cancel()
             exportFollowUp = nil
             exportPrompt = nil
-            if isChromeClosingInteractive {
-                isChromeClosingInteractive = false
-                bookInteractiveCloseAction?.cancel()
-            }
             logReaderEvent("disappear flushProgress+cancelPrefetch page=\(currentPage + 1)/\(max(totalPages, 1))")
             dismissRecap()
             progressCommitTask?.cancel()
@@ -1007,10 +978,6 @@ private struct ReaderScreen: View {
         }
         .readerOnChange(of: scenePhase) { phase in
             if phase != .active { autoReadSession.pause() }
-            if phase != .active, isChromeClosingInteractive {
-                isChromeClosingInteractive = false
-                bookInteractiveCloseAction?.cancel()
-            }
             if phase == .active {
                 viewModel.resumeAutomaticChapterWork()
                 if let handle = readingSessionHandle { ReadingSessionTracker.shared.resume(handle) }
@@ -1663,7 +1630,7 @@ private struct ReaderScreen: View {
         logReaderEvent("exitRequest reason=\(reason)")
         viewModel.cancelReaderLoads()
         // 与返回按钮完全一致：由当前导航宿主退回本阅读页的调用方。
-        // 从书架翻书进来的先合上封面再返回；阅读进度保存仍由既有 onDisappear 路径执行。
+        // 从书架进入的先交由外层关闭；阅读进度保存仍由既有 onDisappear 路径执行。
         if bookCloseAction?() == true { return }
         dismiss()
     }

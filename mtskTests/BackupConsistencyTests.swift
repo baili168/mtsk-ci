@@ -103,7 +103,6 @@ struct BackupConsistencyTests {
             try await bookmarks.remove(bookID: "b0", chapterURL: "chapter")
             try await db.execute("UPDATE reading_progress SET updated_at = 1.5, offset = 9 WHERE id = 'b0';")
             let progress = SQLiteProgressRepository(database: db)
-            // Do not restore global RSS settings in this test.
             let restore = BackupPackage(version: snapshot.version, exportedAt: snapshot.exportedAt,
                                         sources: [], readingProgress: snapshot.readingProgress, searchHistory: [],
                                         settings: [], bookData: snapshot.bookData)
