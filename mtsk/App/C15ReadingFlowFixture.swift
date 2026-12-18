@@ -117,7 +117,7 @@ enum C15ReadingFlowFixture {
             guard let data = try? JSONSerialization.data(withJSONObject: [fixture]) else { return "[]" }
             return String(decoding: data, as: UTF8.self)
         }
-        let source: [String: Any] = [
+        var source: [String: Any] = [
             "sourceName": sourceName,
             "sourceUrl": sourceURL,
             "sourceType": ProcessInfo.processInfo.arguments.contains("-ui-test-video-catalog") ? "video" : "text",
@@ -158,24 +158,6 @@ enum C15ReadingFlowFixture {
         ]
 
         var sources = [alias: source]
-        if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument) {
-            var early = source
-            early["sourceName"] = C15EarlyShelfFixture.sourceName
-            early["sourceUrl"] = C15EarlyShelfFixture.sourceURL
-            early["weight"] = "110"
-            let categoryBody = "<ul><li><a href=\"\(C15EarlyShelfFixture.detailURL)\">\(C15EarlyShelfFixture.title)</a><span>C15 测试作者</span></li></ul>"
-            let category = action(actionID: "category", requestInfo: dataURLRequestScript(mediaType: "text/html", body: categoryBody),
-                                  list: "//li", bookName: "//a/text()", detailUrl: "//a/@href", author: "//span/text()")
-            early["bookWorld"] = ["category": category]
-            early["bookDetail"] = action(actionID: "bookDetail", requestInfo: dynamicURLScript,
-                title: "//h1/text()", author: "//span[@class='author']/text()", desc: "//div[@id='intro']/text()",
-                lastChapterTitle: "//p[@class='last']/text()", chapterListUrl: "//a[@id='toc']/@href")
-            early["chapterList"] = action(actionID: "chapterList", requestInfo: tocScript,
-                list: "//li", title: "//a/text()", url: "//a/@href")
-            early["chapterContent"] = action(actionID: "chapterContent", requestInfo: dynamicURLScript,
-                title: "//h1/text()", content: "//div[@id='content']")
-            sources = ["c15-early-shelf": early]
-        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-reading-source-candidate") {
             var candidate = source
             candidate["sourceName"] = "C15 换源候选书源"

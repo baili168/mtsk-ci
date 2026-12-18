@@ -5,11 +5,28 @@ import Foundation
 /// TOC. Every endpoint is an in-memory data URL; no web site is contacted.
 enum C15EarlyShelfFixture {
     static let argument = "-ui-test-discover-early-shelf"
-    static let sourceName = "C15 发现目录测试书源"
-    static let sourceURL = "https://c15-early-shelf.invalid"
     static let title = "发现加架目录回归书"
     static let author = "C15 测试作者"
     static let latest = "第169章 最新章节"
+    /// The base reading source is already valid and discoverable in the C15
+    /// harness; this switch adds the deterministic discovery result to it.
+    static var sourceJSON: String {
+        guard let json = C15ReadingFlowFixture.sourceJSON.data(using: .utf8),
+              var sources = try? JSONSerialization.jsonObject(with: json) as? [String: [String: Any]],
+              var source = sources[C15ReadingFlowFixture.alias] else { return C15ReadingFlowFixture.sourceJSON }
+        let categoryBody = "<ul><li><a href=\"\(detailURL)\">\(title)</a><span>\(author)</span></li></ul>"
+        let category = [
+            "actionID": "category", "validConfig": "true", "parserID": "DOM", "host": C15ReadingFlowFixture.sourceURL,
+            "requestInfo": dataURLRequestScript(categoryBody), "responseFormatType": "html",
+            "list": "//li", "bookName": "//a/text()", "detailUrl": "//a/@href", "author": "//span/text()"
+        ]
+        source["bookWorld"] = ["category": category]
+        sources[C15ReadingFlowFixture.alias] = source
+        guard let data = try? JSONSerialization.data(withJSONObject: sources, options: [.sortedKeys]) else {
+            return C15ReadingFlowFixture.sourceJSON
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
 
     static var detailURL: String {
         dataURL(mediaType: "text/html", body: """
@@ -28,56 +45,16 @@ enum C15EarlyShelfFixture {
         return dataURL(mediaType: "text/html", body: "<ul>\(rows)</ul>")
     }
 
-    static var sourceJSON: String {
-        let categoryURL = dataURL(mediaType: "text/html", body: "<ul><li><a href=\"\(detailURL)\">\(title)</a><span>\(author)</span></li></ul>")
-        let source: [String: Any] = [
-            "sourceName": sourceName,
-            "sourceUrl": sourceURL,
-            "sourceType": "text",
-            "enable": 1,
-            "enabledExplore": true,
-            "exploreUrl": "分类::\(categoryURL)",
-            "weight": "110",
-            "bookWorld": [
-                "category": [
-                    "actionID": "category", "validConfig": true, "parserID": "DOM", "host": sourceURL,
-                    "requestInfo": dataURLRequestScript(), "responseFormatType": "html",
-                    "list": "//li", "bookName": "//a/text()", "detailUrl": "//a/@href", "author": "//span/text()"
-                ]
-            ],
-            "bookDetail": [
-                "actionID": "bookDetail", "validConfig": true, "parserID": "DOM", "host": sourceURL,
-                "requestInfo": dynamicURLScript, "responseFormatType": "html", "title": "//h1/text()",
-                "author": "//span[@class='author']/text()", "desc": "//div[@id='intro']/text()",
-                "lastChapterTitle": "//p[@class='last']/text()", "chapterListUrl": "//a[@id='toc']/@href"
-            ],
-            "chapterList": [
-                "actionID": "chapterList", "validConfig": true, "parserID": "DOM", "host": sourceURL,
-                "requestInfo": tocScript, "responseFormatType": "html", "list": "//li", "title": "//a/text()", "url": "//a/@href"
-            ],
-            "chapterContent": [
-                "actionID": "chapterContent", "validConfig": true, "parserID": "DOM", "host": sourceURL,
-                "requestInfo": dynamicURLScript, "responseFormatType": "html", "title": "//h1/text()", "content": "//div[@id='content']"
-            ]
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: ["c15-early-shelf": source], options: [.sortedKeys]) else { return "{}" }
-        return String(decoding: data, as: UTF8.self)
-    }
-
     private static func dataURL(mediaType: String, body: String) -> String {
         "data:\(mediaType);base64,\(Data(body.utf8).base64EncodedString())"
     }
 
-    private static func dataURLRequestScript() -> String {
-        let body = "<ul><li><a href=\"\(detailURL)\">\(title)</a><span>\(author)</span></li></ul>"
-        let base64 = Data(body.utf8).base64EncodedString()
-        return """
-            @js:
-            var k='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',s='\(base64)',o='',i=0;
-            while(i<s.length){var a=k.indexOf(s.charAt(i++)),b=k.indexOf(s.charAt(i++)),c=k.indexOf(s.charAt(i++)),d=k.indexOf(s.charAt(i++));
-            o+=String.fromCharCode((a<<2)|(b>>4));if(c>=0)o+=String.fromCharCode(((b&15)<<4)|(c>>2));if(d>=0)o+=String.fromCharCode(((c&3)<<6)|d);}
-            return {response:decodeURIComponent(escape(o))};
-            """
+    private static func dataURLRequestScript(_ body: String) -> String {
+        """
+        @js:
+        function fixturePage(s){var k='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',o='',i=0;while(i<s.length){var a=k.indexOf(s.charAt(i++)),b=k.indexOf(s.charAt(i++)),c=k.indexOf(s.charAt(i++)),d=k.indexOf(s.charAt(i++));o+=String.fromCharCode((a<<2)|(b>>4));if(c>=0)o+=String.fromCharCode(((b&15)<<4)|(c>>2));if(d>=0)o+=String.fromCharCode(((c&3)<<6)|d);}return {response:decodeURIComponent(escape(o))};}
+        return fixturePage('\(Data(body.utf8).base64EncodedString())');
+        """
     }
 
     private static let dynamicURLScript = #"""

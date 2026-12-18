@@ -19,7 +19,7 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         let discover = mode.buttons["发现"]
         XCTAssertTrue(discover.waitForExistence(timeout: 10), app.debugDescription)
         discover.tap()
-        XCTAssertTrue(app.buttons["discover.source.c15-early-shelf"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(app.buttons["discover.source.c15-reading-flow"].waitForExistence(timeout: 30), app.debugDescription)
         let result = app.buttons["discover.book.\(title)"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 30), app.debugDescription)
         result.tap()

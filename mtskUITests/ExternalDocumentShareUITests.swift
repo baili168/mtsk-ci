@@ -28,6 +28,13 @@ final class ExternalDocumentShareUITests: XCTestCase {
         func item(_ prefix: String) -> XCUIElement {
             files.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] %@", prefix)).firstMatch
         }
+        func switchFilesToListIfNeeded() {
+            let toolbar = files.buttons["DOC.itemCollectionMenuButton.Ellipsis"].firstMatch
+            guard toolbar.waitForExistence(timeout: 5) else { return }
+            toolbar.tap()
+            let list = files.buttons["列表"].firstMatch
+            if list.waitForExistence(timeout: 5), list.isHittable { list.tap() }
+        }
         func isShareSenderFolder() -> Bool {
             files.descendants(matching: .any).matching(NSPredicate(format: "identifier CONTAINS %@", "Title: ShareSender")).firstMatch.exists
                 || files.buttons["ShareSender, 操作菜单"].firstMatch.exists
@@ -48,6 +55,7 @@ final class ExternalDocumentShareUITests: XCTestCase {
             XCTAssertTrue(folder.waitForExistence(timeout: 20), files.debugDescription)
             folder.tap()
         }
+        switchFilesToListIfNeeded()
         for (prefix, name) in [("HJJson", "文件交接阅读"), ("HJNative", "文件交接原生")] {
             XCTContext.runActivity(named: "Files > On My iPhone > ShareSender > share \(prefix)") { _ in
                 if prefix == "HJJson" {
@@ -56,11 +64,20 @@ final class ExternalDocumentShareUITests: XCTestCase {
                     files.activate()
                     XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
                 }
+                let more = files.buttons["DOC.itemCollectionMenuButton.Ellipsis"].firstMatch
+                XCTAssertTrue(more.waitForExistence(timeout: 10), files.debugDescription)
+                more.tap()
+                let select = labeled(["选择", "Select"])
+                XCTAssertTrue(select.waitForExistence(timeout: 8), files.debugDescription)
+                select.tap()
                 let document = item(prefix)
                 XCTAssertTrue(document.waitForExistence(timeout: 15), files.debugDescription)
-                document.press(forDuration: 1.2)
+                document.tap() // Select the actual file, rather than preview it.
                 let share = labeled(["Share", "Share…", "Share...", "共享", "共享…", "分享", "分享…"])
-                XCTAssertTrue(share.waitForExistence(timeout: 10), files.debugDescription)
+                let shareReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    share.exists && share.isEnabled && share.isHittable
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [shareReady], timeout: 12), .completed, files.debugDescription)
                 share.tap()
                 guard chooseReader(in: files) else { return }
                 XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25), files.debugDescription)
