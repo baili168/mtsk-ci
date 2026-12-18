@@ -17,7 +17,7 @@ final class ReaderReadingConfigTests: XCTestCase {
         )
         XCTAssertEqual(
             configuration.secondaryPageActions.map(\.rawValue),
-            ["configureRole", "lookupDictionary"]
+            ["configureRole", "lookupDictionary", "addBookmark"]
         )
         XCTAssertTrue(configuration.usesSecondaryPage)
     }
@@ -138,7 +138,7 @@ final class ReaderReadingConfigTests: XCTestCase {
     }
 
     @MainActor
-    func testDarkThemeDefaultsToNightDayNightMode() throws {
+    func testDarkThemeDefaultsToNightMode() throws {
         let darkDefaults = try makeDefaults()
         darkDefaults.set(11, forKey: "reader.theme.index")
         XCTAssertEqual(ReaderPreferencesStore(defaults: darkDefaults).dayNightMode, .night)
