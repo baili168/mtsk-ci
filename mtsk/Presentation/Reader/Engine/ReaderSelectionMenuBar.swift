@@ -7,6 +7,7 @@ public enum ReaderSelectionMenuAction: Equatable {
     case underline
     case share
     case writeNote
+    case addBookmark
     case configureRole
     case lookupDictionary
     case updateAnnotationStyle(id: String, style: BookHighlightStyle, color: BookHighlightColor)
@@ -307,6 +308,13 @@ public final class ReaderSelectionMenuBar: UIView {
                     identifier: "reader.selection.dict"
                 ) { [weak self] in
                     self?.onAction?(.lookupDictionary)
+                })
+                actionsRow.addArrangedSubview(makeActionButton(
+                    title: "书签",
+                    systemImage: "bookmark",
+                    identifier: "reader.selection.bookmark"
+                ) { [weak self] in
+                    self?.onAction?(.addBookmark)
                 })
             } else {
                 actionsRow.addArrangedSubview(makeActionButton(

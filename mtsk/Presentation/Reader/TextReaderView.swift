@@ -50,6 +50,7 @@ struct TextReaderView: UIViewRepresentable {
             topInset = 22
         }
         textView.isEditable = false
+        textView.isSelectable = ReaderLongPressSelectionPreference.isEnabled
         textView.alwaysBounceVertical = true
         textView.backgroundColor = readerBackgroundColor
         textView.delegate = context.coordinator
@@ -64,6 +65,7 @@ struct TextReaderView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         uiView.backgroundColor = readerBackgroundColor
+        uiView.isSelectable = ReaderLongPressSelectionPreference.isEnabled
         let signature = "\(ReaderContentFingerprint.make(for: text))|\(fontSize)|\(lineSpacing)|\(alignment.rawValue)|\(textColor.cgColor.hashValue)"
         guard context.coordinator.signature != signature else { return }
         context.coordinator.signature = signature

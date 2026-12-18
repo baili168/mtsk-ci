@@ -305,8 +305,13 @@ protocol BookshelfRemovalRepositoryProtocol: Sendable {
 
 protocol BookmarkRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> [BookmarkEntry]
+    /// 该章是否存在任意书签（兼容旧调用）。
     func exists(bookID: String, chapterURL: String) async throws -> Bool
+    /// 该章指定页是否存在书签；多书签模式下工具栏按当前页判断收藏态。
+    func exists(bookID: String, chapterURL: String, pageIndex: Int) async throws -> Bool
     func save(_ entry: BookmarkEntry) async throws
+    func remove(id: String) async throws
+    /// 兼容旧版删除入口：删除该章全部书签。
     func remove(bookID: String, chapterURL: String) async throws
 }
 

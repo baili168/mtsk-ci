@@ -190,18 +190,40 @@ public enum BookAnnotationAnchorResolver {
     }
 
     public static func resolveRange(for entry: BookAnnotationEntry, in chapterText: String) -> NSRange? {
+        resolveRange(
+            utf16Location: entry.utf16Location,
+            utf16Length: entry.utf16Length,
+            quoteText: entry.quoteText,
+            prefixContext: entry.prefixContext,
+            suffixContext: entry.suffixContext,
+            in: chapterText
+        )
+    }
+
+    /// 与 `resolveRange(for:in:)` 共用同一套「原区间校验 + 上下文重定位」，供书签锚点复用。
+    public static func resolveRange(
+        utf16Location: Int,
+        utf16Length: Int? = nil,
+        quoteText: String,
+        prefixContext: String,
+        suffixContext: String,
+        in chapterText: String
+    ) -> NSRange? {
         let nsText = chapterText as NSString
         let totalLength = nsText.length
-        guard totalLength > 0, !entry.quoteText.isEmpty else { return nil }
+        guard totalLength > 0, !quoteText.isEmpty else { return nil }
 
-        let saved = entry.utf16Range
+        let saved = NSRange(
+            location: max(utf16Location, 0),
+            length: utf16Length ?? quoteText.utf16.count
+        )
         if saved.length > 0, NSMaxRange(saved) <= totalLength,
-           nsText.substring(with: saved) == entry.quoteText {
+           nsText.substring(with: saved) == quoteText {
             return saved
         }
 
         // 上下文兜底重定位（正文清洗/空格调整或轻度繁简差异下依旧找回准确位置）。
-        let targetQuote = entry.quoteText
+        let targetQuote = quoteText
         let candidates = matchRanges(of: targetQuote, in: nsText)
         guard !candidates.isEmpty else { return nil }
         if candidates.count == 1 {
@@ -212,18 +234,18 @@ public enum BookAnnotationAnchorResolver {
         var bestScore = Int.min
         for candidate in candidates {
             var score = 0
-            if !entry.prefixContext.isEmpty {
-                let prefixStart = max(0, candidate.location - entry.prefixContext.utf16.count)
+            if !prefixContext.isEmpty {
+                let prefixStart = max(0, candidate.location - prefixContext.utf16.count)
                 let slice = nsText.substring(with: NSRange(location: prefixStart, length: candidate.location - prefixStart))
-                score += commonSuffixLength(slice, entry.prefixContext) * 10
+                score += commonSuffixLength(slice, prefixContext) * 10
             }
-            if !entry.suffixContext.isEmpty {
+            if !suffixContext.isEmpty {
                 let start = NSMaxRange(candidate)
-                let len = min(entry.suffixContext.utf16.count, totalLength - start)
+                let len = min(suffixContext.utf16.count, totalLength - start)
                 let slice = nsText.substring(with: NSRange(location: start, length: max(0, len)))
-                score += commonPrefixLength(slice, entry.suffixContext) * 10
+                score += commonPrefixLength(slice, suffixContext) * 10
             }
-            let distancePenalty = abs(candidate.location - entry.utf16Location) / 32
+            let distancePenalty = abs(candidate.location - max(utf16Location, 0)) / 32
             score -= distancePenalty
             if score > bestScore {
                 bestScore = score

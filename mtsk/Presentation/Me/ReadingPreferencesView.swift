@@ -12,6 +12,7 @@ struct ReadingPreferencesView: View {
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
     @AppStorage("changLiang") private var keepScreenOn = false
     @AppStorage("tr_useLongPress") private var longPressSelectText = true
+    @AppStorage("autoRead") private var autoRead = false
     
     var body: some View {
         Form {
@@ -31,6 +32,12 @@ struct ReadingPreferencesView: View {
                 Toggle("文本阅读界面长按选择文字", isOn: $longPressSelectText)
             } footer: {
                 Text("关闭后改为双击选择文字")
+            }
+
+            Section {
+                Toggle("启动后继续上次阅读", isOn: $autoRead)
+            } footer: {
+                Text("App 启动后自动打开上次阅读的书籍，并从已保存的进度继续。默认关闭。")
             }
         }
         .navigationTitle("阅读偏好")

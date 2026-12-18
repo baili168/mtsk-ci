@@ -177,8 +177,12 @@ struct ReaderAdvancedSettingsView: View {
                 Toggle("长按选择文字", isOn: $longPressSelectText)
             }
             
-            Section("自动阅读") {
+            Section {
                 Toggle("启动后继续上次阅读", isOn: $autoRead)
+            } header: {
+                Text("自动阅读")
+            } footer: {
+                Text("默认关闭。开启后，App 启动时自动打开上次阅读的书并从保存的进度继续。")
             }
         }
     }

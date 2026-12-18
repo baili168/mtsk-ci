@@ -250,6 +250,7 @@ private struct ReaderScreen: View {
     @State private var currentPageLocation: ReaderPageLocation = .initial
     @State private var currentPageLocationChapterID: String?
     @State private var pendingJumpToLastPage = false
+    @State private var pendingBookmarkPage: (chapterID: String, page: Int)?
     @State private var isBookmarked = false
     @State private var currentVisiblePageText = ""
     @State private var speechFollowMode: ReaderSpeechFollowMode = .following
@@ -262,6 +263,7 @@ private struct ReaderScreen: View {
     @State private var catalogSegmentSelection = 0
     @State private var catalogSearchText = ""
     @State private var bookmarks: [BookmarkEntry] = []
+    @State private var bookmarkDraft: ReaderBookmarkDraft?
     @StateObject private var annotationController = ReaderAnnotationController()
     @State private var pendingAnnotationJump: (chapterID: String, offset: Int)?
     @State private var annotationJumpRevision = 0
@@ -865,6 +867,17 @@ private struct ReaderScreen: View {
                 Task { await showToast("已复制") }
             }
         }
+        .sheet(item: $bookmarkDraft) { draft in
+            ReaderBookmarkEditorSheet(
+                draft: draft,
+                onSave: { updated in
+                    Task { await saveBookmarkDraft(updated) }
+                },
+                onDelete: { id in
+                    Task { await deleteBookmark(id: id) }
+                }
+            )
+        }
         // 工具栏显示时，正文区域手势负责返回（包括最左侧边缘）。
         // 关闭系统 pop，避免同一滑动又 pop 又 dismiss 而跨过原入口。
         // 不另盖一层视图截手势，左边缘的点按照常翻页。
@@ -1214,7 +1227,10 @@ private struct ReaderScreen: View {
     }
 
     private var rendererInitialPage: Int {
-        ReaderPageRestoreResolver.initialPage(
+        if let pendingBookmarkPage, pendingBookmarkPage.chapterID == viewModel.currentChapter.id {
+            return max(0, pendingBookmarkPage.page)
+        }
+        return ReaderPageRestoreResolver.initialPage(
             chapterID: viewModel.currentChapter.id,
             pendingAdjacentChapterID: nil,
             pendingAdjacentPage: nil,
@@ -3555,6 +3571,12 @@ private struct ReaderScreen: View {
                     )
                 }
             },
+            onDeleteBookmark: { bookmark in
+                Task { await deleteBookmark(id: bookmark.id) }
+            },
+            onEditBookmark: { bookmark in
+                bookmarkDraft = ReaderBookmarkController.makeDraft(from: bookmark)
+            },
             onExportAnnotations: exportAnnotations
         )
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -3612,6 +3634,23 @@ private struct ReaderScreen: View {
     }
 
     private func handleReaderSelectionAction(_ context: ReaderSelectionActionContext, chapterText: String) {
+        if context.action == .addBookmark {
+            let selection = context.selection
+            let captured = BookAnnotationAnchorResolver.captureContext(in: chapterText, range: selection.range)
+            bookmarkDraft = ReaderBookmarkController.makeDraft(
+                bookID: viewModel.bookID,
+                bookTitle: ChineseConverter.convert(viewModel.bookTitle, mode: effectiveFanjianMode),
+                chapterURL: context.chapterURL,
+                chapterTitle: context.chapterTitle,
+                chapterIndex: selection.chapterIndex,
+                pageIndex: currentPage,
+                textOffset: selection.range.location,
+                quoteText: captured.quote.isEmpty ? selection.text : captured.quote,
+                prefixContext: captured.prefix,
+                suffixContext: captured.suffix
+            )
+            return
+        }
         annotationController.handleSelectionAction(
             context,
             chapterText: chapterText,
@@ -3681,7 +3720,19 @@ private struct ReaderScreen: View {
             return
         }
         pendingJumpToLastPage = false
-        currentPage = max(bookmark.pageIndex, 0)
+        if let offset = bookmark.textOffset, offset >= 0 {
+            pendingBookmarkPage = nil
+            pendingAnnotationJump = (chapterID: chapter.id, offset: offset)
+            annotationJumpRevision += 1
+        } else {
+            let targetPage = max(bookmark.pageIndex, 0)
+            if chapter.id == viewModel.currentChapter.id {
+                pendingBookmarkPage = nil
+                currentPage = targetPage
+            } else {
+                pendingBookmarkPage = (chapterID: chapter.id, page: targetPage)
+            }
+        }
         jumpFromCatalogOverlay(chapter)
     }
 
@@ -4807,6 +4858,12 @@ private struct ReaderScreen: View {
         if !isDuplicateSelection {
             recenterPageWindowIfNeeded(around: selection.chapterIndex, keep: selection.id)
         }
+        if let pending = pendingBookmarkPage,
+           pending.chapterID == selection.chapterID,
+           pending.page == selection.pageIndex {
+            pendingBookmarkPage = nil
+        }
+        syncBookmarkState(pageIndex: selection.pageIndex)
     }
 
     private func maybeAcceleratePrefetch(for pageIndex: Int) {
@@ -6499,24 +6556,43 @@ private struct ReaderScreen: View {
 
     private func toggleBookmark() {
         let wasBookmarked = isBookmarked
+        let bookID = viewModel.bookID
+        let chapterURL = viewModel.currentChapter.url
+        let chapterTitle = viewModel.currentChapter.title
+        let chapterIndex = viewModel.chapterIndex
+        let pageIndex = currentPage
+        let textOffset = currentPageLocation.textOffset
+        let pageText = currentVisiblePageText
+        let chapterText = speechText
         isBookmarked.toggle()
         Task {
             do {
-                if wasBookmarked {
-                    try await container.bookmarkRepository.remove(
-                        bookID: viewModel.bookID,
-                        chapterURL: viewModel.currentChapter.url
-                    )
+                let entries = try await container.bookmarkRepository.fetch(bookID: bookID)
+                if let existing = entries.first(where: {
+                    bookmarkMatches($0, bookID: bookID, chapterURL: chapterURL,
+                                    pageIndex: pageIndex, textOffset: textOffset)
+                }) {
+                    try await container.bookmarkRepository.remove(id: existing.id)
                     await loadBookmarks()
                     await showToast("已移除书签")
                 } else {
+                    let captured = BookmarkAnchorResolver.capture(
+                        chapterText: chapterText,
+                        textOffset: textOffset,
+                        quoteUTF16Length: pageText.utf16.count
+                    )
                     try await container.bookmarkRepository.save(
                         ReaderBookmarkController.makeEntry(
-                            bookID: viewModel.bookID,
+                            bookID: bookID,
                             bookTitle: viewModel.bookTitle,
-                            chapterURL: viewModel.currentChapter.url,
-                            chapterTitle: viewModel.currentChapter.title,
-                            pageIndex: currentPage
+                            chapterURL: chapterURL,
+                            chapterTitle: chapterTitle,
+                            pageIndex: pageIndex,
+                            chapterIndex: chapterIndex,
+                            textOffset: textOffset,
+                            quoteText: captured.quote,
+                            prefixContext: captured.prefix,
+                            suffixContext: captured.suffix
                         )
                     )
                     await loadBookmarks()
@@ -6531,22 +6607,70 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func syncBookmarkState() {
+    private func bookmarkMatches(
+        _ bookmark: BookmarkEntry,
+        bookID: String,
+        chapterURL: String,
+        pageIndex: Int,
+        textOffset: Int?
+    ) -> Bool {
+        guard bookmark.bookID == bookID,
+              normalizedChapterURLMatchText(bookmark.chapterURL) == normalizedChapterURLMatchText(chapterURL) else {
+            return false
+        }
+        if let bookmarkOffset = bookmark.textOffset {
+            return bookmarkOffset == textOffset
+        }
+        return bookmark.pageIndex == max(0, pageIndex)
+    }
+
+    private func syncBookmarkState(pageIndex: Int? = nil) {
+        let bookID = viewModel.bookID
+        let chapterURL = viewModel.currentChapter.url
+        let targetPage = pageIndex ?? currentPage
+        let targetOffset = currentPageLocation.textOffset
         Task {
-            let exists = (try? await container.bookmarkRepository.exists(
-                bookID: viewModel.bookID,
-                chapterURL: viewModel.currentChapter.url
-            )) ?? false
+            let entries = (try? await container.bookmarkRepository.fetch(bookID: bookID)) ?? []
             await MainActor.run {
-                isBookmarked = exists
+                guard currentPage == targetPage else { return }
+                bookmarks = entries
+                isBookmarked = entries.contains {
+                    bookmarkMatches($0, bookID: bookID, chapterURL: chapterURL,
+                                    pageIndex: targetPage, textOffset: targetOffset)
+                }
             }
         }
     }
 
     private func loadBookmarks() async {
-        let entries = (try? await container.bookmarkRepository.fetch(bookID: viewModel.bookID)) ?? []
+        let bookID = viewModel.bookID
+        let entries = (try? await container.bookmarkRepository.fetch(bookID: bookID)) ?? []
         await MainActor.run {
             bookmarks = entries
+            isBookmarked = entries.contains {
+                bookmarkMatches($0, bookID: bookID, chapterURL: viewModel.currentChapter.url,
+                                pageIndex: currentPage, textOffset: currentPageLocation.textOffset)
+            }
+        }
+    }
+
+    private func saveBookmarkDraft(_ draft: ReaderBookmarkDraft) async {
+        do {
+            try await container.bookmarkRepository.save(draft.makeEntry())
+            await loadBookmarks()
+            await showToast(draft.isExisting ? "书签已更新" : "已添加书签")
+        } catch {
+            await showToast("书签保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func deleteBookmark(id: String) async {
+        do {
+            try await container.bookmarkRepository.remove(id: id)
+            await loadBookmarks()
+            await showToast("已删除书签")
+        } catch {
+            await showToast("书签删除失败：\(error.localizedDescription)")
         }
     }
 

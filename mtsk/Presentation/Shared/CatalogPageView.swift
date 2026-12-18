@@ -27,6 +27,8 @@ struct CatalogPageView: View {
     var showsAnnotations: Bool = false
     var onSelectAnnotation: ((BookAnnotationEntry) -> Void)? = nil
     var onDeleteAnnotation: ((BookAnnotationEntry) -> Void)? = nil
+    var onDeleteBookmark: ((BookmarkEntry) -> Void)? = nil
+    var onEditBookmark: ((BookmarkEntry) -> Void)? = nil
     /// 划线导出 PR3：非空时在「笔记」分段顶部显示导出按钮；为 nil 时不显示（两种阅读器都已接入，
     /// 不存在"没有导出能力"的场景，这里仍留 nil 默认值方便未来别处复用这个组件时按需开启）。
     var onExportAnnotations: (() -> Void)? = nil
@@ -358,17 +360,47 @@ struct CatalogPageView: View {
                                         .appFont(size: 15, weight: .regular)
                                         .foregroundStyle(primaryText)
                                         .lineLimit(1)
-                                    Text("第 \(bookmark.pageIndex + 1) 页")
-                                        .appFont(size: 12)
-                                        .foregroundStyle(secondaryText)
+                                    if !bookmark.quoteText.isEmpty {
+                                        Text(bookmark.quoteText)
+                                            .appFont(size: 12.5)
+                                            .foregroundStyle(secondaryText)
+                                            .lineLimit(2)
+                                    }
+                                    if let note = bookmark.trimmedNote {
+                                        Text(note)
+                                            .appFont(size: 13)
+                                            .foregroundStyle(readingColor)
+                                            .lineLimit(2)
+                                    }
+                                    if bookmark.quoteText.isEmpty && bookmark.trimmedNote == nil {
+                                        Text("第 \(bookmark.pageIndex + 1) 页")
+                                            .appFont(size: 12)
+                                            .foregroundStyle(secondaryText)
+                                    }
                                 }
                                 Spacer()
                             }
                             .padding(.horizontal, AppSpacing.standard)
-                            .frame(height: 48)
+                            .frame(minHeight: 48)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(AppRowHighlightButtonStyle())
+                        .contextMenu {
+                            if let onEditBookmark {
+                                Button {
+                                    onEditBookmark(bookmark)
+                                } label: {
+                                    Label("编辑书签备注", systemImage: "square.and.pencil")
+                                }
+                            }
+                            if let onDeleteBookmark {
+                                Button(role: .destructive) {
+                                    onDeleteBookmark(bookmark)
+                                } label: {
+                                    Label("删除书签", systemImage: "trash")
+                                }
+                            }
+                        }
                         Divider().padding(.leading, 43)
                     }
                 }

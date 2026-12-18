@@ -106,11 +106,6 @@ final class SearchViewModel: ObservableObject {
     /// target/completed counts. Tests and triage read this instead of guessing.
     @Published private(set) var lastSessionDiagnostic: String?
 
-    private enum StorageKey {
-        static let sourceTypeFilter = "search_filterSourceT"
-        static let resultFilterMode = "search_filterResultT"
-    }
-
     private struct ActiveSearchContext: Equatable {
         let sessionID: Int
         let signature: String
@@ -166,12 +161,9 @@ final class SearchViewModel: ObservableObject {
         self.userDefaults = userDefaults
         self.progressUpdateInterval = progressUpdateInterval
         self.logger = logger
-        sourceTypeFilter = SearchSourceTypeFilter.fromPersistedValue(
-            userDefaults.string(forKey: StorageKey.sourceTypeFilter)
-        )
-        resultFilterMode = SearchResultFilterMode.fromPersistedValue(
-            userDefaults.string(forKey: StorageKey.resultFilterMode)
-        )
+        let preferences = SearchFilterPreferences.load(from: userDefaults)
+        sourceTypeFilter = preferences.sourceType
+        resultFilterMode = preferences.resultFilter
         scope = sourceTypeFilter == .all ? .all : .type(sourceTypeFilter)
         updateSessionState()
     }
@@ -382,7 +374,7 @@ final class SearchViewModel: ObservableObject {
 
     func setSourceTypeFilter(_ filter: SearchSourceTypeFilter) {
         sourceTypeFilter = filter
-        userDefaults.set(filter.rawValue, forKey: StorageKey.sourceTypeFilter)
+        SearchFilterPreferences(sourceType: filter, resultFilter: resultFilterMode).save(to: userDefaults)
         if filter == .all {
             scope = .all
         } else {
@@ -393,25 +385,38 @@ final class SearchViewModel: ObservableObject {
 
     func setResultFilterMode(_ mode: SearchResultFilterMode) {
         resultFilterMode = mode
-        userDefaults.set(mode.rawValue, forKey: StorageKey.resultFilterMode)
+        SearchFilterPreferences(sourceType: sourceTypeFilter, resultFilter: mode).save(to: userDefaults)
         updateSessionState()
+    }
+
+    /// 设置页可能由另一个入口修改过滤偏好；回到搜索页时同步书源类型与结果过滤两项。
+    @discardableResult
+    func refreshFilterPreferences() -> Bool {
+        let preferences = SearchFilterPreferences.load(from: userDefaults)
+        var changed = false
+        if preferences.sourceType != sourceTypeFilter {
+            sourceTypeFilter = preferences.sourceType
+            switch scope {
+            case .all, .type(_):
+                scope = preferences.sourceType == .all ? .all : .type(preferences.sourceType)
+            case .single(_, _), .group(_):
+                break
+            }
+            changed = true
+        }
+        if preferences.resultFilter != resultFilterMode {
+            resultFilterMode = preferences.resultFilter
+            changed = true
+        }
+        if changed {
+            updateSessionState()
+        }
+        return changed
     }
 
     @discardableResult
     func refreshSourceTypeFilterPreference() -> Bool {
-        let preferredFilter = SearchSourceTypeFilter.fromPersistedValue(
-            userDefaults.string(forKey: StorageKey.sourceTypeFilter)
-        )
-        guard preferredFilter != sourceTypeFilter else { return false }
-        sourceTypeFilter = preferredFilter
-        switch scope {
-        case .all, .type(_):
-            scope = preferredFilter == .all ? .all : .type(preferredFilter)
-        case .single(_, _), .group(_):
-            break
-        }
-        updateSessionState()
-        return true
+        refreshFilterPreferences()
     }
 
     func setScope(_ newScope: SearchScope) {
@@ -422,12 +427,12 @@ final class SearchViewModel: ObservableObject {
             preferredSourceName = sourceName
         case .type(let filter):
             sourceTypeFilter = filter
-            userDefaults.set(filter.rawValue, forKey: StorageKey.sourceTypeFilter)
+            SearchFilterPreferences(sourceType: filter, resultFilter: resultFilterMode).save(to: userDefaults)
             preferredSourceAlias = nil
             preferredSourceName = nil
         case .all:
             sourceTypeFilter = .all
-            userDefaults.set(SearchSourceTypeFilter.all.rawValue, forKey: StorageKey.sourceTypeFilter)
+            SearchFilterPreferences(sourceType: .all, resultFilter: resultFilterMode).save(to: userDefaults)
             preferredSourceAlias = nil
             preferredSourceName = nil
         case .group:
@@ -456,10 +461,9 @@ final class SearchViewModel: ObservableObject {
         if let source {
             setScope(.single(sourceID: source.alias, sourceName: source.source.sourceName))
         } else {
-            let preferredFilter = SearchSourceTypeFilter.fromPersistedValue(
-                userDefaults.string(forKey: StorageKey.sourceTypeFilter)
-            )
-            setScope(preferredFilter == .all ? .all : .type(preferredFilter))
+            let preferences = SearchFilterPreferences.load(from: userDefaults)
+            resultFilterMode = preferences.resultFilter
+            setScope(preferences.sourceType == .all ? .all : .type(preferences.sourceType))
         }
         clearTransientSearchState()
     }

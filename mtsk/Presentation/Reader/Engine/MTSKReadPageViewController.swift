@@ -191,6 +191,8 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     // 选词交互组件
     private var selectionOverlay: ReaderSelectionOverlayController?
     private var editingAnnotation: ReaderTextAnnotationItem?
+    private var longPressGesture: UILongPressGestureRecognizer?
+    private var longPressSettingObserver: NSObjectProtocol?
 
     /// 最近一次选词手势（长按/拖光标）结束的时间。九宫格点按已上移到容器，
     /// 用它排除“长按松手”被误判成一次点按翻页。
@@ -205,6 +207,17 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         super.viewDidLoad()
         setupUI()
         setupGestures()
+        longPressSettingObserver = ReaderLongPressSelectionPreference.observe { [weak self] enabled in
+            guard let self else { return }
+            self.longPressGesture?.isEnabled = enabled
+            if !enabled { self.clearSelection() }
+        }
+    }
+
+    deinit {
+        if let longPressSettingObserver {
+            NotificationCenter.default.removeObserver(longPressSettingObserver)
+        }
     }
 
     private func setupUI() {
@@ -302,7 +315,9 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.4
         longPress.delegate = self
+        longPress.isEnabled = ReaderLongPressSelectionPreference.isEnabled
         view.addGestureRecognizer(longPress)
+        self.longPressGesture = longPress
 
         // 拖拽手势：仅用于光标滑动选区（严格受限，严禁拦截正文翻页）
         let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -316,6 +331,9 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === longPressGesture {
+            return ReaderLongPressSelectionPreference.isEnabled
+        }
         if gestureRecognizer == cursorPanGesture {
             // 必须在光标显示且触摸点在光标把手感应范围内时才允许触发，其余滑动均放行给翻页容器
             guard let overlay = selectionOverlay, overlay.isShowingCursors else { return false }
@@ -556,6 +574,10 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     // MARK: - 长按选词与放大镜 (Long Press & Loupe)
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard ReaderLongPressSelectionPreference.isEnabled else {
+            gesture.isEnabled = false
+            return
+        }
         let point = gesture.location(in: view)
         let canvas = hitCanvas(at: point)
 
@@ -818,7 +840,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             }
             delegate?.pageViewController(self, didPerformAction: context)
 
-        case .readFromHere, .share, .writeNote, .deleteAnnotation:
+        case .readFromHere, .share, .writeNote, .addBookmark, .deleteAnnotation:
             clearSelection()
             delegate?.pageViewController(self, didPerformAction: context)
         }

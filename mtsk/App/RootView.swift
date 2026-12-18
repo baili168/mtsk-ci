@@ -210,6 +210,7 @@ struct RootView: View {
     @State private var quickGroupMoveTarget: QuickGroupMoveTarget?
     @State private var didBootstrap = false
     @State private var didCompleteBootstrap = false
+    @State private var didAttemptStartupAutoResume = false
     @State private var pendingSpotlightIdentifier: String?
     #if SELF_SIGNED_FULL_ACCESS
     private var widgetTrialItem: BookshelfItemViewData? { nil }
@@ -288,6 +289,7 @@ struct RootView: View {
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage("bookshelf.active.shelf") private var selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
     @AppStorage(BookshelfCustomGroups.storageKey) private var customGroupsJSON = ""
+    @AppStorage("autoRead") private var autoReadAtLaunch = false
 
     init(container: DependencyContainer) {
         self.container = container
@@ -728,6 +730,7 @@ struct RootView: View {
                 }
                 #endif
                 openPendingSpotlightItem()
+                scheduleStartupAutoResumeIfNeeded()
                 scheduleSpotlightReindex()
             }
             if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-reset-navigation") {
@@ -737,7 +740,6 @@ struct RootView: View {
             } else {
                 navigationCoordinator.restorePath(from: rootNavigationPathSnapshot)
             }
-            migrateLegacySettingsIfNeeded()
             // 进度修复要扫一遍全部进度行；和首次读书架同时跑，书架不用等它。
             // 修复通常为 0（只修旧版本留下的坏数据），真修了再重读一次书架。
             let sanitizeUseCase = container.sanitizeReadingDataUseCase
@@ -1750,6 +1752,61 @@ struct RootView: View {
         }
     }
 
+    private var hasPendingStartupExternalOpen: Bool {
+        if pendingSpotlightIdentifier != nil { return true }
+        #if !SELF_SIGNED_FULL_ACCESS
+        if pendingWidgetLink != nil || widgetOpeningTask != nil { return true }
+        #endif
+        return !externalSourceFiles.isEmpty || externalSourceImportTask != nil
+    }
+
+    /// 启动自动续读：等启动导航/深链/本地书架都落定后再决定，且只尝试一次。
+    private func scheduleStartupAutoResumeIfNeeded() {
+        guard autoReadAtLaunch, !didAttemptStartupAutoResume else { return }
+        didAttemptStartupAutoResume = true
+        Task { @MainActor in
+            // 给 SceneStorage 恢复和外部打开留出一拍；期间如果已有路由则不抢。
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard StartupAutoResumePolicy.shouldAttempt(
+                enabled: autoReadAtLaunch,
+                alreadyAttempted: false,
+                hasRestoredNavigation: navigationCoordinator.route != nil || !navigationCoordinator.path.isEmpty,
+                hasPendingExternalOpen: hasPendingStartupExternalOpen
+            ) else { return }
+
+            await localBookLibrary.load()
+            let snapshots = (try? await container.progressRepository.fetchAllProgress(limit: 1)) ?? []
+            let localBook: LocalBook?
+            do {
+                localBook = try await localBookLibrary.lastReadBook()
+            } catch {
+                localBook = nil
+            }
+            guard let target = StartupAutoResumePolicy.preferredTarget(
+                online: snapshots.first?.entry,
+                localBook: localBook
+            ) else { return }
+            guard navigationCoordinator.route == nil, navigationCoordinator.path.isEmpty,
+                  !hasPendingStartupExternalOpen else { return }
+
+            switch target {
+            case .online(let bookID, let sourceID, let locator):
+                if bookshelfViewModel.books.contains(where: { $0.bookID == bookID }) {
+                    presentReaderRoute(bookID: bookID, sourceID: sourceID, locator: locator)
+                } else {
+                    let sourceType = BookRuntimeKindStore.shared.sourceType(
+                        sourceID: sourceID,
+                        urls: [locator?.chapterURL].compactMap { $0 }
+                    )
+                    guard ReaderDestinationKind(sourceType: sourceType) == .text else { return }
+                    navigationCoordinator.present(.reader(bookID: bookID, sourceID: sourceID, locator: locator))
+                }
+            case .local(let bookID):
+                openLocalBook(bookID: bookID)
+            }
+        }
+    }
+
     /// Spotlight 搜索 PR5：书架或本地书库变化后调用；内部自带防抖，连续触发只会在
     /// 最后一次改动后真正索引一次。
     private func scheduleSpotlightReindex() {
@@ -2231,14 +2288,6 @@ struct RootView: View {
         source.sourceType
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-    }
-
-    private func migrateLegacySettingsIfNeeded() {
-        let userDefaults = UserDefaults.standard
-        if userDefaults.object(forKey: "tr_useLongPress") == nil,
-           let legacyValue = userDefaults.object(forKey: "tr_longPressSelectText") {
-            userDefaults.set(legacyValue, forKey: "tr_useLongPress")
-        }
     }
 
     private func makeBookDetailView(

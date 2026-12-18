@@ -253,8 +253,8 @@ struct SearchView<Detail: View>: View {
             hostedProbe?.resubmit = { startSearch() }
             #endif
             guard activeDetailItem == nil, selectedOriginsBook == nil else { return }
-            let didRefreshSourceTypeFilter = viewModel.refreshSourceTypeFilterPreference()
-            if didRefreshSourceTypeFilter {
+            let didRefreshFilters = viewModel.refreshFilterPreferences()
+            if didRefreshFilters {
                 if !trimmedKeyword.isEmpty {
                     startSearch()
                 }

@@ -219,11 +219,26 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
     }
 
     func exists(bookID: String, chapterURL: String) async throws -> Bool {
+        let targetURL = normalizedChapterURLMatchText(chapterURL)
         let rows = try await database.query(
-            "SELECT 1 AS exists_flag FROM bookmarks WHERE id = ? LIMIT 1;",
-            bindings: [.text(BookmarkEntry.id(bookID: bookID, chapterURL: chapterURL))]
+            "SELECT chapter_url FROM bookmarks WHERE book_id = ?;",
+            bindings: [.text(bookID)]
         )
-        return rows.isEmpty == false
+        return rows.contains {
+            normalizedChapterURLMatchText($0.string("chapter_url")) == targetURL
+        }
+    }
+
+    func exists(bookID: String, chapterURL: String, pageIndex: Int) async throws -> Bool {
+        let targetURL = normalizedChapterURLMatchText(chapterURL)
+        let rows = try await database.query(
+            "SELECT chapter_url, page_index FROM bookmarks WHERE book_id = ?;",
+            bindings: [.text(bookID)]
+        )
+        return rows.contains {
+            normalizedChapterURLMatchText($0.string("chapter_url")) == targetURL
+                && Int($0.optionalInteger("page_index") ?? 0) == max(0, pageIndex)
+        }
     }
 
     func save(_ entry: BookmarkEntry) async throws {
@@ -231,12 +246,22 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
             """
             INSERT INTO bookmarks (
                 id, book_id, book_title, chapter_url, chapter_title,
-                page_index, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                chapter_index, page_index, text_offset, progress,
+                quote_text, prefix_context, suffix_context, note_text,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 book_title = excluded.book_title,
+                chapter_url = excluded.chapter_url,
                 chapter_title = excluded.chapter_title,
+                chapter_index = excluded.chapter_index,
                 page_index = excluded.page_index,
+                text_offset = excluded.text_offset,
+                progress = excluded.progress,
+                quote_text = excluded.quote_text,
+                prefix_context = excluded.prefix_context,
+                suffix_context = excluded.suffix_context,
+                note_text = excluded.note_text,
                 updated_at = excluded.updated_at;
             """,
             bindings: [
@@ -245,28 +270,57 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
                 .text(entry.bookTitle),
                 .text(entry.chapterURL),
                 .text(entry.chapterTitle),
+                .integer(Int64(max(entry.chapterIndex, 0))),
                 .integer(Int64(max(entry.pageIndex, 0))),
+                entry.textOffset.map { SQLiteValue.integer(Int64(max($0, 0))) } ?? SQLiteValue.null,
+                entry.progress.map { SQLiteValue.double($0) } ?? SQLiteValue.null,
+                .text(entry.quoteText),
+                .text(entry.prefixContext),
+                .text(entry.suffixContext),
+                entry.noteText.map { SQLiteValue.text($0) } ?? SQLiteValue.null,
                 .double(entry.createdAt.timeIntervalSince1970),
                 .double(entry.updatedAt.timeIntervalSince1970)
             ]
         )
     }
 
-    func remove(bookID: String, chapterURL: String) async throws {
+    func remove(id: String) async throws {
         try await database.execute(
             "DELETE FROM bookmarks WHERE id = ?;",
-            bindings: [.text(BookmarkEntry.id(bookID: bookID, chapterURL: chapterURL))]
+            bindings: [.text(id)]
         )
+    }
+
+    func remove(bookID: String, chapterURL: String) async throws {
+        let targetURL = normalizedChapterURLMatchText(chapterURL)
+        let rows = try await database.query(
+            "SELECT id, chapter_url FROM bookmarks WHERE book_id = ?;",
+            bindings: [.text(bookID)]
+        )
+        for row in rows where normalizedChapterURLMatchText(row.string("chapter_url")) == targetURL {
+            try await database.execute(
+                "DELETE FROM bookmarks WHERE id = ?;",
+                bindings: [.text(row.string("id"))]
+            )
+        }
     }
 
     private func makeBookmarkEntry(from row: [String: SQLiteValue]) -> BookmarkEntry {
         let updatedAt = Date(timeIntervalSince1970: row.double("updated_at"))
         return BookmarkEntry(
+            id: row.string("id"),
             bookID: row.string("book_id"),
             bookTitle: row.optionalString("book_title") ?? "",
             chapterURL: row.string("chapter_url"),
             chapterTitle: row.optionalString("chapter_title") ?? "",
+            chapterIndex: Int(row.optionalInteger("chapter_index") ?? 0),
             pageIndex: Int(row.optionalInteger("page_index") ?? 0),
+            textOffset: row.optionalInteger("text_offset").map { Int($0) },
+            progress: row.optionalDouble("progress"),
+            quoteText: row.optionalString("quote_text") ?? "",
+            prefixContext: row.optionalString("prefix_context") ?? "",
+            suffixContext: row.optionalString("suffix_context") ?? "",
+            noteText: row.optionalString("note_text"),
             createdAt: row.optionalDouble("created_at").map(Date.init(timeIntervalSince1970:)) ?? updatedAt,
             updatedAt: updatedAt
         )

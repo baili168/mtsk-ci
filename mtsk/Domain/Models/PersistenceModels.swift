@@ -241,21 +241,127 @@ struct BookExtraEntry: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// 单条书签。
+///
+/// 旧版本的 id 是 `bookID + chapterURL` 的确定值，因此同一章只能存一条；新版本用独立 UUID，
+/// 同一章可以有多条（不同页、不同摘录或备注）。旧数据解码时仍会得到原来的确定 id，可继续读取和删除。
 struct BookmarkEntry: Codable, Hashable, Identifiable, Sendable {
+    let id: String
     let bookID: String
     let bookTitle: String
     let chapterURL: String
     let chapterTitle: String
+    let chapterIndex: Int
     let pageIndex: Int
+    /// 章节正文中的 UTF-16 位置；本地 TXT/EPUB 与在线正文共用同一套锚点语义。
+    let textOffset: Int?
+    /// 原书 EPUB 模式的滚动进度（0…1）；native 排版使用 textOffset。
+    let progress: Double?
+    /// 书签位置的摘录，以及前后各最多 24 个 UTF-16 字符的上下文。
+    let quoteText: String
+    let prefixContext: String
+    let suffixContext: String
+    let noteText: String?
     let createdAt: Date
     let updatedAt: Date
 
-    var id: String {
-        Self.id(bookID: bookID, chapterURL: chapterURL)
+    init(
+        id: String = UUID().uuidString,
+        bookID: String,
+        bookTitle: String,
+        chapterURL: String,
+        chapterTitle: String,
+        chapterIndex: Int = 0,
+        pageIndex: Int = 0,
+        textOffset: Int? = nil,
+        progress: Double? = nil,
+        quoteText: String = "",
+        prefixContext: String = "",
+        suffixContext: String = "",
+        noteText: String? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.bookID = bookID
+        self.bookTitle = bookTitle
+        self.chapterURL = chapterURL
+        self.chapterTitle = chapterTitle
+        self.chapterIndex = max(0, chapterIndex)
+        self.pageIndex = max(0, pageIndex)
+        self.textOffset = textOffset.map { max(0, $0) }
+        self.progress = progress
+        self.quoteText = quoteText
+        self.prefixContext = prefixContext
+        self.suffixContext = suffixContext
+        self.noteText = noteText
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 
-    static func id(bookID: String, chapterURL: String) -> String {
+    private enum CodingKeys: String, CodingKey {
+        case id, bookID, bookTitle, chapterURL, chapterTitle, chapterIndex, pageIndex
+        case textOffset, progress, quoteText, prefixContext, suffixContext, noteText
+        case createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let bookID = try container.decode(String.self, forKey: .bookID)
+        let chapterURL = try container.decode(String.self, forKey: .chapterURL)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id)
+            ?? Self.legacyID(bookID: bookID, chapterURL: chapterURL)
+        self.bookID = bookID
+        self.bookTitle = try container.decodeIfPresent(String.self, forKey: .bookTitle) ?? ""
+        self.chapterURL = chapterURL
+        self.chapterTitle = try container.decodeIfPresent(String.self, forKey: .chapterTitle) ?? ""
+        let chapterIndex = try container.decodeIfPresent(Int.self, forKey: .chapterIndex) ?? 0
+        let pageIndex = try container.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        self.chapterIndex = max(0, chapterIndex)
+        self.pageIndex = max(0, pageIndex)
+        let decodedTextOffset = try container.decodeIfPresent(Int.self, forKey: .textOffset)
+        self.textOffset = decodedTextOffset.map { max(0, $0) }
+        self.progress = try container.decodeIfPresent(Double.self, forKey: .progress)
+        self.quoteText = try container.decodeIfPresent(String.self, forKey: .quoteText) ?? ""
+        self.prefixContext = try container.decodeIfPresent(String.self, forKey: .prefixContext) ?? ""
+        self.suffixContext = try container.decodeIfPresent(String.self, forKey: .suffixContext) ?? ""
+        self.noteText = try container.decodeIfPresent(String.self, forKey: .noteText)
+        if let createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) {
+            self.createdAt = createdAt
+        } else {
+            self.createdAt = try container.decode(Date.self, forKey: .updatedAt)
+        }
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(bookID, forKey: .bookID)
+        try container.encode(bookTitle, forKey: .bookTitle)
+        try container.encode(chapterURL, forKey: .chapterURL)
+        try container.encode(chapterTitle, forKey: .chapterTitle)
+        try container.encode(chapterIndex, forKey: .chapterIndex)
+        try container.encode(pageIndex, forKey: .pageIndex)
+        try container.encodeIfPresent(textOffset, forKey: .textOffset)
+        try container.encodeIfPresent(progress, forKey: .progress)
+        try container.encode(quoteText, forKey: .quoteText)
+        try container.encode(prefixContext, forKey: .prefixContext)
+        try container.encode(suffixContext, forKey: .suffixContext)
+        try container.encodeIfPresent(noteText, forKey: .noteText)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+    }
+
+    /// 旧版本使用的确定性 id，仅用于兼容旧存档/旧数据库行。
+    static func legacyID(bookID: String, chapterURL: String) -> String {
         "\(bookID)::\(normalizedChapterURLMatchText(chapterURL))"
+    }
+
+    var trimmedNote: String? {
+        guard let trimmed = noteText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 }
 
