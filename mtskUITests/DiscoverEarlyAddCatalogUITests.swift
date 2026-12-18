@@ -36,15 +36,12 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         let shelfMode = app.descendants(matching: .any)["home.mode.picker"].firstMatch.buttons["书架"]
         XCTAssertTrue(shelfMode.waitForExistence(timeout: 15), app.debugDescription)
         shelfMode.tap()
-        let latest = app.staticTexts["bookshelf.latest.\(title)"].firstMatch
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            latest.exists && latest.label.contains(latestTitle) && !latest.label.contains("目录未加载")
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 45), .completed, app.debugDescription)
-
-        let shelfBook = app.descendants(matching: .any)["bookshelf.item.\(title)"].firstMatch
-        XCTAssertTrue(shelfBook.waitForExistence(timeout: 15), app.debugDescription)
-        shelfBook.tap()
+        // The shelf now shows one book only through the "continue reading" hero,
+        // so the row list intentionally has no duplicate for it.
+        let hero = app.buttons["bookshelf.continue"].firstMatch
+        XCTAssertTrue(hero.waitForExistence(timeout: 45), app.debugDescription)
+        XCTAssertTrue(hero.label.contains(title), hero.label)
+        hero.tap()
         let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 30), app.debugDescription)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
