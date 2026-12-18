@@ -29,7 +29,7 @@ GitHub 托管 runner 的额度和可用性取决于仓库可见性、账户方�
 4. 恢复时点击“从完整备份文件恢复”，先校验外层数据和原件，再显示数量摘要；只有点击“确认恢复”才修改本机数据。已有本地书和较新的阅读进度保留，阅读设置按备份恢复。恢复不是全库替换，不会删除新增加的内容。
 5. 从 Build 36 起，本机完整恢复只接受 `.mtskfull` 文件，不再提供旧文件夹快照入口。旧 JSON/.mtskbackup、本地书库 ZIP 和 WebDAV 保留在“分类备份与 WebDAV”中。
 
-此版本停用旧的文件夹自动备份，不需要长期目录授权，也不依赖原生 iCloud 容器。选择 iCloud Drive 导出时，后续上传由系统“文件”负责，应用不把本地保存等同于云端上传成功。
+此版本停用旧的文件夹自动备份，不需要长期目录授权。iCloud 同步使用主二进制 entitlements 里的 `iCloud.com.mantou.mtsk` 容器：TrollStore 安装会保留这些 entitlements；AltStore、Sideloadly 等普通重签工具会剥离它们，App 会在设置页明确显示“当前安装方式未包含 iCloud 能力”，并继续使用本机数据与本地/WebDAV 备份。选择 iCloud Drive 导出时，后续上传由系统“文件”负责，应用不把本地保存等同于云端上传成功。
 
 ## 为什么固定 Xcode
 
@@ -55,6 +55,6 @@ GitHub 托管 runner 的额度和可用性取决于仓库可见性、账户方�
 
 ## 验证范围
 
-工作流使用临时目录测试快照读写、校验和删除，并在 iPhone 模拟器中测试书源导入弹窗。打包时检查 ARM64 架构、最低系统版本、未签名状态和已排除的资源。文件夹授权、第三方安装工具兼容性及 iCloud Drive 上传仍需在真机上验证。
+工作流使用临时目录测试快照读写、校验和删除，并在 iPhone 模拟器中测试书源导入弹窗。打包时会用 `Config/mtsk.trollstore.entitlements` 对主二进制做 ad-hoc 签名，并校验 `com.apple.developer.icloud-container-identifiers`、`com.apple.developer.ubiquity-container-identifiers`、`com.apple.developer.icloud-services` 和 `com.apple.developer.icloud-container-environment` 四项确实存在；缺失时构建失败而不是静默产出无 iCloud 的包。TrollStore 安装后的 iCloud 登录与真实上传仍需在真机上验证。
 
 手动触发可选 `all`、`tests`、`unit`、`live` 或 `build`：`tests` 会运行 `mtskTests` 和全部 `mtskUITests`（包括搜索到详情到目录/阅读的跨主题闭环、发现页启动、书源导入、主题切换和备份），`unit` 只跑单元测试，`live` 为需要联网的视频源集成测试保留 opt-in 开关。模拟器测试先用 `build-for-testing` 编译一次，再用 `test-without-building` 执行，失败重试不会重新编译。测试日志和结果包在成功、失败或取消时都会尝试上传为 `source-import-diagnostics-运行编号`。

@@ -68,7 +68,10 @@ struct mtskApp: App {
         }
         #endif
         #if SELF_SIGNED_FULL_ACCESS
-        let container = DependencyContainer(databaseFilename: isUITesting ? testDatabaseFilename : "mtsk.sqlite")
+        let container = DependencyContainer(
+            databaseFilename: isUITesting ? testDatabaseFilename : "mtsk.sqlite",
+            onReadingDataChange: { CloudKitReadingSyncEngine.shared.scheduleSync() }
+        )
         #else
         let enableWidgets = (!isUITesting && processInfo.environment["XCTestConfigurationFilePath"] == nil)
             || processInfo.arguments.contains("-ui-test-widgets")
@@ -117,12 +120,9 @@ struct mtskApp: App {
         container.configureReadAloudSession(.shared)
         // 阅读统计 PR2：配一次仓库，之后阅读器/播放器随时可以调 ReadingSessionTracker.shared。
         ReadingSessionTracker.shared.configure(repository: container.readingStatsRepository)
-        #if !SELF_SIGNED_FULL_ACCESS
-        if PremiumBuildPolicy.current != .selfSigned,
-           !isUITesting, processInfo.environment["XCTestConfigurationFilePath"] == nil {
+        if !isUITesting, processInfo.environment["XCTestConfigurationFilePath"] == nil {
             CloudKitReadingSyncEngine.shared.configure(database: container.database, gate: container.premiumGate)
         }
-        #endif
         AudioBookSessionStore.shared.artworkLoader = container.playbackArtworkLoader
         #if !SELF_SIGNED_FULL_ACCESS
         CarPlaySceneDelegate.container = container
@@ -174,10 +174,10 @@ struct mtskApp: App {
                           !ProcessInfo.processInfo.arguments.contains("-ui-testing") else { return }
                     #if !SELF_SIGNED_FULL_ACCESS
                     Task { _ = await container.iCloudBackupController.automaticBackupIfNeeded() }
-                    // CloudKit 多端同步 PR7：没有静默推送唤醒拉取，回到前台是最主要的拉取时机；
-                    // syncNow() 内部已经判断了 isEnabled，用户没打开开关时这里是空操作。
-                    Task { await CloudKitReadingSyncEngine.shared.syncNow() }
                     #endif
+                    // CloudKit 多端同步：没有静默推送唤醒拉取，回到前台是最主要的拉取时机；
+                    // syncNow() 内部会检查能力与 isEnabled，用户没打开开关时是空操作。
+                    Task { await CloudKitReadingSyncEngine.shared.syncNow() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                     let cookieManager = container.cookieManager

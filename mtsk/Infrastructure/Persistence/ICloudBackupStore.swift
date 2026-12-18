@@ -12,7 +12,7 @@ struct ICloudBackupRecord: Identifiable, Equatable, Sendable {
 
 @MainActor
 final class ICloudBackupStore: ObservableObject {
-    nonisolated static let containerIdentifier = "iCloud.com.mantou.mtsk"
+    nonisolated static var containerIdentifier: String { ICloudConfiguration.containerIdentifier }
     @Published private(set) var records: [ICloudBackupRecord] = []
     @Published private(set) var isSearching = false
     @Published private(set) var accountID: String?

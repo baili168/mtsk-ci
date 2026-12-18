@@ -11,7 +11,6 @@
 //  要在写入前用这里的判断先比一遍。
 //
 
-#if !SELF_SIGNED_FULL_ACCESS
 import Foundation
 
 enum CloudSyncMergePolicy {
@@ -29,4 +28,3 @@ enum CloudSyncMergePolicy {
         return localUpdatedAt > lastPushedUpdatedAt
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if !SELF_SIGNED_FULL_ACCESS
 import CloudKit
 import Foundation
 
@@ -7,6 +6,7 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     static let shared = CloudKitReadingSyncEngine()
     static let enabledKey = "cloudSync.readingEnabled"
     private static let accountKey = "cloudSync.reading.account"
+    private static let lastSyncKey = "cloudSync.reading.lastSync"
 
     enum Status: Equatable {
         case idle
@@ -16,6 +16,8 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     }
 
     @Published private(set) var status: Status = .idle
+    @Published private(set) var availability: ICloudSyncAvailability = .checking
+    @Published private(set) var lastSyncAt: Date?
     @Published var isEnabled: Bool {
         didSet {
             guard isEnabled != oldValue else { return }
@@ -30,8 +32,10 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     }
 
     private let defaults: UserDefaults
-    private lazy var container = CKContainer(identifier: ICloudBackupStore.containerIdentifier)
-    private var cloud: CKDatabase { container.privateCloudDatabase }
+    private lazy var container: CKContainer? = {
+        guard ICloudConfiguration.isConfigured else { return nil }
+        return CKContainer(identifier: ICloudConfiguration.containerIdentifier)
+    }()
     private var store: SQLiteReadingSyncStore?
     private var gate: PremiumGate?
     private var preparedAccount: String?
@@ -43,8 +47,8 @@ final class CloudKitReadingSyncEngine: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        // A previous installation may have enabled CloudKit. A folder backup does not grant container access.
-        self.isEnabled = PremiumBuildPolicy.current != .selfSigned && defaults.bool(forKey: Self.enabledKey)
+        self.lastSyncAt = defaults.object(forKey: Self.lastSyncKey) as? Date
+        self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         accountObserver = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isEnabled else { return }
@@ -69,6 +73,15 @@ final class CloudKitReadingSyncEngine: ObservableObject {
         self.gate = gate
     }
 
+    func refreshAvailability() async {
+        let next = await ICloudSyncCapability.probe()
+        availability = next
+        if !next.canSync, isEnabled {
+            isEnabled = false
+            status = .failed(next.message ?? String(localized: "iCloud 同步不可用。"))
+        }
+    }
+
     func scheduleSync() {
         guard isEnabled, store != nil else { return }
         debounceTask?.cancel()
@@ -79,7 +92,16 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     }
 
     func syncNow() async {
-        guard isEnabled, let store, let gate else { return }
+        guard isEnabled, let store else { return }
+        await refreshAvailability()
+        guard availability.canSync else {
+            status = .failed(availability.message ?? String(localized: "iCloud 同步不可用。"))
+            return
+        }
+        guard let container else {
+            status = .failed(String(localized: "当前安装方式未包含 iCloud 能力，此安装方式不支持 iCloud 同步。"))
+            return
+        }
         if let syncTask {
             requestedAgain = true
             await syncTask.value
@@ -90,7 +112,10 @@ final class CloudKitReadingSyncEngine: ObservableObject {
             defer { if generation == currentGeneration { syncTask = nil } }
             status = .syncing
             do {
-                try await gate.requireResolved(.iCloudBackup)
+                if PremiumBuildPolicy.current != .selfSigned {
+                    guard let gate else { throw PremiumEntitlementsUnavailableError() }
+                    try await gate.requireResolved(.iCloudBackup)
+                }
                 try Task.checkCancellation()
                 let account = try await container.userRecordID().recordName
                 try Task.checkCancellation()
@@ -108,7 +133,10 @@ final class CloudKitReadingSyncEngine: ObservableObject {
                     try await push(account: account, store: store)
                     try validate(account)
                 } while requestedAgain
-                status = .succeeded(Date())
+                let now = Date()
+                lastSyncAt = now
+                defaults.set(now, forKey: Self.lastSyncKey)
+                status = .succeeded(now)
             } catch {
                 if let ckError = error as? CKError, [.zoneNotFound, .userDeletedZone].contains(ckError.code) {
                     preparedAccount = nil
@@ -121,6 +149,9 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     }
 
     nonisolated static func failureMessage(for error: Error) -> String {
+        if let ckError = error as? CKError, ckError.code == .missingEntitlement {
+            return String(localized: "当前安装方式未包含 iCloud 能力，此安装方式不支持 iCloud 同步。阅读进度和笔记仍保存在本机。")
+        }
         let itemErrors = (error as? CKError)?.partialErrorsByItemID.map { Array($0.values) } ?? []
         let hasMissingProductionType = ([error] + itemErrors).contains { cause in
             let detail = cause as NSError
@@ -137,11 +168,17 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     private func validate(_ account: String) throws {
         try Task.checkCancellation()
         guard isEnabled, defaults.string(forKey: Self.accountKey) == account else { throw CancellationError() }
-        try gate?.require(.iCloudBackup)
+        if PremiumBuildPolicy.current != .selfSigned {
+            guard let gate else { throw PremiumEntitlementsUnavailableError() }
+            try gate.require(.iCloudBackup)
+        }
     }
 
     private func prepareZone(for account: String, store: SQLiteReadingSyncStore) async throws {
         try validate(account)
+        guard let cloud = container?.privateCloudDatabase else {
+            throw ReaderError.storageFailure(String(localized: "当前安装方式未包含 iCloud 能力。"))
+        }
         guard preparedAccount != account else { return }
         do {
             _ = try await cloud.recordZone(for: CloudSyncZone.zoneID)
@@ -159,6 +196,9 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     private func tokenKey(_ account: String) -> String { "cloudSync.reading.zoneChangeToken.\(account)" }
 
     private func pull(account: String, store: SQLiteReadingSyncStore) async throws {
+        guard let cloud = container?.privateCloudDatabase else {
+            throw ReaderError.storageFailure(String(localized: "当前安装方式未包含 iCloud 能力。"))
+        }
         let key = tokenKey(account)
         var token = defaults.data(forKey: key).flatMap {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
@@ -187,6 +227,9 @@ final class CloudKitReadingSyncEngine: ObservableObject {
     }
 
     private func push(account: String, store: SQLiteReadingSyncStore) async throws {
+        guard let cloud = container?.privateCloudDatabase else {
+            throw ReaderError.storageFailure(String(localized: "当前安装方式未包含 iCloud 能力。"))
+        }
         while true {
             try validate(account)
             let pending = try await store.pending(account: account)
@@ -220,4 +263,3 @@ final class CloudKitReadingSyncEngine: ObservableObject {
         }
     }
 }
-#endif

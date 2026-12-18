@@ -140,7 +140,6 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY= \
             DEVELOPMENT_TEAM= \
-            CODE_SIGN_ENTITLEMENTS= \
             2>&1 | tee build/logs/archive.log
           find build/DerivedData -type f -name 'mtsk-LinkMap-*-arm64.txt' -exec cp '{}' build/logs/ \;
 
@@ -151,7 +150,15 @@ jobs:
             build/mtsk.xcarchive --channel self-signed
           /usr/bin/python3 tools/package_unsigned_ipa.py \
             build/mtsk.xcarchive/Products/Applications/mtsk.app \
-            --output-dir build 2>&1 | tee build/logs/packaging.log
+            --output-dir build \
+            --sign-entitlements "$GITHUB_WORKSPACE/Config/mtsk.trollstore.entitlements" \
+            2>&1 | tee build/logs/packaging.log
+
+      - name: Verify iCloud entitlements in packaged binary
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 tools/verify_icloud_entitlements.py \
+            build/mtsk-unsigned.ipa 2>&1 | tee build/logs/icloud-entitlements.log
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
