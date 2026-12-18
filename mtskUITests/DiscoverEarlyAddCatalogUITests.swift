@@ -33,11 +33,11 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         back.tap()
         XCTAssertTrue(app.scrollViews["discover.scroll"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
 
-        // RootView now splits the header into multiple view stages; query the
-        // shelf button directly instead of assuming it lives under one container id.
-        let shelfMode = app.buttons["home.mode.bookshelf"].firstMatch
-        XCTAssertTrue(shelfMode.waitForExistence(timeout: 15), app.debugDescription)
-        shelfMode.tap()
+        // In the refined skin the Discover header has no mode switch; returning
+        // to the shelf is the explicit back button.
+        let backToShelf = app.buttons["root.discover.back.button"].firstMatch
+        XCTAssertTrue(backToShelf.waitForExistence(timeout: 15), app.debugDescription)
+        backToShelf.tap()
         // The shelf now shows one book only through the "continue reading" hero,
         // so the row list intentionally has no duplicate for it.
         let hero = app.buttons["bookshelf.continue"].firstMatch
