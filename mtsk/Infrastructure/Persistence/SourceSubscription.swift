@@ -135,7 +135,7 @@ extension Database {
     /// Invoked inside the same immediate transaction as the first read/write.
     /// Build 34's flat links have no persistent file ID. Keep them separate;
     /// do not infer ownership for Build 35 from a historical download URL.
-    private func ensureSourceSubscriptions() throws {
+    func ensureSourceSubscriptions() throws {
         let columns = try query("PRAGMA table_info(source_feeds)")
         if !columns.isEmpty {
             // Build 35/36: retain file IDs, bindings and the last successful check.

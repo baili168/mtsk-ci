@@ -219,7 +219,8 @@ final class LocalBackupController: ObservableObject {
             let remapped = BackupPackage(version: data.version, exportedAt: data.exportedAt, category: data.category,
                 sources: data.sources, readingProgress: data.readingProgress, searchHistory: data.searchHistory,
                 settings: data.settings, bookData: data.bookData,
-                localBookAnnotations: annotations.entries.isEmpty ? nil : annotations.entries)
+                localBookAnnotations: annotations.entries.isEmpty ? nil : annotations.entries,
+                subscriptions: data.subscriptions)
             let model = makeViewModel()
             try await model.restoreICloudBackup(package: remapped, localBooks: localBooks)
             if let annotationRepository {

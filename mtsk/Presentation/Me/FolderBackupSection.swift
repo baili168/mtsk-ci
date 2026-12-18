@@ -53,7 +53,7 @@ struct FolderBackupSection: View {
         } header: {
             Text("文件夹备份")
         } footer: {
-            Text("在“文件”中选择 iCloud Drive 下的专用文件夹，也可选择“我的 iPhone”。备份包含书源、书架、进度、笔记和阅读设置。请勿选择公开共享目录。更换目录后需重新开启自动备份。")
+            Text("在“文件”中选择 iCloud Drive 下的专用文件夹，也可选择“我的 iPhone”。备份包含书源及订阅地址、书架、进度、笔记和阅读设置；订阅地址可能含私人链接，请勿选择公开共享目录。更换目录后需重新开启自动备份。")
         }
         .disabled(controller.isWorking || store.isSearching)
         .alert(item: $pending, content: confirmation)
