@@ -50,6 +50,8 @@ actor Database {
     private static let bookAnnotationsMigrationID = "015_book_annotations"
     /// 阅读统计 PR2：只加新表，记每天每本书每种媒介的阅读秒数。
     private static let readingDailyStatsMigrationID = "016_reading_daily_stats"
+    /// 订阅更新历史：每个书源保留最近若干条更新前规则快照，用于单源回退。
+    private static let sourceUpdateHistoryMigrationID = "017_source_update_history"
 
     private let dbPointer: OpaquePointer?
     private let unavailableMessage: String?
@@ -624,6 +626,38 @@ actor Database {
                     """
                     INSERT INTO schema_migrations (id, applied_at)
                     VALUES ('\(readingDailyStatsMigrationID)', \(Date().timeIntervalSince1970));
+                    """,
+                    dbPointer: dbPointer
+                )
+            }
+
+            // 订阅更新历史与 sources 无外键：更新使用 INSERT OR REPLACE，
+            // 级联删除会把刚写入的历史在替换旧行时一并清掉。书源删除时由仓库显式清理。
+            if try migrationApplied(sourceUpdateHistoryMigrationID, dbPointer: dbPointer) == false {
+                try execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS source_update_history (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        source_id TEXT NOT NULL,
+                        source_name TEXT NOT NULL DEFAULT '',
+                        raw_json TEXT NOT NULL,
+                        normalized_json TEXT NOT NULL,
+                        rule_updated_at REAL NOT NULL,
+                        created_at REAL NOT NULL,
+                        reason TEXT NOT NULL,
+                        kind TEXT NOT NULL DEFAULT 'update'
+                    );
+                    """,
+                    dbPointer: dbPointer
+                )
+                try execute(
+                    "CREATE INDEX IF NOT EXISTS idx_source_update_history_source ON source_update_history(source_id, created_at DESC);",
+                    dbPointer: dbPointer
+                )
+                try execute(
+                    """
+                    INSERT INTO schema_migrations (id, applied_at)
+                    VALUES ('\(sourceUpdateHistoryMigrationID)', \(Date().timeIntervalSince1970));
                     """,
                     dbPointer: dbPointer
                 )

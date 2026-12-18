@@ -798,6 +798,32 @@ final class SourceLibraryViewModel: ObservableObject {
         try await sourceRepository.database.sourceSubscriptions()
     }
 
+    // MARK: - 更新历史与单源回退
+
+    func sourceUpdateHistory(alias: String,
+                             limit: Int = SourceUpdateHistoryPolicy.limitPerSource) async throws -> [SourceUpdateHistoryEntry] {
+        try await sourceRepository.sourceUpdateHistory(alias: alias, limit: limit)
+    }
+
+    /// 一次只能回退一个历史条目；条目本身绑定 source_id，不会把整组订阅一起回退。
+    func rollbackSourceUpdate(_ entry: SourceUpdateHistoryEntry) async throws -> String {
+        try Task.checkCancellation()
+        guard !isUpdatingSubscriptions, !isImporting, importPreview == nil else {
+            throw ReaderError.storageFailure("有其他导入或订阅操作正在进行，请稍后重试。")
+        }
+        subscriptionProgress = "正在回退书源规则…"
+        defer { subscriptionProgress = nil }
+        do {
+            let result = try await sourceRepository.rollbackSourceUpdate(historyID: entry.id)
+            await loadSources()
+            await reloadSubscriptions()
+            return result.message
+        } catch {
+            await reloadSubscriptions()
+            throw error
+        }
+    }
+
     // MARK: - Subscription maintenance (never occupies the shared import preview)
 
     func reloadSubscriptions() async {
