@@ -53,7 +53,6 @@ struct DiscoverView<Detail: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if appearance.showsSourceBar { blackHoleSourceBar }
             // 图书瀑布流列表与流式分类容器 (可完整原生滑动，绝不锁屏)
             ScrollView {
                 Group {
@@ -140,10 +139,9 @@ struct DiscoverView<Detail: View>: View {
 
     private var discoverContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if appearance.placesTabBarAboveSourceActions { topTabBar }
             sourceActionBar
             XBSCommunityEntryBar(alias: viewModel.selectedSource?.alias, detailFactory: detailFactory)
-            if !appearance.placesTabBarAboveSourceActions { topTabBar }
+            topTabBar
 
             if let notice = viewModel.exploreControlNotice {
                 DiscoverSourceNotice(text: notice)
@@ -153,7 +151,7 @@ struct DiscoverView<Detail: View>: View {
             }
 
             if !viewModel.activeEntries.isEmpty,
-               !viewModel.sourceActionTabs.isEmpty || !appearance.canShowEntriesAsTabs || !showsEntriesAsTabs {
+               !viewModel.sourceActionTabs.isEmpty || !showsEntriesAsTabs {
                 categoryFlowLayout
                 Divider()
                     .overlay(Color(.separator).opacity(0.3))
@@ -166,13 +164,7 @@ struct DiscoverView<Detail: View>: View {
                     .padding(.top, 10)
             }
 
-            if appearance.showsNoSourcePrompt, viewModel.selectedSource == nil, !viewModel.isLoading, viewModel.items.isEmpty {
-                AppPageStateView(kind: .empty, title: String(localized: "未选择书源"), systemImage: "books.vertical",
-                                 actionTitle: String(localized: "管理书源"), action: onManageSources)
-                    .padding(.top, 28)
-            } else {
-                bookFeed
-            }
+            bookFeed
         }
     }
 
@@ -194,65 +186,6 @@ struct DiscoverView<Detail: View>: View {
         .id(viewModel.bookListIdentity)
         .padding(.top, AppSpacing.xSmall)
         .padding(.bottom, AppSpacing.large)
-    }
-
-    private var blackHoleSourceBar: some View {
-        let source = viewModel.selectedSource
-        return HStack(spacing: 12) {
-            Button {
-                viewModel.isSourceSheetPresented = true
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "books.vertical")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(InkPaper.accent)
-                        .frame(width: 36, height: 36)
-                        .background(InkPaper.accentSoft, in: RoundedRectangle(cornerRadius: 9))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        if source != nil {
-                            Text("当前书源").appFont(size: 11).foregroundStyle(InkPaper.inkSecondary)
-                        }
-                        Text(source == nil ? String(localized: "选择书源") : currentSourceName)
-                            .appFont(size: 16, weight: .semibold)
-                            .foregroundStyle(InkPaper.ink)
-                            .lineLimit(1)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(InkPaper.accent)
-                }
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityHint("切换书源")
-            .accessibilityIdentifier("discover.source.\(source?.alias ?? "none")")
-
-            DiscoverSourceLoginButton(source: source, container: container,
-                                      viewModel: viewModel, authCoordinator: authCoordinator) { source in
-                HStack(spacing: 6) {
-                    Image(systemName: "person.crop.circle").accessibilityHidden(true)
-                    SourceLoginStatusLabel(source: source, compact: true)
-                }
-                .appFont(size: 13, weight: .medium)
-                .foregroundStyle(InkPaper.accent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(InkPaper.accentSoft))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .layoutPriority(1)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 13).fill(InkPaper.surface))
-        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(InkPaper.hairline, lineWidth: 1).allowsHitTesting(false))
-        .padding(.horizontal, AppSpacing.standard)
-        .padding(.vertical, 8)
     }
 
     /// 登录入口在顶栏（替代原「切换」按钮，点书源名即可切换），书源详情移到书源管理；
@@ -360,9 +293,7 @@ struct DiscoverView<Detail: View>: View {
     @ViewBuilder
     private var topTabBar: some View {
         let tabs = resolveTopTabs()
-        if !tabs.isEmpty, appearance.tabBarStyle == .accentUnderline {
-            blackHoleTopTabBar(tabs)
-        } else if !tabs.isEmpty, appearance.tabBarStyle != .classicUnderline {
+        if !tabs.isEmpty, appearance.tabBarStyle != .classicUnderline {
             inkTopTabBar(tabs)
         } else if !tabs.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -677,38 +608,6 @@ struct DiscoverView<Detail: View>: View {
     private var appearance: DiscoverAppearanceKind { DiscoverAppearanceKind.active }
     /// 灯下频道栏：纯文字，选中项墨色、其余淡灰。
     private var plainTextTabs: Bool { appearance.tabBarStyle == .plainText }
-
-    private func blackHoleTopTabBar(_ tabs: [DiscoverTopTabItem]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(tabs) { tab in
-                    Button {
-                        AppHaptics.selection()
-                        tab.action()
-                    } label: {
-                        Text(tab.title)
-                            .appFont(size: 15, weight: tab.isSelected ? .semibold : .regular)
-                            .foregroundStyle(tab.isSelected ? InkPaper.accent : InkPaper.inkSecondary)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 44)
-                            .overlay(alignment: .bottom) {
-                                if tab.isSelected {
-                                    Capsule().fill(InkPaper.accent).frame(width: 18, height: 2)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(tab.isSelected ? .isSelected : [])
-                    .accessibilityIdentifier("discover.\(tab.id)")
-                }
-            }
-            .padding(.horizontal, AppSpacing.standard)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(InkPaper.hairline).frame(height: 0.5).allowsHitTesting(false)
-        }
-    }
 
     /// 新版频道栏：横向胶囊，选中项墨色实底白字，切换时滑块弹簧移动。
     private func inkTopTabBar(_ tabs: [DiscoverTopTabItem]) -> some View {

@@ -34,7 +34,6 @@ struct BookDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var container: DependencyContainer
     @AppStorage("fanjianZi") private var globalFanjianMode = 0
     @StateObject var viewModel: BookDetailViewModel
@@ -71,7 +70,6 @@ struct BookDetailView: View {
     /// 而不是在本页上再推一个新阅读器（那样返回会回到换源前的旧阅读器）。
     private let onSourceSwitchCompleted: ((PreparedSourceSwitch) -> Void)?
 
-    private var detailCoverAnchorID: String { "detail:\(viewModel.bookID)" }
 
     private var effectiveFanjianMode: Int {
         viewModel.bookExtra?.effectiveFanjianMode(global: globalFanjianMode) ?? globalFanjianMode
@@ -281,7 +279,6 @@ struct BookDetailView: View {
         }
         .onChangeCompat(of: activeReader?.id) { id in
             if id == nil {
-                BookOpenAnimator.shared.forgetCover(bookID: detailCoverAnchorID)
                 Task { await viewModel.refreshReadingProgress() }
             }
         }
@@ -315,22 +312,6 @@ struct BookDetailView: View {
             case .text(let vm):
                 ReaderView(viewModel: vm)
                     .environment(\.bookCloseAction, BookCloseAction { closeTextReader() })
-                    .environment(\.bookInteractiveCloseAction, BookInteractiveCloseAction(
-                        canBegin: { BookOpenAnimator.shared.canBeginInteractiveClose(bookID: detailCoverAnchorID) },
-                        begin: { BookOpenAnimator.shared.beginInteractiveClose(bookID: detailCoverAnchorID, onFinish: {
-                            BookOpenAnimator.shared.forgetCover(bookID: detailCoverAnchorID)
-                        }) },
-                        update: { BookOpenAnimator.shared.updateInteractiveClose(progress: $0) },
-                        finish: { BookOpenAnimator.shared.finishInteractiveClose() },
-                        commit: {
-                            BookOpenAnimator.shared.commitInteractiveClose {
-                                var transaction = Transaction()
-                                transaction.disablesAnimations = true
-                                withTransaction(transaction) { activeReader = nil }
-                            }
-                        },
-                        cancel: { BookOpenAnimator.shared.cancelInteractiveClose() }
-                    ))
             case .comic(let context):
                 ComicReaderBootstrapView(
                     context: context,
@@ -373,12 +354,9 @@ struct BookDetailView: View {
         ZStack(alignment: .top) {
             ScrollView {
                 if let detail = viewModel.displayDetail {
-                    if appearance.usesSpreadCoverHero {
-                        yelanHero(detail: detail)
-                            .background(alignment: .top) { yelanAmbient(detail: detail) }
-                    } else if appearance.usesCenteredCoverHero { dengxiaHero(detail: detail) }
+                    if appearance.usesCenteredCoverHero { dengxiaHero(detail: detail) }
                     VStack(alignment: .leading, spacing: 16) {
-                        if !appearance.usesCenteredCoverHero && !appearance.usesSpreadCoverHero {
+                        if !appearance.usesCenteredCoverHero {
                             inkHero(detail: detail)
                             inkActionRow(detail: detail)
                         }
@@ -417,7 +395,7 @@ struct BookDetailView: View {
                         .padding(.top, 80)
                 }
             }
-            .ignoresSafeArea(.container, edges: appearance.usesSpreadCoverHero ? .top : [])
+            .ignoresSafeArea(.container, edges: [])
             inkTopBar
         }
         .background { if appearance.usesPaperBackdrop { DengxiaBackdrop() } }
@@ -432,233 +410,6 @@ struct BookDetailView: View {
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity)
         .padding(.vertical, AppSpacing.compact)
-    }
-
-    // MARK: 夜阑详情顶部（封面铺开）
-
-    /// 可见的铺开区域高度；封面图比它高一截，裁切锚点偏上，主体不被裁掉。
-    private let yelanSpreadHeroHeight: CGFloat = 360
-    private let yelanSpreadCoverHeight: CGFloat = 452
-
-    /// 封面保持固定的可见高度，书名和作者按内容高度撑开操作区。
-    private func yelanHero(detail: BookDetailModel) -> some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .top) {
-                GeometryReader { proxy in
-                    ZStack(alignment: .top) {
-                        yelanSpreadCover(detail: detail, width: proxy.size.width)
-                        LinearGradient(colors: [Color.black.opacity(0.42), .clear],
-                                       startPoint: .top, endPoint: .bottom)
-                            .frame(height: 110)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    .mask(yelanSpreadMask)
-                }
-                .frame(height: yelanSpreadHeroHeight)
-
-                LinearGradient(
-                    colors: [.clear, .black.opacity(heroTitleScrim), .black.opacity(heroTitleScrim), .clear],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .frame(height: 150)
-                .blur(radius: 22)
-                .offset(y: 216)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
-                VStack(spacing: 10) {
-                    Text(detail.displayTitle)
-                        .appFont(size: 32, weight: .heavy)
-                        .foregroundStyle(YelanStyle.heroText)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                        .shadow(color: .black.opacity(0.62), radius: 26, x: 0, y: 2)
-                        .accessibilityIdentifier("detail.yelan.title")
-                    Text(yelanMetaLine(detail: detail))
-                        .appFont(size: 12.5, weight: .medium)
-                        .foregroundStyle(YelanStyle.heroSecondaryText)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("detail.yelan.metadata")
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 22)
-                .padding(.top, 262)
-            }
-            yelanActionRow
-                .padding(.horizontal, 20)
-        }
-    }
-
-    private func yelanSpreadCover(detail: BookDetailModel, width: CGFloat) -> some View {
-        let image = DecodedCoverImageView(
-            sourceID: detail.sourceID,
-            coverURL: detail.cover,
-            localPath: viewModel.customCoverLocalPath,
-            width: width,
-            height: yelanSpreadCoverHeight,
-            cornerRadius: 0,
-            showsSpine: false
-        ) {
-            YelanDefaultCoverView(seed: detail.sourceID + detail.title, width: width, height: yelanSpreadCoverHeight)
-        }
-        .frame(width: width, height: yelanSpreadHeroHeight, alignment: .top)
-        .clipped()
-        .accessibilityHidden(true)
-
-        return Group {
-            if viewModel.isInBookshelf {
-                Button {
-                    showsCoverPicker = true
-                } label: {
-                    image.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("更换封面")
-                .accessibilityIdentifier("detail.changeCover.button")
-            } else {
-                image
-            }
-        }
-        .bookCoverAnchor(detailCoverAnchorID)
-    }
-
-    /// 书名区压暗强度：日间封面偏亮，要多补一点；夜间已经有暗色雾。
-    private var heroTitleScrim: Double { colorScheme == .dark ? 0.16 : 0.3 }
-
-    /// 封面向下溶解：上 58% 不透明，之后逐渐透明，底部完全化进页面。
-    private var yelanSpreadMask: some View {
-        LinearGradient(
-            stops: [
-                .init(color: .black, location: 0),
-                .init(color: .black, location: 0.58),
-                .init(color: .black.opacity(0.62), location: 0.76),
-                .init(color: .black.opacity(0.2), location: 0.92),
-                .init(color: .clear, location: 1)
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-    }
-
-    /// 铺开封面后面的封面色雾：模糊后的封面，上浓下淡，封面溶解下来正好接上。
-    private func yelanAmbient(detail: BookDetailModel) -> some View {
-        GeometryReader { proxy in
-            DecodedCoverImageView(
-                sourceID: detail.sourceID,
-                coverURL: detail.cover,
-                localPath: viewModel.customCoverLocalPath,
-                width: proxy.size.width,
-                height: 520,
-                cornerRadius: 0,
-                showsSpine: false
-            ) {
-                YelanDefaultCoverView(
-                    seed: detail.sourceID + detail.title,
-                    width: proxy.size.width,
-                    height: 520
-                )
-            }
-            .frame(width: proxy.size.width, height: 520, alignment: .top)
-            .blur(radius: 64)
-            .saturation(1.7)
-            .brightness(-0.38)
-            .opacity(0.72)
-            .mask(
-                LinearGradient(colors: [.black, .black.opacity(0.62), .clear],
-                               startPoint: .top, endPoint: .bottom)
-            )
-        }
-        .frame(height: 520)
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func yelanMetaLine(detail: BookDetailModel) -> String {
-        var parts: [String] = []
-        if let author = detail.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
-            parts.append(author)
-        }
-        if let category = inkCategoryText(detail: detail) { parts.append(category) }
-        if let status = inkStatusText(detail: detail) { parts.append(status) }
-        if let words = viewModel.item.wordCount?.nonEmptySingleLine { parts.append(words) }
-        return parts.isEmpty ? " " : parts.joined(separator: " · ")
-    }
-
-    /// 白底墨字（夜间）/ 墨底纸字（日间）的胶囊主按钮 + 两枚圆片。
-    private var yelanActionRow: some View {
-        let side = appearance.mediaCatalogButtonSize
-        let radius = appearance.actionButtonRadius
-        let catalogIcon = Image(systemName: "list.bullet.indent")
-            .font(.system(size: 19, weight: .semibold))
-            .foregroundStyle(InkPaper.ink)
-            .frame(width: side, height: side)
-            .background(Circle().fill(InkPaper.surface))
-            .overlay(Circle().strokeBorder(InkPaper.outline, lineWidth: 0.6))
-            .contentShape(Circle())
-        return HStack(spacing: 10) {
-            Button { startReading() } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: viewModel.supportsAudioPlayer ? "headphones" : "book.pages")
-                        .font(.system(size: 17, weight: .semibold))
-                    Text(readTitle)
-                        .appFont(size: 16, weight: .bold)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .foregroundStyle(appearance.primaryActionTextColor)
-                .frame(maxWidth: .infinity)
-                .frame(height: appearance.actionButtonHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(canRead ? appearance.primaryActionColor : Color(.systemGray4))
-                )
-                .shadow(color: .black.opacity(0.3), radius: 12, x: 0, y: 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .disabled(isOpeningReader || viewModel.detail == nil)
-            .accessibilityIdentifier("detail.startReading.button")
-
-            Button(action: toggleBookshelf) {
-                Image(systemName: viewModel.isInBookshelf ? "checkmark" : "plus")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(viewModel.isInBookshelf ? YelanStyle.accent : InkPaper.ink)
-                    .frame(width: side, height: side)
-                    .background(Circle().fill(InkPaper.surface))
-                    .overlay(Circle().strokeBorder(InkPaper.outline, lineWidth: 0.6))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .disabled(viewModel.isBookshelfActionRunning || viewModel.detail == nil)
-            .contextMenu { bookshelfDestinationActions }
-            .accessibilityLabel(bookshelfActionTitle)
-            .accessibilityIdentifier(
-                viewModel.isInBookshelf
-                    ? "detail.removeFromBookshelf.button"
-                    : "detail.addToBookshelf.button"
-            )
-
-            if let chapterListViewModel = viewModel.chapterListViewModel,
-               viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
-                catalogLink(chapterListViewModel) {
-                    catalogIcon
-                }
-                .buttonStyle(AppPressableButtonStyle())
-                .accessibilityLabel("目录")
-                .accessibilityIdentifier("detail.hero.catalog.button")
-            } else if viewModel.detail != nil, viewModel.supportsComicReader || viewModel.supportsVideoReader {
-                Button {
-                    isMediaCatalogPresented = true
-                } label: {
-                    catalogIcon
-                }
-                .buttonStyle(AppPressableButtonStyle())
-                .accessibilityLabel("目录")
-                .accessibilityIdentifier("detail.hero.catalog.button")
-            }
-        }
     }
 
     // MARK: 灯下详情顶部
@@ -686,7 +437,6 @@ struct BookDetailView: View {
             DengxiaCover(sourceID: detail.sourceID, coverURL: detail.cover, localPath: viewModel.customCoverLocalPath, title: detail.displayTitle,
                          author: detail.author, width: coverWidth, height: coverHeight, cornerRadius: 7, shadow: false)
                 .modifier(DengxiaLiftedShadow())
-                .bookCoverAnchor(detailCoverAnchorID)
                 .contentShape(Rectangle())
                 .onTapGesture { if viewModel.isInBookshelf { showsCoverPicker = true } }
             .padding(.top, 70)
@@ -787,7 +537,6 @@ struct BookDetailView: View {
                 sourceType: viewModel.currentSourceType,
                 preset: appearance.heroCoverPreset
             )
-            .bookCoverAnchor(detailCoverAnchorID)
             .shadow(color: .black.opacity(appearance.heroCoverShadowOpacity), radius: appearance.heroCoverShadowRadius, x: 0, y: appearance.heroCoverShadowY)
             .contentShape(Rectangle())
             .onTapGesture { if viewModel.isInBookshelf { showsCoverPicker = true } }
@@ -1096,7 +845,6 @@ struct BookDetailView: View {
                 sourceType: viewModel.currentSourceType,
                 preset: .detailHeader
             )
-            .bookCoverAnchor(detailCoverAnchorID)
             .contentShape(Rectangle())
             .onTapGesture { if viewModel.isInBookshelf { showsCoverPicker = true } }
             VStack(alignment: .leading, spacing: 6) {
@@ -1508,18 +1256,11 @@ struct BookDetailView: View {
         }
     }
 
-    /// The same prepared cover also serves the back button and trial-exit
-    /// confirmation; the original route remains the fallback when unavailable.
+    /// Close the text reader and return to the detail page.
     private func closeTextReader() -> Bool {
         guard case .text? = activeReader else { return false }
-        let anchorID = detailCoverAnchorID
-        return BookOpenAnimator.shared.close(bookID: anchorID, pop: {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { activeReader = nil }
-        }, onFinish: {
-            BookOpenAnimator.shared.forgetCover(bookID: anchorID)
-        })
+        activeReader = nil
+        return true
     }
 
     /// 开始阅读：按书源类型选择阅读器（经典与新版底栏共用）。
@@ -1598,15 +1339,7 @@ struct BookDetailView: View {
                                 "reader seed \(viewModel.lastSeedDiagnostic ?? "nil")",
                                 category: "reader"
                             )
-                            let anchorID = detailCoverAnchorID
-                            let animated = BookOpenAnimator.shared.open(bookID: anchorID) {
-                                var transaction = Transaction()
-                                transaction.disablesAnimations = true
-                                withTransaction(transaction) { activeReader = .text(readerVM) }
-                            }
-                            if !animated {
-                                activeReader = .text(readerVM)
-                            }
+                            activeReader = .text(readerVM)
                         } else {
                             container.logger.log(
                                 "reader seed blocked \(viewModel.lastSeedDiagnostic ?? "nil") error=\(viewModel.errorMessage ?? "nil")",

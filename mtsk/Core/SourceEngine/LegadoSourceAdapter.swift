@@ -1825,13 +1825,8 @@ struct LegadoCompatibilityReport: Hashable {
             case .file:
                 unsupportedReasons.append("下载型书源：仅提供下载服务，不进入正文阅读兼容目标")
             default:
-                // rss/atom/video 走字符串兜底（历史行为保留；模型层不产生这些值）
+                // 其余旧类型走字符串兜底（历史行为保留；模型层不产生这些值）
                 switch source.sourceTypeString.lowercased() {
-                case "rss", "atom":
-                    // RSS/ATOM 源：基础探索可用，搜索和内容解析需 RSS 适配器
-                    features.insert(.discoverMenu)  // RSS feed 本身就是 discover 菜单
-                    // 不加入 unsupportedReasons — RSS 源在第一阶段有限可用
-                    break
                 case "video":
                     unsupportedReasons.append("视频源：探索可用，播放需视频播放器")
                 default:

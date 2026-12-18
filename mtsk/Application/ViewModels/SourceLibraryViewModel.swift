@@ -162,14 +162,6 @@ final class SourceLibraryViewModel: ObservableObject {
     @Published private(set) var notice: AppNotice?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isImporting = false
-    @Published private(set) var replayReport: SourceWorkflowReplayReport?
-    @Published private(set) var replayErrorMessage: String?
-    @Published private(set) var isReplaying = false
-    @Published private(set) var ruleTraceEvents: [SourceRuleDebugTraceEvent] = []
-    @Published private(set) var ruleTraceReport: SourceWorkflowReplayReport?
-    @Published private(set) var pausedRuleTraceEvent: SourceRuleDebugTraceEvent?
-    @Published private(set) var isTracingRules = false
-    @Published var replayKeyword = ""
     @Published var selectedSourceGroup: String?
     @Published private(set) var sourceCheckResults: [String: SourceCheckResult] = [:]
     @Published private(set) var isCheckingSources = false
@@ -198,7 +190,6 @@ final class SourceLibraryViewModel: ObservableObject {
     private let sourceRepository: SQLiteSourceRepository
     private let logger: AppLogger
     private let fetchSourceBookWorldUseCase: FetchSourceBookWorldUseCase
-    private let replaySourceWorkflowUseCase: ReplaySourceWorkflowUseCase
     private let discoverEntryResolver: DiscoverEntryResolver
     private let sourceCheckService: SourceCheckService
     private let checkCoordinator: SourceCheckCoordinator
@@ -210,14 +201,12 @@ final class SourceLibraryViewModel: ObservableObject {
     // A cancelled request may outlive its sheet, e.g. while Files is coordinating a read.
     private var preparingID: UUID?
     var isCommittingImport: Bool { isImporting && preparingID == nil }
-    private var activeRuleTraceRecorder: SourceRuleDebugTraceRecorder?
 
     init(
         importSourcesUseCase: ImportSourcesUseCase,
         sourceRepository: SQLiteSourceRepository,
         logger: AppLogger,
         fetchSourceBookWorldUseCase: FetchSourceBookWorldUseCase,
-        replaySourceWorkflowUseCase: ReplaySourceWorkflowUseCase,
         discoverEntryResolver: DiscoverEntryResolver,
         sourceCheckService: SourceCheckService,
         checkCoordinator: SourceCheckCoordinator,
@@ -230,7 +219,6 @@ final class SourceLibraryViewModel: ObservableObject {
         self.sourceRepository = sourceRepository
         self.logger = logger
         self.fetchSourceBookWorldUseCase = fetchSourceBookWorldUseCase
-        self.replaySourceWorkflowUseCase = replaySourceWorkflowUseCase
         self.discoverEntryResolver = discoverEntryResolver
         self.sourceCheckService = sourceCheckService
         self.checkCoordinator = checkCoordinator
@@ -1361,204 +1349,6 @@ final class SourceLibraryViewModel: ObservableObject {
             fetchSourceBookWorldUseCase: fetchSourceBookWorldUseCase,
             discoverEntryResolver: discoverEntryResolver
         )
-    }
-
-    func runReplayWorkflow(sourceAlias: String, keyword: String) async {
-        if isReplaying {
-            replayErrorMessage = "回放进行中，请稍候。"
-            return
-        }
-
-        let trimmedAlias = sourceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedAlias.isEmpty else {
-            replayErrorMessage = "缺少 sourceAlias，无法执行验收回放。"
-            return
-        }
-        guard !trimmedKeyword.isEmpty else {
-            replayErrorMessage = "请输入验收关键词。"
-            return
-        }
-
-        isReplaying = true
-        replayErrorMessage = nil
-        replayReport = nil
-        replayKeyword = trimmedKeyword
-        defer { isReplaying = false }
-
-        do {
-            let report = try await replaySourceWorkflowUseCase.execute(
-                sourceAlias: trimmedAlias,
-                keyword: trimmedKeyword
-            )
-            replayReport = report
-            exportReplayLog(report)
-        } catch {
-            replayErrorMessage = error.localizedDescription
-            logger.log("replay workflow failed: \(error.localizedDescription)", category: "source")
-        }
-    }
-
-    func runRuleTrace(
-        sourceAlias: String,
-        keyword: String,
-        breakpointText: String = "",
-        pauseEveryRule: Bool = false
-    ) async {
-        if isTracingRules || isReplaying {
-            replayErrorMessage = "调试任务进行中，请稍候。"
-            return
-        }
-
-        let trimmedAlias = sourceAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedAlias.isEmpty else {
-            replayErrorMessage = "缺少 sourceAlias，无法执行规则调试。"
-            return
-        }
-        guard !trimmedKeyword.isEmpty else {
-            replayErrorMessage = "请输入调试关键词。"
-            return
-        }
-
-        let recorder = SourceRuleDebugTraceRecorder(
-            breakpointText: breakpointText,
-            pauseEveryRule: pauseEveryRule,
-            onUpdate: { [weak self] events, pausedEvent in
-                Task { @MainActor in
-                    self?.ruleTraceEvents = events
-                    self?.pausedRuleTraceEvent = pausedEvent
-                }
-            }
-        )
-        activeRuleTraceRecorder = recorder
-        isTracingRules = true
-        replayErrorMessage = nil
-        ruleTraceEvents = []
-        ruleTraceReport = nil
-        pausedRuleTraceEvent = nil
-        replayKeyword = trimmedKeyword
-        defer {
-            isTracingRules = false
-            pausedRuleTraceEvent = nil
-            activeRuleTraceRecorder = nil
-        }
-
-        do {
-            let report = try await SourceRuleDebugTrace.$recorder.withValue(recorder) {
-                try await replaySourceWorkflowUseCase.execute(
-                    sourceAlias: trimmedAlias,
-                    keyword: trimmedKeyword
-                )
-            }
-            ruleTraceReport = report
-            ruleTraceEvents = recorder.events()
-        } catch {
-            ruleTraceEvents = recorder.events()
-            replayErrorMessage = error.localizedDescription
-            logger.log("rule trace failed: \(error.localizedDescription)", category: "source")
-        }
-    }
-
-    func resumeRuleTrace(outputOverrideText: String? = nil, variableOverrideText: String? = nil) {
-        let output = Self.parseRuleTraceOutputOverride(outputOverrideText)
-        let variables = Self.parseRuleTraceVariables(variableOverrideText)
-        let override = SourceRuleDebugTraceOverride(output: output, variables: variables)
-        activeRuleTraceRecorder?.resume(
-            override: override.isEmpty ? nil : override,
-            eventID: pausedRuleTraceEvent?.id
-        )
-        pausedRuleTraceEvent = nil
-    }
-
-    func stopRuleTrace() {
-        activeRuleTraceRecorder?.stop()
-        pausedRuleTraceEvent = nil
-    }
-
-    private struct ReplayLogEntry: Codable {
-        let timestamp: String
-        let category: String
-        let message: String
-    }
-
-    private static func parseRuleTraceOutputOverride(_ text: String?) -> [String]? {
-        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    private static func parseRuleTraceVariables(_ text: String?) -> [String: String] {
-        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return [:]
-        }
-        var output: [String: String] = [:]
-        for line in text.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let separator = trimmed.firstIndex(of: "=") else { continue }
-            let key = String(trimmed[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = String(trimmed[trimmed.index(after: separator)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty else { continue }
-            output[key] = value
-        }
-        return output
-    }
-
-    private struct ReplayLogEnvelope: Codable {
-        let exportedAt: String
-        let report: SourceWorkflowReplayReport
-        let logs: [ReplayLogEntry]
-    }
-
-    private func exportReplayLog(_ report: SourceWorkflowReplayReport) {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let now = Date()
-
-        let logs = logger.entries
-            .prefix(200)
-            .reversed()
-            .map { entry in
-                ReplayLogEntry(
-                    timestamp: formatter.string(from: entry.timestamp),
-                    category: entry.category.rawValue,
-                    message: entry.message
-                )
-            }
-        let envelope = ReplayLogEnvelope(
-            exportedAt: formatter.string(from: now),
-            report: report,
-            logs: Array(logs)
-        )
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        do {
-            let data = try encoder.encode(envelope)
-            let appSupportURL = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            let outputDirectory = appSupportURL.appendingPathComponent("replay_logs", isDirectory: true)
-            try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
-
-            let stamp = formatter.string(from: now)
-                .replacingOccurrences(of: ":", with: "-")
-            let archivedURL = outputDirectory.appendingPathComponent("replay_\(stamp).json")
-            let latestURL = outputDirectory.appendingPathComponent("latest_replay.json")
-            try data.write(to: archivedURL, options: .atomic)
-            try data.write(to: latestURL, options: .atomic)
-
-            logger.log("replay log exported: \(latestURL.path)", category: "source")
-        } catch {
-            logger.log("replay log export failed: \(error.localizedDescription)", category: "source")
-        }
     }
 
     private func importSummary(from report: SourceImportReport?) -> String? {

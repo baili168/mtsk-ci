@@ -19,7 +19,7 @@ import Foundation
 import JavaScriptCore
 
 @objc protocol XBSNativeToolExports: JSExport {
-    // 调试日志、类型转换、设备 ID
+    // 诊断日志、类型转换、设备 ID
     func log(_ value: Any?)
     func log(_ value: Any?, withKey key: String?)
     func stringByObject(_ object: Any?) -> String?

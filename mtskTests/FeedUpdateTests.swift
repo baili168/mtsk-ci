@@ -36,7 +36,6 @@ final class FeedUpdateTests: XCTestCase {
         return SourceLibraryViewModel(importSourcesUseCase: container.importSourcesUseCase,
             sourceRepository: container.sourceRepository, logger: container.logger,
             fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-            replaySourceWorkflowUseCase: container.replaySourceWorkflowUseCase,
             discoverEntryResolver: container.discoverEntryResolver,
             sourceCheckService: container.sourceCheckService, checkCoordinator: container.sourceCheckCoordinator,
             subscriptionDownload: { url in try await fixture.download(url) })

@@ -274,7 +274,7 @@ struct LocalComicReaderView: View {
 
     private func finish() {
         save()
-        // 从书架翻书进来的先合上封面再收起。
+        // 从书架进入的先交由外层关闭。
         if bookCloseAction?() == true { return }
         dismiss()
     }

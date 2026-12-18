@@ -27,7 +27,6 @@ final class DiagnosticExportTests: XCTestCase {
         let app = try XCTUnwrap(payload["app"] as? [String: String])
         XCTAssertFalse(try XCTUnwrap(app["launch"]).isEmpty)
         XCTAssertEqual(logs.last?["launch"], app["launch"])
-        XCTAssertNil(payload["latestReplay"])
         XCTAssertNil(payload["systemDiagnostics"])
     }
 
@@ -52,7 +51,7 @@ final class DiagnosticExportTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: full, encoding: .utf8).contains("fixture-private"))
     }
 
-    func testReplayRedactsNestedPrivateFields() throws {
+    func testRedactedJSONRedactsNestedPrivateFields() throws {
         let report = ["items": [["Authorization": "fixture-private", "url": "https://example.invalid/?a=fixture-private", "status": "ok"]]]
         let result = try XCTUnwrap(AppLogger.redactedJSON(report) as? [String: [[String: String]]])
         XCTAssertEqual(result["items"]?.first?["Authorization"], "<redacted>")

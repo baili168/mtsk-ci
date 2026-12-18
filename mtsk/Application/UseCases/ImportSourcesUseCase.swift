@@ -242,14 +242,14 @@ private struct SourceImportWorker: Sendable {
                 guard JSONSerialization.isValidJSONObject(sourceDictionary) else {
                     throw ReaderError.invalidSource("顶层书源对象不是合法 JSON 结构")
                 }
-                let editorSafe = normalizeEditorSafeSourceObject(sourceDictionary)
-                if !editorSafe.errors.isEmpty {
+                let importSafe = normalizeImportSourceObject(sourceDictionary)
+                if !importSafe.errors.isEmpty {
                     reports.append(
                         SourceValidationReport(
                             sourceAlias: alias,
                             passed: false,
-                            errors: editorSafe.errors,
-                            warnings: editorSafe.warnings
+                            errors: importSafe.errors,
+                            warnings: importSafe.warnings
                         )
                     )
                     failed += 1
@@ -258,12 +258,12 @@ private struct SourceImportWorker: Sendable {
 
                 // 香色源补上官方缺省后再解码、存库：仓库每次读取都会按 raw_json 重新解码，
                 // 存缺字段的原样字典会在读取时被静默丢弃。已能导入的书源补前补后完全一样。
-                let importObject = XBSImportCompatibility.decodableCopy(of: editorSafe.sourceObject)
+                let importObject = XBSImportCompatibility.decodableCopy(of: importSafe.sourceObject)
                 let source = try LegadoSourceAdapter.decodeBookSource(from: importObject)
                 let report = XBSImportCompatibility.reviewed(
                     validator.validate(alias: alias, source: source), sourceObject: importObject, source: source
                 )
-                let mergedWarnings = editorSafe.warnings + report.warnings
+                let mergedWarnings = importSafe.warnings + report.warnings
                 let mergedReport = SourceValidationReport(
                     sourceAlias: report.sourceAlias,
                     passed: report.passed,
@@ -375,7 +375,7 @@ private struct SourceImportWorker: Sendable {
                     guard let dictionary = value as? [String: Any] else {
                         throw ReaderError.invalidSource("top-level source is not dictionary")
                     }
-                    let safe = normalizeEditorSafeSourceObject(dictionary)
+                    let safe = normalizeImportSourceObject(dictionary)
                     guard safe.errors.isEmpty else { throw ReaderError.invalidSource(safe.errors.joined(separator: " | ")) }
                     let input = XBSImportCompatibility.decodableCopy(of: safe.sourceObject)
                     let source = try LegadoSourceAdapter.decodeBookSource(from: input)
@@ -670,13 +670,13 @@ private struct SourceImportWorker: Sendable {
         return names.isEmpty ? "根节点" : names.joined(separator: ".")
     }
 
-    private struct EditorSafeNormalizationResult {
+    private struct ImportSafeNormalizationResult {
         var sourceObject: [String: Any]
         var errors: [String]
         var warnings: [String]
     }
 
-    private func normalizeEditorSafeSourceObject(_ sourceObject: [String: Any]) -> EditorSafeNormalizationResult {
+    private func normalizeImportSourceObject(_ sourceObject: [String: Any]) -> ImportSafeNormalizationResult {
         var normalized = sourceObject
         var errors: [String] = []
         var warnings: [String] = []
@@ -691,23 +691,23 @@ private struct SourceImportWorker: Sendable {
         if let weight = sourceObject["weight"], !(weight is String) {
             if let normalizedWeight = normalizeWeightToString(weight) {
                 normalized["weight"] = normalizedWeight
-                warnings.append("editor-safe：weight 已自动归一化为字符串 \"\(normalizedWeight)\"")
+                warnings.append("导入兼容：weight 已自动归一化为字符串 \"\(normalizedWeight)\"")
             } else {
-                errors.append("editor-safe：weight 类型不受支持，仅支持字符串/数字/布尔")
+                errors.append("导入兼容：weight 类型不受支持，仅支持字符串/数字/布尔")
             }
         }
 
         if let bookWorld = sourceObject["bookWorld"] {
             guard let dictionary = bookWorld as? [String: Any] else {
-                errors.append("editor-safe：bookWorld 必须是对象结构")
-                return EditorSafeNormalizationResult(sourceObject: normalized, errors: errors, warnings: warnings)
+                errors.append("导入兼容：bookWorld 必须是对象结构")
+                return ImportSafeNormalizationResult(sourceObject: normalized, errors: errors, warnings: warnings)
             }
             if dictionary.keys.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "categories" }) {
-                errors.append("editor-safe：bookWorld 不允许包含 categories 键")
+                errors.append("导入兼容：bookWorld 不允许包含 categories 键")
             }
         }
 
-        return EditorSafeNormalizationResult(sourceObject: normalized, errors: errors, warnings: warnings)
+        return ImportSafeNormalizationResult(sourceObject: normalized, errors: errors, warnings: warnings)
     }
 
     private func normalizeWeightToString(_ value: Any) -> String? {

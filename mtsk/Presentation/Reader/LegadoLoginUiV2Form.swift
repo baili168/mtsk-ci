@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared by book-source and RSS login. The script decides which actions submit or close.
+/// Shared by book-source login. The script decides which actions submit or close.
 struct LegadoLoginUiV2Form: View {
     @StateObject private var session: LoginUiV2Session
     @State private var work: Task<Void, Never>?

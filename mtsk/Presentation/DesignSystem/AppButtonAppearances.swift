@@ -32,8 +32,7 @@ enum AppButtonAppearanceKind: Equatable {
     init(_ variant: AppSkinVariant) {
         switch variant {
         case .classic: self = .classic
-        // 黑洞、夜阑没有单独设计按钮，沿用纸墨（与改动前 `isInk` 分支一致）。
-        case .ink, .blackHole, .yelan: self = .ink
+        case .ink: self = .ink
         case .dengxia: self = .dengxia
         }
     }

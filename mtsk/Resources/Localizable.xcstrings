@@ -3477,28 +3477,6 @@
         }
       }
     },
-    "Legado RSS 规则源" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Legado RSS rule source"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Legado RSS 规则源"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Legado RSS 規則源"
-          }
-        }
-      }
-    },
     "Legado 入口" : {
       "localizations" : {
         "en" : {
@@ -3736,116 +3714,6 @@
     },
     "retryChain: %@" : {
       "shouldTranslate" : false
-    },
-    "RSS 备份内容编码无效。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS backup has an invalid encoding."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 备份内容编码无效。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 備份內容編碼無效。"
-          }
-        }
-      }
-    },
-    "RSS 备份恢复失败，原有 RSS 快照已保留。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS backup restore failed. Your existing RSS snapshot was kept."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 备份恢复失败，原有 RSS 快照已保留。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 備份還原失敗，原有 RSS 快照已保留。"
-          }
-        }
-      }
-    },
-    "RSS 订阅" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS Subscriptions"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 订阅"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 訂閱"
-          }
-        }
-      }
-    },
-    "RSS 阅读" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS Reading"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 阅读"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS 閱讀"
-          }
-        }
-      }
-    },
-    "RSS/ATOM/RDF 订阅读取与预览" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Read and preview RSS/Atom/RDF feeds"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS/ATOM/RDF 订阅读取与预览"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "RSS/ATOM/RDF 訂閱讀取與預覽"
-          }
-        }
-      }
     },
     "secondTitle: %@" : {
       "shouldTranslate" : false
@@ -4116,28 +3984,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "WebDAV 預覽失敗：%@"
-          }
-        }
-      }
-    },
-    "WebSocket 调试服务" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "WebSocket debug service"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "WebSocket 调试服务"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "WebSocket 除錯服務"
           }
         }
       }
@@ -5176,28 +5022,6 @@
         }
       }
     },
-    "书架导出" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bookshelf Export"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "书架导出"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "書架匯出"
-          }
-        }
-      }
-    },
     "书架排序方式" : {
       "localizations" : {
         "en" : {
@@ -5326,72 +5150,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "書架更新策略"
-          }
-        }
-      }
-    },
-    "书架清单导出失败" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bookshelf list export failed"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "书架清单导出失败"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "書架清單匯出失敗"
-          }
-        }
-      }
-    },
-    "书架清单导出失败：%@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bookshelf list export failed: %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "书架清单导出失败：%@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "書架清單匯出失敗：%@"
-          }
-        }
-      }
-    },
-    "书架清单已导出。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bookshelf list exported."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "书架清单已导出。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "書架清單已匯出。"
           }
         }
       }
@@ -11866,28 +11624,6 @@
         }
       }
     },
-    "同时不附带书源回放记录" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Also leave out source replay records"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同时不附带书源回放记录"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同時不附帶書源回放記錄"
-          }
-        }
-      }
-    },
     "同步中" : {
       "localizations" : {
         "en" : {
@@ -12318,28 +12054,6 @@
         }
       }
     },
-    "启用调试服务" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enable debug service"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "启用调试服务"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "啟用除錯服務"
-          }
-        }
-      }
-    },
     "呼出工具栏" : {
       "localizations" : {
         "en" : {
@@ -12384,50 +12098,6 @@
         }
       }
     },
-    "四步回放" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Four-step replay"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四步回放"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四步回放"
-          }
-        }
-      }
-    },
-    "四步回放验收" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Four-step replay check"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四步回放验收"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四步回放驗收"
-          }
-        }
-      }
-    },
     "回到朗读位置" : {
       "localizations" : {
         "en" : {
@@ -12446,94 +12116,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回到朗讀位置"
-          }
-        }
-      }
-    },
-    "回放" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replay"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放"
-          }
-        }
-      }
-    },
-    "回放参数" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replay parameters"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放参数"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放參數"
-          }
-        }
-      }
-    },
-    "回放记录" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replay records"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放记录"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放記錄"
-          }
-        }
-      }
-    },
-    "回放过滤会复用上方断点关键词。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replay filtering reuses the breakpoint keywords above."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放过滤会复用上方断点关键词。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回放過濾會複用上方斷點關鍵詞。"
           }
         }
       }
@@ -13283,28 +12865,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "備份檔案版本不受支援。"
-          }
-        }
-      }
-    },
-    "备份文件过大（上限 50 MB），请先清理 RSS 文章或其他本地数据。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The backup file is too large (limit 50 MB). Clear RSS articles or other local data first."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "备份文件过大（上限 50 MB），请先清理 RSS 文章或其他本地数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "備份檔案過大（上限 50 MB），請先清理 RSS 文章或其他本地資料。"
           }
         }
       }
@@ -14346,28 +13906,6 @@
         }
       }
     },
-    "导入 Legado RSS 规则源" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Import Legado RSS rule source"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导入 Legado RSS 规则源"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "匯入 Legado RSS 規則源"
-          }
-        }
-      }
-    },
     "导入与书源管理" : {
       "localizations" : {
         "en" : {
@@ -14848,28 +14386,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "匯出為閱讀 HttpTTS JSON"
-          }
-        }
-      }
-    },
-    "导出书架清单 TXT" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Export bookshelf list (TXT)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导出书架清单 TXT"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "匯出書架清單 TXT"
           }
         }
       }
@@ -17761,28 +17277,6 @@
         }
       }
     },
-    "当前 RSS 规则源没有 loginUi 表单。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This RSS rule source has no loginUi form."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "当前 RSS 规则源没有 loginUi 表单。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目前 RSS 規則源沒有 loginUi 表單。"
-          }
-        }
-      }
-    },
     "当前书源" : {
       "localizations" : {
         "en" : {
@@ -19019,28 +18513,6 @@
         }
       }
     },
-    "打开书籍时播放翻书动画" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Play a page-turn animation when opening a book"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开书籍时播放翻书动画"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開啟書籍時播放翻書動畫"
-          }
-        }
-      }
-    },
     "打开付款网页" : {
       "localizations" : {
         "en" : {
@@ -19235,28 +18707,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "執行中"
-          }
-        }
-      }
-    },
-    "执行四步回放" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Run four-step replay"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "执行四步回放"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "執行四步回放"
           }
         }
       }
@@ -20849,28 +20299,6 @@
         }
       }
     },
-    "支持 Android 阅读的 RssSource JSON：ruleArticles、ruleTitle、ruleDescription、ruleImage、ruleLink、ruleContent 等会按同一套规则引擎解析。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supports Legado (Android) RssSource JSON: ruleArticles, ruleTitle, ruleDescription, ruleImage, ruleLink, ruleContent and more are parsed with the same rule engine."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "支持 Android 阅读的 RssSource JSON：ruleArticles、ruleTitle、ruleDescription、ruleImage、ruleLink、ruleContent 等会按同一套规则引擎解析。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "支援 Android 閱讀的 RssSource JSON：ruleArticles、ruleTitle、ruleDescription、ruleImage、ruleLink、ruleContent 等會按同一套規則引擎解析。"
-          }
-        }
-      }
-    },
     "支持 JSON / XBS 书源和 Legado 单文件 JS 书源。" : {
       "localizations" : {
         "en" : {
@@ -21045,28 +20473,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收起"
-          }
-        }
-      }
-    },
-    "收起 Legado RSS 规则源导入" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hide Legado RSS rule source import"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "收起 Legado RSS 规则源导入"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "收起 Legado RSS 規則源匯入"
           }
         }
       }
@@ -23041,28 +22447,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暫無已匯入的語音包"
-          }
-        }
-      }
-    },
-    "暂无日志\n可先切换到“参数”后点击“请求”生成一次调试样例" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No logs yet\nSwitch to “Parameters” and tap “Request” to generate a debug sample"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂无日志\n可先切换到“参数”后点击“请求”生成一次调试样例"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暫無日誌\n可先切換到「參數」後點選「請求」生成一次除錯樣例"
           }
         }
       }
@@ -25714,28 +25098,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在開啟章節…"
-          }
-        }
-      }
-    },
-    "正在执行四步回放…" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Running four-step replay…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在执行四步回放…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在執行四步回放…"
           }
         }
       }
@@ -30921,28 +30283,6 @@
         }
       }
     },
-    "编辑 RSS 规则源" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edit RSS Rule Source"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "编辑 RSS 规则源"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "編輯 RSS 規則源"
-          }
-        }
-      }
-    },
     "编辑%@" : {
       "localizations" : {
         "en" : {
@@ -33389,28 +32729,6 @@
         }
       }
     },
-    "试读提示" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reading tips"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "试读提示"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "試讀提示"
-          }
-        }
-      }
-    },
     "该书源未提供表单字段" : {
       "localizations" : {
         "en" : {
@@ -34470,50 +33788,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "調整選區（可跨頁選取）"
-          }
-        }
-      }
-    },
-    "调试分页" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Debug pagination"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "调试分页"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "除錯分頁"
-          }
-        }
-      }
-    },
-    "调试参数" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Debug parameters"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "调试参数"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "除錯參數"
           }
         }
       }
@@ -36041,28 +35315,6 @@
         }
       }
     },
-    "逐条规则调试" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Debug rule by rule"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "逐条规则调试"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "逐條規則除錯"
-          }
-        }
-      }
-    },
     "通过" : {
       "localizations" : {
         "en" : {
@@ -37042,28 +36294,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "附帶 %lld 份系統崩潰/卡死記錄（僅調用棧，不含閱讀內容）"
-          }
-        }
-      }
-    },
-    "附带最近一次书源回放记录" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Include the latest source replay record"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "附带最近一次书源回放记录"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "附帶最近一次書源回放記錄"
           }
         }
       }

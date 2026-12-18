@@ -138,9 +138,6 @@ private struct DiagnosticPreviewSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("剔除敏感行")
                                 .appFont(size: 14)
-                            Text("同时不附带书源回放记录")
-                                .appFont(size: 12)
-                                .foregroundStyle(.secondary)
                         }
                     }
                     .accessibilityIdentifier("diagnostics.excludeSensitive")
@@ -152,17 +149,6 @@ private struct DiagnosticPreviewSheet: View {
                     Section("系统崩溃诊断") {
                         HStack {
                             Text("附带 \(preview.systemCrashReportCount) 份系统崩溃/卡死记录（仅调用栈，不含阅读内容）")
-                                .appFont(size: 14)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        }
-                    }
-                }
-
-                if preview.hasReplayReport {
-                    Section("回放记录") {
-                        HStack {
-                            Text(excludingSensitive ? "不附带（已随敏感内容剔除）" : "附带最近一次书源回放记录")
                                 .appFont(size: 14)
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -223,7 +209,7 @@ private struct DiagnosticPreviewSheet: View {
                 }
                 .buttonStyle(AppPrimaryButtonStyle())
                 .frame(maxWidth: .infinity)
-                .disabled(selected.isEmpty && preview.crashReports.isEmpty && (excludingSensitive || !preview.hasReplayReport))
+                .disabled(selected.isEmpty && preview.crashReports.isEmpty)
                 .accessibilityIdentifier("diagnostics.confirm")
             }
             .padding(.horizontal, AppSpacing.standard)

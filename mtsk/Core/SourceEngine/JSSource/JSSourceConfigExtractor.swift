@@ -134,13 +134,13 @@ struct JSSourceConfigExtractor {
 
     /// `.baseSource` 求值环境（规则引擎前置脚本）声明或注入的运行期绑定，提取阶段一律遮成 `undefined`。
     /// 来源：`legadoBootstrap` 里的 `var key/page/index/baseUrl/book/chapter/filters/title/content/src/
-    /// rssArticle/nextChapterUrl/requestInfo/responseUrl/redirectUrl/queryInfo`，加上 `java`、`cookie`、
+    /// nextChapterUrl/requestInfo/responseUrl/redirectUrl/queryInfo`，加上 `java`、`cookie`、
     /// `cache`、`source`、`config`、`result`、`infoMap`，以及 Android 另外绑定的 `sourceApi`。
     /// 不含 `org`、`Packages`、`CryptoJS` 这类 Java 类 / 库垫片：Android 提取 scope 里本来就有它们。
     static let shadowedRuntimeNames = [
         "config", "source", "sourceApi", "java", "cookie", "cache", "result", "infoMap",
         "key", "page", "index", "baseUrl", "book", "chapter", "filters", "title", "content", "src",
-        "rssArticle", "nextChapterUrl", "requestInfo", "responseUrl", "responseURL",
+        "nextChapterUrl", "requestInfo", "responseUrl", "responseURL",
         "redirectUrl", "redirectURL", "queryInfo"
     ]
 

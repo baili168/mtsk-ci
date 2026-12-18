@@ -142,7 +142,6 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
         let model = SourceLibraryViewModel(importSourcesUseCase: container.importSourcesUseCase,
             sourceRepository: container.sourceRepository, logger: container.logger,
             fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-            replaySourceWorkflowUseCase: container.replaySourceWorkflowUseCase,
             discoverEntryResolver: container.discoverEntryResolver, sourceCheckService: container.sourceCheckService,
             checkCoordinator: container.sourceCheckCoordinator)
         if case .files(let files) = input { activeFiles = Set(files.map { $0.original.standardizedFileURL }) }

@@ -42,7 +42,7 @@ enum SourceExecutionStage: String, Codable, CaseIterable, Hashable, Sendable {
 }
 
 /// Capabilities required by a source action. This is intentionally a value
-/// type so the UI and replay harness can inspect requirements before executing
+/// type so the UI and the source check pipeline can inspect requirements before executing
 /// untrusted source JavaScript or opening a WebView.
 enum SourceRuntimeCapability: String, Codable, CaseIterable, Hashable, Sendable {
     case http

@@ -54,8 +54,6 @@ final class ThemeSwitchSmokeTests: XCTestCase {
                 button("app.theme.installed")
                 let row = app.buttons["theme.row.builtin.\(id)"].firstMatch
                 ready(row, title)
-                XCTAssertFalse(app.buttons["theme.row.builtin.blackhole"].exists)
-                XCTAssertFalse(app.buttons["theme.row.builtin.yelan"].exists)
                 tap(row, title)
                 confirmSwitch()
                 ready(row, "切换后主题管理页仍可交互")

@@ -17,7 +17,7 @@ final class ReaderRapidTapUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing", "-ui-test-reset-navigation", "-ui-test-reading-fixture",
                                "-ui-test-reader-rapid-taps", "-reader.tapZones", "2,2,3,2,1,3,3,3,3",
-                               "-bookshelf.openAnimation", "NO", "-search_filterSourceT", "all", "-search_filterResultT", "0",
+                               "-search_filterSourceT", "all", "-search_filterResultT", "0",
                                "-app.skin", "refined", "-app.theme", "builtin.refined"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "reader-rapid-\(UUID()).sqlite"
         app.launchEnvironment["MTSK_UI_READER_LAYOUT"] = "{\"tr_turnPageType\":\(mode),\"tr_fontSize\":22,\"tr_showProgress\":true,\"tr_showFProgress\":false}"

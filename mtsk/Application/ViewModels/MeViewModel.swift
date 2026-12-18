@@ -65,20 +65,17 @@ struct BackupSettingRecord: Codable, Hashable, Sendable {
 
 struct BackupSettingValidationLimits: Equatable {
     let maxGenericValueBytes: Int
-    let maxRSSArticlesValueBytes: Int
     let maxTotalValueBytes: Int
     let maxStringArrayCount: Int
 
     static let production = BackupSettingValidationLimits(
         maxGenericValueBytes: BackupConstants.maxSettingValueBytes,
-        maxRSSArticlesValueBytes: BackupConstants.maxRSSArticlesValueBytes,
         maxTotalValueBytes: BackupConstants.maxTotalSettingValueBytes,
         maxStringArrayCount: BackupConstants.maxStringArrayCount
     )
 
     static let iCloud = BackupSettingValidationLimits(
         maxGenericValueBytes: BackupConstants.maxSettingValueBytes,
-        maxRSSArticlesValueBytes: ICloudBackupPackage.maximumDataBytes,
         maxTotalValueBytes: ICloudBackupPackage.maximumDataBytes,
         maxStringArrayCount: BackupConstants.maxStringArrayCount
     )
@@ -331,7 +328,6 @@ struct BackupPackage: Codable, Sendable {
         limits: BackupSettingValidationLimits = .production
     ) throws -> [BackupSettingRecord] {
         guard limits.maxGenericValueBytes >= 0,
-              limits.maxRSSArticlesValueBytes >= 0,
               limits.maxTotalValueBytes >= 0,
               limits.maxStringArrayCount >= 0 else {
             throw ReaderError.storageFailure(String(localized: "备份设置校验额度无效。"))
@@ -340,11 +336,8 @@ struct BackupPackage: Codable, Sendable {
         var totalValueBytes = 0
         return try settings.map { setting in
             let valueBytes = setting.value.utf8.count
-            let perValueLimit = setting.key == BackupConstants.rssArticlesKey
-                ? limits.maxRSSArticlesValueBytes
-                : limits.maxGenericValueBytes
             guard BackupConstants.settingKinds[setting.key] == setting.kind,
-                  valueBytes <= perValueLimit,
+                  valueBytes <= limits.maxGenericValueBytes,
                   valueBytes <= limits.maxTotalValueBytes,
                   totalValueBytes <= limits.maxTotalValueBytes - valueBytes,
                   Self.isValidSettingValue(setting, maxStringArrayCount: limits.maxStringArrayCount) else {
@@ -361,18 +354,6 @@ struct BackupPackage: Codable, Sendable {
     ) -> Bool {
         switch setting.kind {
         case .string:
-            if setting.key == BackupConstants.rssSubscriptionsKey {
-                guard let data = setting.value.data(using: .utf8),
-                      (try? JSONDecoder.rssBackupDecoder.decode([RSSSubscription].self, from: data)) != nil else {
-                    return false
-                }
-            }
-            if setting.key == BackupConstants.rssArticlesKey {
-                guard let data = setting.value.data(using: .utf8),
-                      (try? JSONDecoder.rssBackupDecoder.decode([RSSArticleRecord].self, from: data)) != nil else {
-                    return false
-                }
-            }
             if setting.key == BookshelfCustomGroups.storageKey {
                 return (try? BookshelfCustomGroups(json: setting.value)) != nil
             }
@@ -501,7 +482,6 @@ enum BackupConstants {
     static let maxSettingCount = 512
     static let maxSearchKeywordBytes = 2_048
     static let maxSettingValueBytes = 8 * 1_024 * 1_024
-    static let maxRSSArticlesValueBytes = maxDataBytes
     static let maxTotalSettingValueBytes = maxDataBytes
     static let maxStringArrayCount = 100_000
     static let maxSubscriptionFeedCount = 20_000
@@ -514,8 +494,6 @@ enum BackupConstants {
     static let webDAVHistoryKey = "webdav.sync.history"
     static let webDAVRetryQueueKey = "webdav.retry.queue"
     static let dateFormat = "yyyyMMdd-HHmmss"
-    static let rssSubscriptionsKey = "rss.subscriptions"
-    static let rssArticlesKey = "rss.articles"
 
     static let settingKinds: [String: BackupSettingKind] = [
         "reader.theme.index": .int,
@@ -584,7 +562,6 @@ enum BackupConstants {
         "search_showFilterTip": .bool,
         "search_filterSourceT": .string,
         "search_filterResultT": .string,
-        "bs_shiDu": .bool,
         "autoRead": .bool,
         "bs_sortType": .string,
         "bs_updateType": .string,
@@ -599,8 +576,6 @@ enum BackupConstants {
         "webdav.autoSync": .bool,
         "webdav.autoSyncIntervalHours": .int,
         "webdav.lastAutoSyncAt": .double,
-        rssSubscriptionsKey: .string,
-        rssArticlesKey: .string,
         "reader.bookmarks": .stringArray
     ]
 }
@@ -1140,7 +1115,7 @@ final class MeViewModel: ObservableObject {
         let searchHistory = category == nil || category == .readingHistory
             ? fetchSearchHistoryUseCase.execute().map(\.keyword)
             : []
-        let settings = category == nil ? try collectBackupSettings() : []
+        let settings = category == nil ? collectBackupSettings() : []
         // 只有全量和书架备份带书籍资料；阅读足迹与站点备份不带。
         let bookData: BackupBookData?
         if let bookDataStore, category == nil || category == .bookshelf {
@@ -2159,14 +2134,10 @@ final class MeViewModel: ObservableObject {
         return try? JSONDecoder.webDAVStateDecoder.decode(type, from: data)
     }
 
-    private func collectBackupSettings() throws -> [BackupSettingRecord] {
-        var settings: [BackupSettingRecord] = BackupConstants.settingKinds.compactMap { entry in
+    private func collectBackupSettings() -> [BackupSettingRecord] {
+        let settings: [BackupSettingRecord] = BackupConstants.settingKinds.compactMap { entry in
             let key = entry.key
             let kind = entry.value
-            guard key != BackupConstants.rssSubscriptionsKey,
-                  key != BackupConstants.rssArticlesKey else {
-                return nil
-            }
             guard let object = userDefaults.object(forKey: key) else { return nil }
 
             switch kind {
@@ -2194,39 +2165,11 @@ final class MeViewModel: ObservableObject {
                 return BackupSettingRecord(key: key, kind: kind, value: json)
             }
         }
-
-        let rssStore = RSSSubscriptionStore(userDefaults: userDefaults)
-        let subscriptions = try rssStore.loadSubscriptionsResult().get()
-        let articles = try rssStore.loadArticlesResult().get()
-        let encoder = JSONEncoder.rssBackupEncoder
-        settings.append(BackupSettingRecord(
-            key: BackupConstants.rssSubscriptionsKey,
-            kind: .string,
-            value: String(decoding: try encoder.encode(subscriptions), as: UTF8.self)
-        ))
-        settings.append(BackupSettingRecord(
-            key: BackupConstants.rssArticlesKey,
-            kind: .string,
-            value: String(decoding: try encoder.encode(articles), as: UTF8.self)
-        ))
         return settings.sorted { $0.key < $1.key }
     }
 
     private func applyBackupSettings(_ settings: [BackupSettingRecord]) throws {
-        let rssSubscriptions = try decodeRSSBackupValue(
-            [RSSSubscription].self,
-            key: BackupConstants.rssSubscriptionsKey,
-            settings: settings
-        )
-        let rssArticles = try decodeRSSBackupValue(
-            [RSSArticleRecord].self,
-            key: BackupConstants.rssArticlesKey,
-            settings: settings
-        )
-        let ordinarySettings = settings.filter {
-            $0.key != BackupConstants.rssSubscriptionsKey && $0.key != BackupConstants.rssArticlesKey
-        }
-        for item in ordinarySettings {
+        for item in settings {
             switch item.kind {
             case .string:
                 let value = item.key == BookshelfCustomGroups.storageKey
@@ -2250,26 +2193,6 @@ final class MeViewModel: ObservableObject {
                 }
             }
         }
-        if rssSubscriptions != nil || rssArticles != nil {
-            let rssStore = RSSSubscriptionStore(userDefaults: userDefaults)
-            let subscriptions = try rssSubscriptions ?? rssStore.loadSubscriptionsResult().get()
-            let articles = try rssArticles ?? rssStore.loadArticlesResult().get()
-            guard rssStore.replaceAll(subscriptions: subscriptions, articles: articles) else {
-                throw ReaderError.storageFailure(String(localized: "RSS 备份恢复失败，原有 RSS 快照已保留。"))
-            }
-        }
-    }
-
-    private func decodeRSSBackupValue<T: Decodable>(
-        _ type: T.Type,
-        key: String,
-        settings: [BackupSettingRecord]
-    ) throws -> T? {
-        guard let value = settings.first(where: { $0.key == key })?.value else { return nil }
-        guard let data = value.data(using: .utf8) else {
-            throw ReaderError.storageFailure(String(localized: "RSS 备份内容编码无效。"))
-        }
-        return try JSONDecoder.rssBackupDecoder.decode(type, from: data)
     }
 }
 
@@ -2278,20 +2201,6 @@ private extension JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
-    }
-
-    static var rssBackupEncoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-}
-
-private extension JSONDecoder {
-    static var rssBackupDecoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
     }
 }
 

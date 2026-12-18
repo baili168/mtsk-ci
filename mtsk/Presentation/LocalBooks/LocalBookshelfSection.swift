@@ -9,12 +9,10 @@ struct LocalBookshelfSection: View {
     let viewportWidth: CGFloat
     @Binding var requestedOpenBookID: String?
     @Binding var isShowingOverlay: Bool
-    var focusedBookID: String? = nil
     var selectedShelf: BookshelfShelfSelection = .primary
     var customGroups: [BookshelfCustomGroup] = []
     var onToast: ((String) -> Void)? = nil
     var onCreateGroupAndMove: ((String) -> Void)? = nil
-    var onPresentBook: ((String) -> Void)? = nil
     let selectedBookIDs: Set<String>
     let canChangeSelection: Bool
     let onBeginSelection: (String) -> Void
@@ -24,17 +22,14 @@ struct LocalBookshelfSection: View {
     /// 打开前在后台读取版式及识别漫画，呈现时直接使用结果。
     @State private var comicBookIDs: Set<String> = []
     @State private var epubSpineLayout = EPUBPublicationParser.SpineLayout.unknown
-    @State private var openingBookID: String?
     @State private var recognizingBook: LocalBook?
-    @State private var lastOpenedID: String?
     @State private var preloadedPaging: (bookID: String, store: LocalBookPagingStore)?
 
     private func open(_ book: LocalBook) {
-        guard openingBookID == nil, readingBook == nil, !BookOpenAnimator.shared.isAnimating else { return }
+        guard readingBook == nil else { return }
         guard book.format == .epub else { present(book); return }
         let preference = UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool
         let root = LocalBookReaderView.contentRoot(for: book, in: library)
-        openingBookID = book.id
         Task {
             let (layout, isComic) = await Task.detached(priority: .userInitiated) {
                 let layout = (try? EPUBPublicationParser.spineLayout(in: root)) ?? .unknown
@@ -42,14 +37,12 @@ struct LocalBookshelfSection: View {
                 return (layout, isComic)
             }.value
             if isComic { comicBookIDs.insert(book.id) } else { comicBookIDs.remove(book.id) }
-            openingBookID = nil
             present(book, epubSpineLayout: layout)
         }
     }
 
     /// 与在线书架一样翻开封面，铺满屏幕时无动画弹出阅读器；不能播放时照常弹出。
     private func present(_ book: LocalBook, epubSpineLayout: EPUBPublicationParser.SpineLayout = .unknown) {
-        onPresentBook?(book.id)
         self.epubSpineLayout = epubSpineLayout
         let preference = UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool
         let opensOriginal = book.format == .epub && (preference ?? epubSpineLayout.isEntirelyFixed)
@@ -62,26 +55,16 @@ struct LocalBookshelfSection: View {
         } else {
             preloadedPaging = nil
         }
-        let animated = BookOpenAnimator.shared.open(bookID: Self.anchorID(book)) {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { readingBook = book }
-        }
-        if !animated { readingBook = book }
+        readingBook = book
     }
 
     /// 阅读器的返回：合上封面再缩回书架。返回 false 时阅读器自己 dismiss。
     private func close(_ book: LocalBook) -> Bool {
         guard readingBook?.id == book.id else { return false }
-        return BookOpenAnimator.shared.close(bookID: Self.anchorID(book), pop: {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { readingBook = nil }
-        })
+        readingBook = nil
+        return true
     }
 
-    /// 本地书与在线书共用封面锚点表，加前缀避免撞 ID。
-    private static func anchorID(_ book: LocalBook) -> String { "local:\(book.id)" }
     @State private var deletingBook: LocalBook?
     @State private var editingBook: LocalBook?
     @State private var coverPickerBook: LocalBook?
@@ -96,7 +79,7 @@ struct LocalBookshelfSection: View {
     }
 
     private var presentsOverlay: Bool {
-        readingBook != nil || openingBookID != nil || editingBook != nil || coverPickerBook != nil
+        readingBook != nil || editingBook != nil || coverPickerBook != nil
             || recognizingBook != nil || deletingBook != nil
     }
 
@@ -193,9 +176,7 @@ struct LocalBookshelfSection: View {
         .onChangeCompat(of: readingBook?.id) { id in
             if id == nil {
                 preloadedPaging = nil
-                if let opened = lastOpenedID { BookOpenAnimator.shared.forgetCover(bookID: opened) }
             }
-            if let book = readingBook { lastOpenedID = Self.anchorID(book) }
         }
         .onChangeCompat(of: requestedOpenBookID) { id in
             guard let id else { return }
@@ -226,7 +207,6 @@ struct LocalBookshelfSection: View {
         } else {
             Button { open(book) } label: { card() }
             .buttonStyle(AppRowHighlightButtonStyle())
-            .accessibilityAddTraits(focusedBookID == book.id ? .isSelected : [])
             .accessibilityIdentifier(identifier)
             .contextMenu {
                 Button { onBeginSelection(book.id) } label: { Label("多选书籍", systemImage: "checkmark.circle") }
@@ -309,12 +289,6 @@ struct LocalBookshelfSection: View {
                 cover.overlay(shape.strokeBorder(AppPalette.hairline, lineWidth: 0.6))
             }
         }
-        .bookCoverAnchor(Self.anchorID(book))
-        .overlay {
-            if focusedBookID == book.id {
-                BlackHoleFocusRing(visible: true, cornerRadius: cornerRadius)
-            }
-        }
     }
 
     /// 新版：未读的书用一枚朱砂「离线」小标，读过的显示进度；经典保持原来的一行灰字。
@@ -364,18 +338,6 @@ struct LocalBookCover: View {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
                         .overlay(InkBookSpine(coverWidth: width))
-                } else if AppBookCoverAppearanceKind.active.usesBundledInkCoverFallback {
-                    // 夜阑：没有封面时用内置的水墨封面，同一本书永远挑到同一张。
-                    YelanDefaultCoverView(seed: "\(book.id)" + book.title, width: width,
-                                          height: height, cornerRadius: 6)
-                        .overlay(alignment: .bottom) {
-                            Text(book.format.rawValue.uppercased())
-                                .font(.system(size: 8, weight: .bold, design: .rounded))
-                                .tracking(0.6)
-                                .foregroundStyle(Color.white.opacity(0.85))
-                                .padding(.bottom, 7)
-                                .padding(.leading, 5)
-                        }
                 } else {
                     InkPlaceholderCover(title: book.title, kind: .text,
                                         width: width, height: height, cornerRadius: 6)

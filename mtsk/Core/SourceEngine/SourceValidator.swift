@@ -44,7 +44,7 @@ struct SourceValidator {
             }
         }
         if source.bookWorld?.keys.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "categories" }) == true {
-            errors.append("bookWorld.categories 不符合 editor-safe 约束")
+            errors.append("bookWorld.categories 不符合导入兼容约束")
         }
 
         let legadoSourceKey = source.legadoSource?.bookSourceUrl

@@ -25,7 +25,6 @@ final class LightBuildTests: XCTestCase {
         let model = SourceLibraryViewModel(importSourcesUseCase: container.importSourcesUseCase,
             sourceRepository: container.sourceRepository, logger: container.logger,
             fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-            replaySourceWorkflowUseCase: container.replaySourceWorkflowUseCase,
             discoverEntryResolver: container.discoverEntryResolver,
             sourceCheckService: container.sourceCheckService, checkCoordinator: container.sourceCheckCoordinator)
         var release: CheckedContinuation<Void, Never>?

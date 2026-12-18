@@ -75,7 +75,6 @@ final class AppSkinStore: ObservableObject {
         self.defaults = defaults
         self.notifications = notifications
         self.library = library
-        Self.migrateRetiredThemes(in: defaults)
         let fallback = AppTheme.builtin(AppSkin.persisted(in: defaults))
         var reason: String?
         var resolved = fallback
@@ -84,10 +83,6 @@ final class AppSkinStore: ObservableObject {
             if let builtin = AppTheme.builtin(id: id) {
                 // 旧版本只写 app.skin；两个键不一致时以 app.skin 为准（可能被降级后的旧版本改过）。
                 resolved = builtin.base == fallback.base ? builtin : fallback
-                if resolved.id != id, resolved.id == AppTheme.canonicalID(id) {
-                    // 已移除的内置主题改记成接替它的主题。
-                    defaults.set(resolved.id, forKey: Self.themeDefaultsKey)
-                }
                 startupLog = ("startup theme=\(resolved.id) base=\(resolved.base.rawValue) source=builtin"
                               + (resolved.id == id ? "" : " requested=\(id) (app.skin wins)"), .info)
             } else {
@@ -392,29 +387,6 @@ final class AppSkinStore: ObservableObject {
             }
             defaults.removeObject(forKey: savedKey)
         }
-    }
-
-    private static func migrateRetiredThemes(in defaults: UserDefaults) {
-        let id = defaults.string(forKey: themeDefaultsKey)
-        let savedKey = "yelan.previousReaderThemeIndex"
-        let currentKey = "reader.theme.index"
-        // A custom background (negative index) or a different paper chosen
-        // explicitly must never be overwritten when the app skin is retired.
-        if id == AppTheme.yelanID, (22...25).contains(defaults.integer(forKey: currentKey)),
-           let previous = defaults.object(forKey: savedKey) as? Int {
-            defaults.set(previous, forKey: currentKey)
-        }
-        for key in [currentKey, "reader.theme.previousIndex", "reader.theme.preferredNightIndex", "dengxia.previousReaderThemeIndex"] {
-            guard let index = defaults.object(forKey: key) as? Int else { continue }
-            let migrated = ReaderThemeOption.canonicalStorageIndex(index)
-            if index != migrated { defaults.set(migrated, forKey: key) }
-        }
-        for key in [savedKey, "blackHole.appearance", "yelan.appearance"] where defaults.object(forKey: key) != nil {
-            defaults.removeObject(forKey: key)
-        }
-        guard id == AppTheme.blackHoleID || id == AppTheme.yelanID else { return }
-        defaults.set(AppSkin.refined.rawValue, forKey: AppSkin.defaultsKey)
-        defaults.set(AppTheme.refined.id, forKey: themeDefaultsKey)
     }
 
     private func apply(theme: AppTheme, systemScheme: ColorScheme? = nil) {

@@ -311,7 +311,6 @@ struct RootView: View {
                 sourceRepository: container.sourceRepository,
                 logger: container.logger,
                 fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-                replaySourceWorkflowUseCase: container.replaySourceWorkflowUseCase,
                 discoverEntryResolver: container.discoverEntryResolver,
                 sourceCheckService: container.sourceCheckService,
                 checkCoordinator: container.sourceCheckCoordinator
@@ -1062,10 +1061,6 @@ struct RootView: View {
                         Text("阅读进度、书签、自定义封面与简介会一起删除，且无法恢复。")
                     }
                     .opacity(homeMode == .bookshelf ? 1 : 0)
-                    .environment(\.blackHoleAnimationEnabled,
-                                 homeMode == .bookshelf && drawerOffset < 0.5 && navigationCoordinator.path.isEmpty
-                                 && !showsDocumentImport && !showsWiFiTransfer && pendingBookshelfDeletion == nil && quickGroupMoveTarget == nil
-                                 && !readAloudSession.isFullPlayerPresented && !audioBookSession.isFullPlayerPresented)
                     .accessibilityHidden(homeMode != .bookshelf)
                     .allowsHitTesting(homeMode == .bookshelf && !drawerVisible && !isDrawerHorizontalDrag)
 
@@ -1150,9 +1145,7 @@ struct RootView: View {
     private func homeHeader(menuWidth: CGFloat, screenWidth: CGFloat) -> some View {
         let metrics = RootHomeHeaderMetrics(screenWidth: screenWidth)
 
-        if HomeHeaderAppearanceKind.active.headerStyle == .blackHole {
-            blackHoleHomeHeader(metrics: metrics, menuWidth: menuWidth)
-        } else if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
+        if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
             dengxiaHomeHeader(metrics: metrics, menuWidth: menuWidth)
         } else if homeMode == .discover {
             discoverHomeHeader(metrics: metrics)
@@ -1200,50 +1193,6 @@ struct RootView: View {
         } else {
             classicDiscoverHeader(metrics: metrics)
         }
-    }
-
-    private func blackHoleHomeHeader(metrics: RootHomeHeaderMetrics, menuWidth: CGFloat) -> some View {
-        let onShelf = homeMode == .bookshelf
-        return HStack(spacing: 6) {
-            Button {
-                if onShelf { toggleDrawer(menuWidth: menuWidth) }
-                else if !isDiscoverBackGuarded(trigger: "button") { homeMode = .bookshelf }
-            } label: {
-                Image(systemName: onShelf ? "line.3.horizontal" : "chevron.left")
-                    .font(.system(size: onShelf ? 18 : 16, weight: .regular))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(onShelf ? String(localized: "打开菜单") : String(localized: "返回书架"))
-            .accessibilityIdentifier(onShelf ? "root.drawer.button" : "home.mode.bookshelf")
-            Text(homeMode.title)
-                .dengxiaSerif(size: onShelf ? 29 : 23, bold: true)
-                .foregroundStyle(InkPaper.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if onShelf {
-                Button { homeMode = .discover } label: {
-                    Text(HomeMode.discover.title)
-                        .appFont(size: 14, weight: .medium)
-                        .foregroundStyle(InkPaper.inkSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("home.mode.discover")
-            }
-            homeHeaderTrailing(metrics: metrics, tint: InkPaper.ink)
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 15)
-        .padding(.vertical, 4)
-        .background(InkPaper.canvas)
     }
 
     /// 新版发现页顶栏：圆形返回、居中书源名胶囊（点开切换书源）、右侧圆形搜索与登录。
@@ -2876,7 +2825,6 @@ extension View {
         _ hidden: Bool = true,
         allowsBackGesture: Bool = true,
         onInterceptedBack: (() -> Void)? = nil,
-        interactiveClose: BookInteractiveCloseAction? = nil,
         isNavigationRoot: Bool = false,
         onBodySwipeBack: (() -> Void)? = nil
     ) -> some View {
@@ -2889,31 +2837,31 @@ extension View {
                 .scrollEdgeEffectHidden(true, for: .top)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, keepsInvisibleBar: true,
+                                          keepsInvisibleBar: true,
                                           onBodySwipeBack: onBodySwipeBack)
                 }
         } else if #available(iOS 16.0, *) {
             toolbar(hidden ? .hidden : .visible, for: .navigationBar)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, onBodySwipeBack: onBodySwipeBack)
+                                          onBodySwipeBack: onBodySwipeBack)
                 }
         } else {
             navigationBarHidden(hidden)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, onBodySwipeBack: onBodySwipeBack)
+                                          onBodySwipeBack: onBodySwipeBack)
                 }
         }
     }
 
     @ViewBuilder
     private func navigationBackGesture(isEnabled: Bool, onInterceptedBack: (() -> Void)?,
-                                       interactiveClose: BookInteractiveCloseAction?, keepsInvisibleBar: Bool = false,
+                                       keepsInvisibleBar: Bool = false,
                                        onBodySwipeBack: (() -> Void)? = nil) -> some View {
         #if canImport(UIKit)
         NavigationBackGesture(isEnabled: isEnabled, onInterceptedBack: onInterceptedBack,
-                              interactiveClose: interactiveClose, keepsInvisibleBar: keepsInvisibleBar,
+                              keepsInvisibleBar: keepsInvisibleBar,
                               onBodySwipeBack: onBodySwipeBack)
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

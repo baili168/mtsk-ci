@@ -12,7 +12,6 @@ import UniformTypeIdentifiers
 enum ImportExportType {
     case bookSources           // 书源
     case readingTheme          // 阅读主题
-    case dictionaryRules       // 词典规则
     case contentFilters        // 内容过滤规则
     case txtChapterRules       // TXT章节规则
     case voicePacks            // 语音包
@@ -22,7 +21,6 @@ enum ImportExportType {
         switch self {
         case .bookSources: return "书源"
         case .readingTheme: return "阅读主题"
-        case .dictionaryRules: return "词典规则"
         case .contentFilters: return "内容过滤"
         case .txtChapterRules: return "章节规则"
         case .voicePacks: return "语音包"
@@ -36,7 +34,7 @@ enum ImportExportType {
             return [.json, UTType(filenameExtension: "xml")].compactMap { $0 }
         case .readingTheme:
             return [UTType(filenameExtension: "xms"), .json].compactMap { $0 }
-        case .dictionaryRules, .contentFilters, .txtChapterRules, .voicePacks:
+        case .contentFilters, .txtChapterRules, .voicePacks:
             return [.json]
         case .backup:
             return [UTType(filenameExtension: "mtskbackup"), .zip].compactMap { $0 }
@@ -193,7 +191,7 @@ struct ImportFilePicker: ViewModifier {
 extension ImportExportType {
     var allowsMultipleFiles: Bool {
         switch self {
-        case .bookSources, .dictionaryRules, .contentFilters, .voicePacks:
+        case .bookSources, .contentFilters, .voicePacks:
             return true
         case .readingTheme, .txtChapterRules, .backup:
             return false

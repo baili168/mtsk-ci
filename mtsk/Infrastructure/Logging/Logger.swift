@@ -232,9 +232,7 @@ final class AppLogger: ObservableObject {
         let categoryCounts: [(category: String, count: Int)]
         let sensitiveCount: Int
         let lines: [SampleLine]
-        let replay: Data?
         let crashReports: [Data]
-        var hasReplayReport: Bool { replay != nil }
         var systemCrashReportCount: Int { crashReports.count }
 
         func selectedLines(excluding categories: Set<LogCategory>, excludingSensitive: Bool) -> [SampleLine] {
@@ -243,7 +241,7 @@ final class AppLogger: ObservableObject {
             }
         }
 
-        var hasExportableContent: Bool { totalCount > 0 || systemCrashReportCount > 0 || hasReplayReport }
+        var hasExportableContent: Bool { totalCount > 0 || systemCrashReportCount > 0 }
     }
 
     enum DiagnosticExportError: LocalizedError {
@@ -266,7 +264,6 @@ final class AppLogger: ObservableObject {
         let records = persistentDirectory.map { directory in
             persistenceQueue.sync { Self.tailRecords(in: directory, pinnedCategories: Self.exportPinnedCategories) }
         } ?? []
-        let replay = includeAppAttachments ? Self.latestReplayURL().flatMap { try? Data(contentsOf: $0) } : nil
         let reports = includeAppAttachments ? CrashReportStore.defaultDirectory().map { CrashReportStore(directory: $0).loadAll() } ?? [] : []
         var levelCounts: [String: Int] = [:]
         var categoryCounts: [String: Int] = [:]
@@ -299,7 +296,6 @@ final class AppLogger: ObservableObject {
                 .map { (category: $0.key, count: $0.value) },
             sensitiveCount: sensitiveCount,
             lines: lines,
-            replay: replay,
             crashReports: reports.compactMap { try? JSONSerialization.data(withJSONObject: $0) }
         )
     }
@@ -349,14 +345,6 @@ final class AppLogger: ObservableObject {
             ],
             "logs": logs
         ]
-
-        // The replay report used to embed its own log copy unredacted, so the
-        // same token appeared twice (redacted + raw). Redact every string now.
-        if !excludingSensitive,
-           let replayData = preview.replay,
-           let replayObject = try? JSONSerialization.jsonObject(with: replayData) {
-            payload["latestReplay"] = Self.redactedJSON(replayObject)
-        }
 
         // 系统崩溃诊断只有调用栈、异常类型和设备信息，不含用户内容；剔除敏感行时也照样附带。
         if !preview.crashReports.isEmpty {
@@ -414,22 +402,6 @@ final class AppLogger: ObservableObject {
         }
     }
 
-    /// Existing replay report URL, if the debugger ever wrote one.
-    nonisolated static func latestReplayURL() -> URL? {
-        guard let appSupportURL = try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
-        ) else {
-            return nil
-        }
-        let url = appSupportURL
-            .appendingPathComponent("replay_logs", isDirectory: true)
-            .appendingPathComponent("latest_replay.json")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
     /// `iPhone8,4` rather than the generic `iPhone` from `UIDevice.model`.
     nonisolated static func hardwareModelIdentifier() -> String {
         var info = utsname()
@@ -456,20 +428,12 @@ final class AppLogger: ObservableObject {
         return value
     }
 
-    /// Keeps only the newest export/replay files so these directories stop
-    /// growing without bound. Log shards are never touched here.
+    /// Keeps only the newest export files so these directories stop growing
+    /// without bound. Log shards are never touched here.
     nonisolated private static func pruneOldExportFiles() {
         guard let base = try? applicationSupportURL() else { return }
         let diagnostics = base.appendingPathComponent("diagnostics", isDirectory: true)
         Self.pruneFiles(in: diagnostics, prefix: "mtsk_diagnostics_", suffix: ".json", keeping: 8)
-        let replays = base.appendingPathComponent("replay_logs", isDirectory: true)
-        Self.pruneFiles(
-            in: replays,
-            prefix: "replay_",
-            suffix: ".json",
-            keeping: 5,
-            alwaysKeep: ["latest_replay.json"]
-        )
     }
 
     nonisolated static func pruneFiles(

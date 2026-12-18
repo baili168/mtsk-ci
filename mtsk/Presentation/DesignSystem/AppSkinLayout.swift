@@ -1,16 +1,14 @@
 import SwiftUI
 
-/// 一个组件族用哪种结构：经典（香色）、纸墨，或内置的灯下 / 黑洞。
+/// 一个组件族用哪种结构：经典（香色）、纸墨，或内置的灯下。
 ///
 /// 灯下建立在纸墨结构之上：`isInk` 对它也为真，没有单独设计的组件沿用纸墨分支；
-/// 单独设计过的组件再判断 `isDengxia` / `isBlackHole`。这两个变体仅供内置主题使用，
-/// 主题清单不接受（见 `ThemeManifest`）。
+/// 单独设计过的组件再判断 `isDengxia`。这些变体仅供内置主题使用，主题清单不接受（见 `ThemeManifest`）。
 enum AppSkinVariant: String, Sendable, Equatable {
-    case classic, ink, dengxia, blackHole, yelan
+    case classic, ink, dengxia
 
     var isInk: Bool { self != .classic }
     var isDengxia: Bool { self == .dengxia }
-    var isBlackHole: Bool { self == .blackHole }
     /// 主题清单可以写的取值。
     var isPublic: Bool { self == .classic || self == .ink }
 }

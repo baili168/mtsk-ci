@@ -17,7 +17,6 @@ final class ReaderToolbarCoordinator: ObservableObject {
     @Published var showsContentFilter = false
     @Published var showsUnifiedSettings = false  // 新增：统一设置Sheet
     @Published var showsBookFanjianDialog = false
-    @Published var showsDictionaryRules = false
     
     // MARK: - TTS States
     
@@ -58,7 +57,6 @@ final class ReaderToolbarCoordinator: ObservableObject {
         showsContentFilter ||
         showsUnifiedSettings ||
         showsBookFanjianDialog ||
-        showsDictionaryRules ||
         isShowingTTSConfigSheet ||
         readAloudPositionChoice != nil ||
         listeningRequest != nil ||
@@ -77,7 +75,6 @@ final class ReaderToolbarCoordinator: ObservableObject {
         showsContentFilter = false
         showsUnifiedSettings = false
         showsBookFanjianDialog = false
-        showsDictionaryRules = false
         isShowingTTSConfigSheet = false
         readAloudPositionChoice = nil
         listeningRequest = nil
@@ -182,12 +179,6 @@ struct ReaderAdvancedSettingsView: View {
             
             Section("自动阅读") {
                 Toggle("启动后继续上次阅读", isOn: $autoRead)
-            }
-            
-            Section("词典") {
-                NavigationLink("词典规则管理") {
-                    ReaderDictionaryRulesView()
-                }
             }
         }
     }

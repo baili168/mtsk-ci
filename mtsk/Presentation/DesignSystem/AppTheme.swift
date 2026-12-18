@@ -55,19 +55,7 @@ final class AppTheme: @unchecked Sendable {
     }
 
     static func builtin(id: String) -> AppTheme? {
-        builtins.first { $0.id == canonicalID(id) }
-    }
-
-    /// Keep these reserved IDs readable for upgrades without listing them as selectable themes.
-    static let blackHoleID = "builtin.blackhole"
-    static let yelanID = "builtin.yelan"
-
-    static func canonicalID(_ id: String) -> String {
-        switch id {
-        case retiredClearID: return dengxiaID
-        case blackHoleID, yelanID: return refined.id
-        default: return id
-        }
+        builtins.first { $0.id == id }
     }
 
     // MARK: - 当前主题
