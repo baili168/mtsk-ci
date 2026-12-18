@@ -85,8 +85,8 @@ final class SourceFeedsUITests: XCTestCase {
             XCTAssertTrue(confirmation.waitForExistence(timeout: 12), app.debugDescription)
         }
         confirmation.buttons["取消"].tap()
-        let preserved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members.")).firstMatch
-        XCTAssertTrue(preserved.waitForExistence(timeout: 10), "取消删除保留订阅和书源成员")
+        let preservedTitle = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.title.")).firstMatch
+        XCTAssertTrue(preservedTitle.waitForExistence(timeout: 10), "取消删除保留订阅和书源成员")
     }
 
     func testSourceRowSwipeExposesFiveActionsAtOneLevel() {
@@ -270,7 +270,7 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertTrue(installed.waitForExistence(timeout: 15))
         button("书源订阅")
         expectSwitch("1")
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        toggle.tap()
         expectSwitch("0")
         XCTAssertFalse(app.buttons["source.feed.close"].exists, "切换不应打开订阅详情")
 

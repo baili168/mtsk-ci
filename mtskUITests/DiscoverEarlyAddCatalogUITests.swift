@@ -46,6 +46,10 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 45), .completed, app.debugDescription)
         shelfBook.tap()
+        let startReading = app.buttons["detail.startReading.button"].firstMatch
+        if startReading.waitForExistence(timeout: 6), startReading.isHittable {
+            startReading.tap()
+        }
         let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 30), app.debugDescription)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
