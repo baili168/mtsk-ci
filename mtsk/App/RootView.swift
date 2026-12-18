@@ -575,7 +575,9 @@ struct RootView: View {
         }
     }
 
-    var body: some View {
+    /// Root ZStack: the navigation shell plus the floating mini-pill and undo layers.
+    /// Split out of `body` so each stage stays small enough to type-check.
+    private var rootBase: some View {
         ZStack(alignment: .topLeading) {
             // iPad 与 iPhone 共用香色外壳（头部 + 抽屉）：系统分栏侧栏在 iOS 26 竖屏会浮在
             // 内容和阅读器之上，功能又和抽屉重复。
@@ -627,195 +629,215 @@ struct RootView: View {
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .zIndex(9999)
         }
-    }
-    .onChangeCompat(of: skinStore.revision) { _ in
-        // 旧手势的宿主被替换时可能没有 onEnded，根部的 @State 和跨行门禁却还在。
-        // 保留当前导航、导入队列、播放和授权会话，仅撤销首页瞬态操作。
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            closeDrawer(animated: false)
-            BookshelfSwipeGate.isBlockingDrawer = false
-            isBookshelfEditing = false
-            pendingBookshelfDeletion = nil
+        }
+        .onChangeCompat(of: skinStore.revision) { _ in
+            // 旧手势的宿主被替换时可能没有 onEnded，根部的 @State 和跨行门禁却还在。
+            // 保留当前导航、导入队列、播放和授权会话，仅撤销首页瞬态操作。
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                closeDrawer(animated: false)
+                BookshelfSwipeGate.isBlockingDrawer = false
+                isBookshelfEditing = false
+                pendingBookshelfDeletion = nil
+            }
         }
     }
-    // 主题导入确认页在稳定的根宿主上，关闭后再推进导入队列。
-    .sheet(item: $skinStore.pendingImport, onDismiss: skinStore.importPresentationDidDismiss) { request in
-        ThemeImportPreviewView(store: skinStore, request: request)
-    }
-    .sheet(item: Binding(
-        get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.pendingImport },
-        set: { voicePackCoordinator.pendingImport = $0 }
-    )) { pending in
-        VoicePackImportPreviewSheet(coordinator: voicePackCoordinator, pending: pending)
-    }
-    .premiumPaywallSheet(feature: Binding(
-        get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.paywallFeature },
-        set: { voicePackCoordinator.paywallFeature = $0 }
-    ))
-    .onChangeCompat(of: voicePackCoordinator.toastMessage) { message in
-        guard let message else { return }
-        appState.showToast(message)
-        voicePackCoordinator.toastMessage = nil
-    }
-    .onChangeCompat(of: voicePackCoordinator.errorMessage) { message in
-        guard let message else { return }
-        appState.showToast(message)
-        voicePackCoordinator.errorMessage = nil
-    }
-    // UI 测试：夹具书源是启动后异步导入的。导入完成前不让首页进无障碍树，
-    // 否则测试抢在导入前搜索会得到「没有找到匹配结果」（以前共享库里有旧书源，掩盖了这个竞态）。
-    .accessibilityHidden(usesAnyUITestFixture && !didCompleteBootstrap)
-    // 书源脚本提示的根宿主：登录弹窗关闭后，未显示完的提示（如“登录成功”）在这里继续显示。
-    .sheet(isPresented: $showsDocumentImport, onDismiss: {
-        // 等文件选择器完全收起再导航，避免书源预览与选择器竞争展示。
-        let urls = pickedDocuments
-        pickedDocuments = []
-        shelfImportScope = .all
-        for url in urls { handleOpenURL(url) }
-    }) {
-        LocalDocumentImportPicker(
-            allowedContentTypes: {
-                switch shelfImportScope {
-                case .books: return LocalBook.importTypes
-                case .sources: return [.json, .javaScript, SourceExportBuilder.xbsType]
-                case .all: return LocalBook.importTypes + [.javaScript, SourceExportBuilder.xbsType]
-                }
-            }(),
-            allowsMultipleSelection: true,
-            onPick: { result in
-                switch result {
-                case .success(let urls): pickedDocuments = urls
-                case .failure(let error): appState.showToast(String(localized: "文件选择失败：\(error.localizedDescription)"))
-                }
-                showsDocumentImport = false
-            }, onCancel: { showsDocumentImport = false })
-    }
-    .sheet(isPresented: $showsWiFiTransfer) {
-        LocalWiFiTransferSheet(
-            initialTab: .book,
-            localLibrary: localBookLibrary
-        )
-    }
-    .alert("本地书籍", isPresented: Binding(get: { localBookLibrary.errorMessage != nil }, set: { if !$0 { localBookLibrary.errorMessage = nil } })) {
-        Button("确定", role: .cancel) { localBookLibrary.errorMessage = nil }
-    } message: { Text(localBookLibrary.errorMessage ?? "") }
-    .task {
-        await localBookLibrary.load()
-        #if DEBUG
-        if isUITesting && ProcessInfo.processInfo.arguments.contains("-ui-test-local-reading-fixture") {
-            do { try await AppSkinLocalReadingFixture.seed(into: localBookLibrary) }
-            catch { localBookLibrary.errorMessage = "本地阅读测试数据加载失败：\(error.localizedDescription)" }
+
+    /// Root base plus the theme, voice-pack and local-file presentation group.
+    private var rootDialogs: some View {
+        rootBase
+        // 主题导入确认页在稳定的根宿主上，关闭后再推进导入队列。
+        .sheet(item: $skinStore.pendingImport, onDismiss: skinStore.importPresentationDidDismiss) { request in
+            ThemeImportPreviewView(store: skinStore, request: request)
         }
-        #endif
-        openPendingSpotlightItem()
-        scheduleSpotlightReindex()
+        .sheet(item: Binding(
+            get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.pendingImport },
+            set: { voicePackCoordinator.pendingImport = $0 }
+        )) { pending in
+            VoicePackImportPreviewSheet(coordinator: voicePackCoordinator, pending: pending)
+        }
+        .premiumPaywallSheet(feature: Binding(
+            get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.paywallFeature },
+            set: { voicePackCoordinator.paywallFeature = $0 }
+        ))
+        .onChangeCompat(of: voicePackCoordinator.toastMessage) { message in
+            guard let message else { return }
+            appState.showToast(message)
+            voicePackCoordinator.toastMessage = nil
+        }
+        .onChangeCompat(of: voicePackCoordinator.errorMessage) { message in
+            guard let message else { return }
+            appState.showToast(message)
+            voicePackCoordinator.errorMessage = nil
+        }
+        // UI 测试：夹具书源是启动后异步导入的。导入完成前不让首页进无障碍树，
+        // 否则测试抢在导入前搜索会得到「没有找到匹配结果」（以前共享库里有旧书源，掩盖了这个竞态）。
+        .accessibilityHidden(usesAnyUITestFixture && !didCompleteBootstrap)
+        // 书源脚本提示的根宿主：登录弹窗关闭后，未显示完的提示（如“登录成功”）在这里继续显示。
+        .sheet(isPresented: $showsDocumentImport, onDismiss: {
+            // 等文件选择器完全收起再导航，避免书源预览与选择器竞争展示。
+            let urls = pickedDocuments
+            pickedDocuments = []
+            shelfImportScope = .all
+            for url in urls { handleOpenURL(url) }
+        }) {
+            LocalDocumentImportPicker(
+                allowedContentTypes: {
+                    switch shelfImportScope {
+                    case .books: return LocalBook.importTypes
+                    case .sources: return [.json, .javaScript, SourceExportBuilder.xbsType]
+                    case .all: return LocalBook.importTypes + [.javaScript, SourceExportBuilder.xbsType]
+                    }
+                }(),
+                allowsMultipleSelection: true,
+                onPick: { result in
+                    switch result {
+                    case .success(let urls): pickedDocuments = urls
+                    case .failure(let error): appState.showToast(String(localized: "文件选择失败：\(error.localizedDescription)"))
+                    }
+                    showsDocumentImport = false
+                }, onCancel: { showsDocumentImport = false })
+        }
+        .sheet(isPresented: $showsWiFiTransfer) {
+            LocalWiFiTransferSheet(
+                initialTab: .book,
+                localLibrary: localBookLibrary
+            )
+        }
+        .alert("本地书籍", isPresented: Binding(get: { localBookLibrary.errorMessage != nil }, set: { if !$0 { localBookLibrary.errorMessage = nil } })) {
+            Button("确定", role: .cancel) { localBookLibrary.errorMessage = nil }
+        } message: { Text(localBookLibrary.errorMessage ?? "") }
     }
-    .sourceScriptToastHost(container.sourceScriptToastCenter)
-    .fullScreenCover(item: $historyLocalReader, onDismiss: { historyRefreshRevision += 1 }) { presentation in
-        localReader(for: presentation)
-    }
-    .fullScreenCover(isPresented: $readAloudSession.isFullPlayerPresented) {
-        AudioBookPlayerModalView(sessionStore: readAloudSession)
-            .environmentObject(container)
-    }
-    .fullScreenCover(isPresented: $audioBookSession.isFullPlayerPresented) {
-        if let activeAudioVM = audioBookSession.activeViewModel {
-            CompatibleNavigationRoot {
-                AudioBookPlayerView(viewModel: activeAudioVM)
+
+    /// Dialogs plus the full-screen player covers and the source-script toast host.
+    private var rootModalHosts: some View {
+        rootDialogs
+        .task {
+            await localBookLibrary.load()
+            #if DEBUG
+            if isUITesting && ProcessInfo.processInfo.arguments.contains("-ui-test-local-reading-fixture") {
+                do { try await AppSkinLocalReadingFixture.seed(into: localBookLibrary) }
+                catch { localBookLibrary.errorMessage = "本地阅读测试数据加载失败：\(error.localizedDescription)" }
             }
-            .environmentObject(container)
+            #endif
+            openPendingSpotlightItem()
+            scheduleSpotlightReindex()
+        }
+        .sourceScriptToastHost(container.sourceScriptToastCenter)
+        .fullScreenCover(item: $historyLocalReader, onDismiss: { historyRefreshRevision += 1 }) { presentation in
+            localReader(for: presentation)
+        }
+        .fullScreenCover(isPresented: $readAloudSession.isFullPlayerPresented) {
+            AudioBookPlayerModalView(sessionStore: readAloudSession)
+                .environmentObject(container)
+        }
+        .fullScreenCover(isPresented: $audioBookSession.isFullPlayerPresented) {
+            if let activeAudioVM = audioBookSession.activeViewModel {
+                CompatibleNavigationRoot {
+                    AudioBookPlayerView(viewModel: activeAudioVM)
+                }
+                .environmentObject(container)
+            }
         }
     }
-    .task {
-            guard !didBootstrap else { return }
-            didBootstrap = true
-            defer {
-                didCompleteBootstrap = true
-                sharedSources.enable()
-                processExternalSourceFilesIfNeeded()
-                #if DEBUG && targetEnvironment(simulator)
-                if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue") {
-                    exerciseExternalSourceQueueFixture()
-                }
-                #endif
-                openPendingSpotlightItem()
-                scheduleStartupAutoResumeIfNeeded()
-                scheduleSpotlightReindex()
-            }
-            if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-reset-navigation") {
-                // Background/foreground UI cases persist SceneStorage independently
-                // of their isolated databases. Only those fixtures request a reset.
-                rootNavigationPathSnapshot = ""
-            } else {
-                navigationCoordinator.restorePath(from: rootNavigationPathSnapshot)
-            }
-            // 进度修复要扫一遍全部进度行；和首次读书架同时跑，书架不用等它。
-            // 修复通常为 0（只修旧版本留下的坏数据），真修了再重读一次书架。
-            let sanitizeUseCase = container.sanitizeReadingDataUseCase
-            async let repairs = isUITesting ? 0 : sanitizeUseCase.executeCriticalProgressRepairs()
-            await bookshelfViewModel.load()
-            let criticalProgressRepairCount = await repairs
-            if criticalProgressRepairCount > 0 {
-                await bookshelfViewModel.load()
-            }
-            // 对标安卓 SearchViewModel.init：从书架加载匹配键集合
-            searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
-            if isUITesting {
-                if usesDiscoverUITestFixture {
-                    await loadDiscoverUITestFixture()
-                }
-                if usesReadingUITestFixture {
-                    await loadReadingUITestFixture()
-                    #if DEBUG
-                    let args = ProcessInfo.processInfo.arguments
-                    if let index = args.firstIndex(of: "-ui-test-feedback-shelf-count"), index + 1 < args.count,
-                       let count = Int(args[index + 1]), (1...40).contains(count) {
-                        do {
-                            try await C15ReadingFlowFixture.seedFeedbackShelf(count: count, repository: container.progressRepository)
-                            await bookshelfViewModel.load()
-                        } catch { appState.showToast(String(localized: "反馈测试书架加载失败")) }
+
+    /// Modal hosts plus the one-time bootstrap task.
+    private var rootBootstrapTask: some View {
+        rootModalHosts
+        .task {
+                guard !didBootstrap else { return }
+                didBootstrap = true
+                defer {
+                    didCompleteBootstrap = true
+                    sharedSources.enable()
+                    processExternalSourceFilesIfNeeded()
+                    #if DEBUG && targetEnvironment(simulator)
+                    if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue") {
+                        exerciseExternalSourceQueueFixture()
                     }
                     #endif
+                    openPendingSpotlightItem()
+                    scheduleStartupAutoResumeIfNeeded()
+                    scheduleSpotlightReindex()
                 }
-                if usesComicUITestFixture {
-                    await loadComicUITestFixture()
+                if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-reset-navigation") {
+                    // Background/foreground UI cases persist SceneStorage independently
+                    // of their isolated databases. Only those fixtures request a reset.
+                    rootNavigationPathSnapshot = ""
+                } else {
+                    navigationCoordinator.restorePath(from: rootNavigationPathSnapshot)
                 }
-                if usesAliceHouseToastUITestFixture {
-                    await loadAliceHouseToastUITestFixture()
+                // 进度修复要扫一遍全部进度行；和首次读书架同时跑，书架不用等它。
+                // 修复通常为 0（只修旧版本留下的坏数据），真修了再重读一次书架。
+                let sanitizeUseCase = container.sanitizeReadingDataUseCase
+                async let repairs = isUITesting ? 0 : sanitizeUseCase.executeCriticalProgressRepairs()
+                await bookshelfViewModel.load()
+                let criticalProgressRepairCount = await repairs
+                if criticalProgressRepairCount > 0 {
+                    await bookshelfViewModel.load()
                 }
-                searchViewModel.loadHistories()
-                return
+                // 对标安卓 SearchViewModel.init：从书架加载匹配键集合
+                searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
+                if isUITesting {
+                    if usesDiscoverUITestFixture {
+                        await loadDiscoverUITestFixture()
+                    }
+                    if usesReadingUITestFixture {
+                        await loadReadingUITestFixture()
+                        #if DEBUG
+                        let args = ProcessInfo.processInfo.arguments
+                        if let index = args.firstIndex(of: "-ui-test-feedback-shelf-count"), index + 1 < args.count,
+                           let count = Int(args[index + 1]), (1...40).contains(count) {
+                            do {
+                                try await C15ReadingFlowFixture.seedFeedbackShelf(count: count, repository: container.progressRepository)
+                                await bookshelfViewModel.load()
+                            } catch { appState.showToast(String(localized: "反馈测试书架加载失败")) }
+                        }
+                        #endif
+                    }
+                    if usesComicUITestFixture {
+                        await loadComicUITestFixture()
+                    }
+                    if usesAliceHouseToastUITestFixture {
+                        await loadAliceHouseToastUITestFixture()
+                    }
+                    searchViewModel.loadHistories()
+                    return
+                }
+                Task { [weak container] in
+                    guard let container else { return }
+                    #if !SELF_SIGNED_FULL_ACCESS
+                    do {
+                        // 真装了示例书时 PromoteBookToBookshelfUseCase 会发 bookshelfDidChange 触发重载；
+                        // 已装过时什么都没变，不再无条件重载（冷启动多出一次全量加载）。
+                        try await container.builtinSampleBooks.installIfNeeded()
+                    } catch {
+                        container.logger.log("builtin samples failed: \(error.localizedDescription)", category: "bookshelf")
+                        appState.showToast(String(localized: "示例书籍安装失败，不影响导入和阅读其他书籍"))
+                    }
+                    #endif
+                    searchViewModel.loadHistories()
+                }
+                Task { [weak container] in
+                    guard let container else { return }
+                    let cleanupReport = await container.sanitizeReadingDataUseCase.execute()
+                    let combinedReport = ReadingDataCleanupReport(
+                        repairedProgressCount: cleanupReport.repairedProgressCount + criticalProgressRepairCount,
+                        repairedCacheCount: cleanupReport.repairedCacheCount,
+                        removedCacheCount: cleanupReport.removedCacheCount
+                    )
+                    guard let message = combinedReport.toastMessage else { return }
+                    await MainActor.run {
+                        appState.showToast(message)
+                    }
+                }
             }
-            Task { [weak container] in
-                guard let container else { return }
-                #if !SELF_SIGNED_FULL_ACCESS
-                do {
-                    // 真装了示例书时 PromoteBookToBookshelfUseCase 会发 bookshelfDidChange 触发重载；
-                    // 已装过时什么都没变，不再无条件重载（冷启动多出一次全量加载）。
-                    try await container.builtinSampleBooks.installIfNeeded()
-                } catch {
-                    container.logger.log("builtin samples failed: \(error.localizedDescription)", category: "bookshelf")
-                    appState.showToast(String(localized: "示例书籍安装失败，不影响导入和阅读其他书籍"))
-                }
-                #endif
-                searchViewModel.loadHistories()
-            }
-            Task { [weak container] in
-                guard let container else { return }
-                let cleanupReport = await container.sanitizeReadingDataUseCase.execute()
-                let combinedReport = ReadingDataCleanupReport(
-                    repairedProgressCount: cleanupReport.repairedProgressCount + criticalProgressRepairCount,
-                    repairedCacheCount: cleanupReport.repairedCacheCount,
-                    removedCacheCount: cleanupReport.removedCacheCount
-                )
-                guard let message = combinedReport.toastMessage else { return }
-                await MainActor.run {
-                    appState.showToast(message)
-                }
-            }
-        }
+    }
+
+    /// Bootstrap stage plus the home, navigation and shelf observers.
+    private var rootObservers: some View {
+        rootBootstrapTask
         .onChangeCompat(of: homeMode) { mode in
             AppHaptics.selection()
             if mode == .bookshelf {
@@ -874,6 +896,11 @@ struct RootView: View {
         .onChangeCompat(of: bookshelfViewModel.booksRevision) { _ in
             scheduleSpotlightReindex()
         }
+    }
+
+    /// Root observers plus notification and transient toast handlers.
+    private var rootNotificationObservers: some View {
+        rootObservers
         .onChangeCompat(of: localBookLibrary.books) { _ in
             scheduleSpotlightReindex()
         }
@@ -913,6 +940,11 @@ struct RootView: View {
         .pageLifecycleLog("RootView") {
             "mode=\(homeMode.rawValue) books=\(bookshelfViewModel.books.count) sources=\(discoverViewModel.sources.count)"
         }
+    }
+
+    /// Notification handlers plus application-level event observers.
+    private var rootEventObservers: some View {
+        rootNotificationObservers
         // ★ t7: 接收 JSRuntime 发出的禁用/删除书源通知，执行实际数据库操作
         .onReceive(NotificationCenter.default.publisher(for: .legadoDisableSourceRequested)) { notification in
             appState.handleSourceMutationNotification(
@@ -957,6 +989,10 @@ struct RootView: View {
             guard let url = notification.object as? URL else { return }
             handleOpenURL(url)
         }
+    }
+
+    var body: some View {
+        rootEventObservers
         .environment(\.appSkin, skinStore.skin)
         .environment(\.appTheme, skinStore.theme)
         // Observe the selected theme here so controls update without relaunching.
