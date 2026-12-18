@@ -65,6 +65,15 @@ struct MeTabView: View {
                 settingsRow(title: String(localized: "阅读统计"), destination: .readingStats)
             }
 
+            Section {
+                settingsRow(title: String(localized: "iCloud 同步"), destination: .iCloudSync)
+                    .accessibilityIdentifier("settings.icloudSync")
+            } header: {
+                Text("数据与同步")
+            } footer: {
+                Text("在登录同一 iCloud 账号的设备间同步阅读进度与划线笔记。此功能需要当前安装方式保留 iCloud 权限。")
+            }
+
             Section("书架与搜索") {
                 Picker("书架排序方式", selection: $sortTypeRaw) {
                     ForEach(BookshelfSortMode.allCases) { mode in
@@ -194,6 +203,8 @@ struct MeTabView: View {
                 #else
                 CloudBackupPage(viewModel: viewModel, localLibrary: localLibrary)
                 #endif
+            case .iCloudSync:
+                ICloudSyncSettingsPage()
             case .about:
                 AboutPage()
             case .readingStats:

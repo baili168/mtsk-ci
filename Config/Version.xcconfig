@@ -3,5 +3,15 @@
 MARKETING_VERSION = 1.0.8
 CURRENT_PROJECT_VERSION = 39
 
+// iCloud identity used by the mtsk App Store/TestFlight builds. The unsigned
+// TrollStore package keeps bundle id com.baili.yy but reuses these same mtsk
+// entitlements in its binary, matching how the Plus package is installed.
+// Override in a git-ignored Config/ICloud.local.xcconfig; leave the container
+// empty to build without iCloud (the UI then reports it as unavailable).
+MTSK_ICLOUD_CONTAINER_ID = iCloud.com.mantou.mtsk
+MTSK_ICLOUD_TEAM_ID = W5DCNSYG76
+MTSK_ICLOUD_APPLICATION_IDENTIFIER = W5DCNSYG76.com.mantou.mtsk
+
 // Optional maintainer configuration. A public checkout can build without it.
 #include? "OfficialSpeech.local.xcconfig"
+#include? "ICloud.local.xcconfig"

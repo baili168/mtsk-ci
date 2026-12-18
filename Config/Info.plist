@@ -8,6 +8,8 @@
 	<string>$(MTSK_BUILD_REVISION)</string>
 	<key>MTSKTestFlightPro</key>
 	<string>$(MTSK_TESTFLIGHT_PRO)</string>
+	<key>MTSKICloudContainerIdentifier</key>
+	<string>$(MTSK_ICLOUD_CONTAINER_ID)</string>
 	<key>MTSKOfficialSpeechConfigurationURL</key>
 	<string>$(MTSK_OFFICIAL_SPEECH_CONFIG_URL)</string>
 	<key>CFBundleDevelopmentRegion</key>
