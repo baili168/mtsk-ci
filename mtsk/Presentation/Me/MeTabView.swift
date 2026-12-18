@@ -819,6 +819,9 @@ struct CloudBackupPage: View {
     @EnvironmentObject private var container: DependencyContainer
     @StateObject var viewModel: MeViewModel
     var localLibrary: LocalBookLibrary? = nil
+    /// Embedded below the local complete-backup page: expose only the advanced
+    /// category and WebDAV tools there, never a second full-backup surface.
+    var isAdvancedOnly = false
     @AppStorage("webdav.endpoint") private var webDAVEndpoint = ""
     @AppStorage("webdav.username") private var webDAVUsername = ""
     @AppStorage("webdav.autoSync") private var webDAVAutoSync = false
@@ -852,7 +855,7 @@ struct CloudBackupPage: View {
         backupList
         .appReadableListWidth()
         .inkScrollBackground()
-        .navigationTitle(PremiumBuildPolicy.current == .selfSigned ? "分类备份与 WebDAV" : "云备份")
+        .navigationTitle(isAdvancedOnly ? "分类备份与 WebDAV" : (PremiumBuildPolicy.current == .selfSigned ? "备份与恢复" : "云备份"))
         .navigationBarTitleDisplayMode(.inline)
         .hidesNavigationBarCompat(false)
         .disabled(isICloudWorking || restoringLibrary)
@@ -863,7 +866,7 @@ struct CloudBackupPage: View {
             webDAVPassword = WebDAVCredentialStore.password(for: webDAVEndpoint)
             Task {
                 await viewModel.loadSummary()
-                await viewModel.loadBookshelfExportItems()
+                if !isAdvancedOnly { await viewModel.loadBookshelfExportItems() }
                 await viewModel.performWebDAVAutoSyncIfNeeded(
                     configuration: webDAVConfiguration,
                     enabled: webDAVAutoSync,
@@ -958,12 +961,14 @@ struct CloudBackupPage: View {
 
     private var backupList: some View {
         List {
-            #if !SELF_SIGNED_FULL_ACCESS
-            ICloudBackupSection(controller: container.iCloudBackupController)
-                .disabled(viewModel.isSyncingBackup)
-            CloudReadingSyncSection()
-                .disabled(viewModel.isSyncingBackup)
-            #endif
+            if !isAdvancedOnly {
+                #if !SELF_SIGNED_FULL_ACCESS
+                ICloudBackupSection(controller: container.iCloudBackupController)
+                    .disabled(viewModel.isSyncingBackup)
+                CloudReadingSyncSection()
+                    .disabled(viewModel.isSyncingBackup)
+                #endif
+            }
             Section {
                 NavigationLink {
                     CloudBackupCategoryPage(
@@ -995,44 +1000,46 @@ struct CloudBackupPage: View {
             } header: {
                 Text("分类备份")
             } footer: {
-                Text("站点、书架和阅读足迹可分别导入或导出。导出文件可保存到 iCloud Drive。上方的整套备份可同时包含本地书籍。")
+                Text(isAdvancedOnly
+                     ? "站点、书架和阅读足迹可分别迁移；此处分类文件不包含本地书原件。完整备份请返回上一级。"
+                     : "站点、书架和阅读足迹可分别导入或导出。导出文件可保存到 iCloud Drive。上方的整套备份可同时包含本地书籍。")
             }
 
-            if let localLibrary {
+            if !isAdvancedOnly, let localLibrary {
                 LocalLibraryBackupSection(library: localLibrary, chooseArchive: { picker = .library }) {
                     viewModel.actionMessage = $0
                 }
             }
 
-            Section("备份操作") {
-                Button {
-                    Task {
-                        do {
-                            let artifact = try await viewModel.exportBackupData()
-                            exportDocument = BackupFileDocument(
-                                data: artifact.data,
-                                suggestedFilename: artifact.suggestedFilename
-                            )
-                            isExporterPresented = true
-                        } catch {
-                            handleExportError(error, prefix: String(localized: "备份生成失败"))
+            if !isAdvancedOnly {
+                Section("备份操作") {
+                    Button {
+                        Task {
+                            do {
+                                let artifact = try await viewModel.exportBackupData()
+                                exportDocument = BackupFileDocument(
+                                    data: artifact.data,
+                                    suggestedFilename: artifact.suggestedFilename
+                                )
+                                isExporterPresented = true
+                            } catch {
+                                handleExportError(error, prefix: String(localized: "备份生成失败"))
+                            }
                         }
+                    } label: {
+                        Label("导出备份到文件", systemImage: "square.and.arrow.up")
                     }
-                } label: {
-                    Label("导出备份到文件", systemImage: "square.and.arrow.up")
-                }
-                .disabled(viewModel.isSyncingBackup)
+                    .disabled(viewModel.isSyncingBackup)
 
-                Button {
-                    picker = .data
-                } label: {
-                    Label("从备份文件恢复", systemImage: "square.and.arrow.down")
+                    Button {
+                        picker = .data
+                    } label: {
+                        Label("从备份文件恢复", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(viewModel.isSyncingBackup)
                 }
-                .disabled(viewModel.isSyncingBackup)
-
+                bookshelfBatchExportSection
             }
-
-            bookshelfBatchExportSection
 
             Section {
                 TextField("WebDAV 地址", text: $webDAVEndpoint)
@@ -1084,9 +1091,9 @@ struct CloudBackupPage: View {
                 }
                 .disabled(viewModel.isRefreshingWebDAV || !webDAVConfigurationIsUsable)
             } header: {
-                Text("WebDAV（仅应用数据）")
+                Text("WebDAV")
             } footer: {
-                Text("上传的是应用数据快照，不包含 EPUB、PDF、TXT 原件；原书文件请使用上方本地书库 ZIP 单独迁移。地址填写到目录即可，密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务。")
+                Text("上传的是应用数据快照，不包含 EPUB、PDF、TXT 原件；原书文件请使用主备份选项或本地书库 ZIP 单独迁移。地址填写到目录即可，密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务。")
             }
 
             Section("云端备份") {

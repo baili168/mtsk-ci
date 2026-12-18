@@ -149,7 +149,7 @@ struct LocalBackupPage: View {
 
             Section {
                 NavigationLink("分类备份与 WebDAV") {
-                    CloudBackupPage(viewModel: backupViewModel(), localLibrary: container.localBookLibrary)
+                    CloudBackupPage(viewModel: backupViewModel(), isAdvancedOnly: true)
                 }
             } header: {
                 Text("高级")
