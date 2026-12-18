@@ -423,7 +423,8 @@ extension Database {
     }
 
     func commitSubscription(_ intent: SourceSubscriptionImport, alias: String, nativeKey: String,
-                            existing: StoredSource?, statements: [SQLiteStatement]) throws {
+                            existing: StoredSource?, statements: [SQLiteStatement],
+                            previous: SourceUpdateHistorySnapshot? = nil) throws {
         try withTransaction { db in
             try db.ensureSourceSubscriptions()
             let fileID: String, revision: String
@@ -467,6 +468,11 @@ extension Database {
                                         .integer(existing.source.enable == 0 ? 0 : 1)]).isEmpty else {
                     throw ReaderError.invalidSource("书源或订阅已变更，请重新预览。")
                 }
+            }
+            // 先落更新前的规则快照，再替换 sources 行；两者在同一事务内。
+            // 未变化路径不会带 previous，也不会调用到这里之外的历史写入。
+            if let previous {
+                try db.insertSourceUpdateHistory(previous)
             }
             for statement in statements { try db.execute(statement.sql, bindings: statement.bindings) }
             // An unbound native source with an identical display key may belong

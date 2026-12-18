@@ -55,6 +55,7 @@ enum SourceSubscriptionAction {
     case check(SourceSubscription)
     case changeAddress(SourceSubscription)
     case copyAddress(SourceSubscription)
+    case history(SourceSubscription)
     case rename(SourceSubscription, String?)
     case delete(SourceSubscription)
 }
@@ -235,6 +236,9 @@ struct SourceFeedList: View {
             Button { onAction(.copyAddress(feed)) } label: { Label("复制", systemImage: "doc.on.doc") }
                 .tint(.gray).disabled(busy)
                 .accessibilityIdentifier("source.subscription.copyAddress")
+            Button { onAction(.history(feed)) } label: { Label("历史", systemImage: "clock.arrow.circlepath") }
+                .tint(.orange).disabled(busy)
+                .accessibilityIdentifier("source.subscription.history")
             Button {
                 onAction(.rename(feed, feed.customName))
             } label: { Label("改名", systemImage: "pencil") }
@@ -418,6 +422,7 @@ private struct FeedSelectionPage: View {
     @State private var message: String?
     @State private var failure: String?
     @State private var showScanner = false
+    @State private var showsHistory = false
     @State private var confirmDetach = false
     @State private var operation: Task<Void, Never>?
     @State private var committing = false
@@ -512,6 +517,11 @@ private struct FeedSelectionPage: View {
         }
         .sheet(isPresented: $showScanner) {
             SourceQRScanner(onResult: { text in showScanner = false; useLink(text) }, onCancel: { showScanner = false })
+        }
+        .sheet(isPresented: $showsHistory) {
+            if let feed {
+                SourceUpdateHistorySheet(library: library, feed: feed)
+            }
         }
         .sheet(item: $additionsProposal) { proposal in
             SourceImportPreviewSheet(preview: proposal.batch.preview, isImporting: isAddingSources,
@@ -611,6 +621,11 @@ private struct FeedSelectionPage: View {
         Section {
             Button { check(feed) } label: { Label("检查更新", systemImage: "arrow.clockwise") }
                 .accessibilityIdentifier("source.feed.check")
+            if single {
+                Button { showsHistory = true } label: {
+                    Label("更新历史", systemImage: "clock.arrow.circlepath")
+                }.accessibilityIdentifier("source.feed.history")
+            }
             Button { editingAddress = true; update = nil; message = nil; failure = nil } label: {
                 Label(single ? "修改更新地址" : "修改整组更新地址", systemImage: "link")
             }.accessibilityIdentifier(single ? "source.feed.edit" : "source.feed.group.edit")

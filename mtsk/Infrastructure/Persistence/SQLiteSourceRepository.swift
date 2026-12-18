@@ -16,7 +16,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     // internal (not private): the execution index lives in
     // SQLiteSourceRepository+ExecutionIndex.swift and needs to reach these.
     let database: Database
-    private let fileStore: ChapterContentFileStore
+    // internal: SQLiteSourceRepository+History.swift removes invalidated content files.
+    let fileStore: ChapterContentFileStore
     private let operationGate: ChapterCacheOperationGate
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
@@ -201,13 +202,40 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         // PR-16/F2: 删行前按 source_id 收集正文文件路径(事务前快照), 事务后清理。
         let invalidatedFilePaths = try await contentFilePaths(aliases: invalidatedAliases)
         if let subscription {
+            let previous = try makeUpdateHistorySnapshot(existing: existing, subscription: subscription)
             try await database.commitSubscription(subscription, alias: storedSource.alias, nativeKey: nativeKey,
-                                                  existing: existing, statements: statements)
+                                                  existing: existing, statements: statements, previous: previous)
         } else {
             try await database.executeTransaction(statements)
         }
         removeInvalidatedContentFiles(invalidatedFilePaths)
         return existing == nil
+    }
+
+    /// 只有真正要写新规则（upsertLocked 只在变更时调用）才记录更新前快照。
+    private func makeUpdateHistorySnapshot(existing: StoredSource?,
+                                           subscription: SourceSubscriptionImport) throws -> SourceUpdateHistorySnapshot? {
+        guard let existing else { return nil }
+        let normalizedData = try encoder.encode(existing.normalized)
+        let reason: String
+        switch subscription {
+        case .refresh(let feed):
+            // 只写主机名，避免把带签名的完整订阅地址带进历史或日志。
+            reason = "订阅更新（\(feed.host)）"
+        case .subscribe:
+            reason = "导入并绑定更新地址"
+        case .addMissing:
+            reason = "从订阅补充书源"
+        }
+        return SourceUpdateHistorySnapshot(
+            sourceID: existing.alias,
+            sourceName: existing.source.sourceName,
+            rawJSON: existing.rawJSON,
+            normalizedJSON: String(decoding: normalizedData, as: UTF8.self),
+            ruleUpdatedAt: existing.updatedAt,
+            reason: reason,
+            kind: .update
+        )
     }
 
     /// PR-16/F2: 按 source_id 收集待失效源的正文文件路径(事务前快照)。
@@ -342,7 +370,11 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     func deleteSource(_ alias: String) async throws {
         guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
-        try await database.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)])
+        try await database.withTransaction { db in
+            // 历史与 sources 没有外键（INSERT OR REPLACE 的级联会误删历史），删除源时手动清理。
+            try db.execute("DELETE FROM source_update_history WHERE source_id = ?;", bindings: [.text(alias)])
+            try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)])
+        }
     }
 
     /// 仅按主键分块，在同一事务中删除。
@@ -356,6 +388,10 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         while start < unique.count {
             let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            statements.append(SQLiteStatement(
+                "DELETE FROM source_update_history WHERE source_id IN (\(placeholders));",
+                bindings: chunk.map(SQLiteValue.text)
+            ))
             statements.append(SQLiteStatement(
                 "DELETE FROM sources WHERE id IN (\(placeholders));",
                 bindings: chunk.map(SQLiteValue.text)
@@ -384,6 +420,7 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
                 try db.execute("UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
                                bindings: [.double(Date().timeIntervalSince1970), .text(source.id)])
             case .delete:
+                try db.execute("DELETE FROM source_update_history WHERE source_id = ?;", bindings: [.text(source.id)])
                 try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(source.id)])
             }
             return source.source.sourceName
@@ -690,7 +727,7 @@ struct SourceEnvelopeIdentity {
 /// PR-16/F1: 失效语句改为纯构造 —— 由 upsert 与 INSERT OR REPLACE 合并进
 /// 同一个 executeTransaction, 消除「删完旧行、还没换新规则」的可写入间隙
 /// (审计 P1: 该间隙内条件写会按旧 raw_json 判定通过并回写 stale 目录)。
-private func invalidateSourceCacheStatements(aliases: [String]) -> [SQLiteStatement] {
+func invalidateSourceCacheStatements(aliases: [String]) -> [SQLiteStatement] {
     var statements: [SQLiteStatement] = []
     for alias in Set(aliases) where !alias.isEmpty {
         statements.append(
