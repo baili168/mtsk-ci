@@ -73,16 +73,8 @@ final class ExternalDocumentShareUITests: XCTestCase {
                 let contextShare = labeled(["共享", "共享…", "分享", "分享…", "Share", "Share…", "Share..."])
                 XCTAssertTrue(contextShare.waitForExistence(timeout: 10), files.debugDescription)
                 contextShare.tap()
-                let share = labeled(["Share", "Share…", "Share...", "共享", "共享…", "分享", "分享…"])
-                let shareReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    share.exists && share.isEnabled && share.isHittable
-                }, object: nil)
-                // iOS 16.2 either opens the activity sheet directly (the context
-                // menu item itself carries the share action) or shows a second
-                // share row. Tap only when a distinct, enabled row exists.
-                if XCTWaiter.wait(for: [shareReady], timeout: 4) == .completed {
-                    share.tap()
-                }
+                // The context-menu item itself opens the activity sheet. Tapping a
+                // second, same-named row here would dismiss it.
                 guard chooseReaderFromFiles() else { return }
                 XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25), files.debugDescription)
                 let summary = app.staticTexts["source.import.preview.summary"].firstMatch

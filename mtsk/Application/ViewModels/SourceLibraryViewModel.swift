@@ -1253,6 +1253,9 @@ final class SourceLibraryViewModel: ObservableObject {
             presentImportReport(importReport)
             clearPendingImportPreview()
             await loadSources()
+            // A subscription review commits new members; refresh the flat feed
+            // rows so their member count and grouping match the library.
+            await reloadSubscriptions()
         } catch {
             logger.log("selected import failed", category: "source")
             presentFailure(presentableImportError(error))
