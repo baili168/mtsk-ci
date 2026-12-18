@@ -38,12 +38,14 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         let backToShelf = app.buttons["root.discover.back.button"].firstMatch
         XCTAssertTrue(backToShelf.waitForExistence(timeout: 15), app.debugDescription)
         backToShelf.tap()
-        // The shelf now shows one book only through the "continue reading" hero,
-        // so the row list intentionally has no duplicate for it.
-        let hero = app.buttons["bookshelf.continue"].firstMatch
-        XCTAssertTrue(hero.waitForExistence(timeout: 45), app.debugDescription)
-        XCTAssertTrue(hero.label.contains(title), hero.label)
-        hero.tap()
+        let shelfBook = app.buttons["bookshelf.item.\(title)"].firstMatch
+        XCTAssertTrue(shelfBook.waitForExistence(timeout: 45), app.debugDescription)
+        let latest = app.staticTexts["bookshelf.latest.\(title)"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            latest.exists && latest.label.contains(latestTitle) && !latest.label.contains("目录未加载")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 45), .completed, app.debugDescription)
+        shelfBook.tap()
         let canvas = app.descendants(matching: .any)["reader.canvas.left"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 30), app.debugDescription)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

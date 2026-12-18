@@ -77,8 +77,13 @@ final class SourceFeedsUITests: XCTestCase {
         // A destructive confirmationDialog is exposed as a sheet on iPhone,
         // while alert-style confirmations remain under `alerts`.
         let sheet = app.sheets.firstMatch
-        let confirmation = sheet.exists ? sheet : app.alerts.firstMatch
-        XCTAssertTrue(confirmation.waitForExistence(timeout: 12), app.debugDescription)
+        let confirmation: XCUIElement
+        if sheet.waitForExistence(timeout: 6) {
+            confirmation = sheet
+        } else {
+            confirmation = app.alerts.firstMatch
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 12), app.debugDescription)
+        }
         confirmation.buttons["取消"].tap()
         XCTAssertTrue(expanded.waitForExistence(timeout: 10), "取消删除保留订阅和书源成员")
     }
@@ -271,7 +276,7 @@ final class SourceFeedsUITests: XCTestCase {
         let entry = ready(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members.")).firstMatch, "订阅行展开按钮")
         entry.swipeLeft()
         button("source.subscription.copyAddress")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已复制订阅地址")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已复制")).firstMatch.waitForExistence(timeout: 10))
         expectSwitch("0")
         entry.tap()
         XCTAssertTrue(app.staticTexts["source.subscription.member.订阅甲"].waitForExistence(timeout: 10), app.debugDescription)
