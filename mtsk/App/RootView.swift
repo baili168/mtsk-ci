@@ -3117,3 +3117,8 @@ private struct RootSkinStateDiagnosticProbe: View {
     }
 }
 #endif
+
+// Shared deep-link notification (previously declared in the removed RSS reader page).
+extension Notification.Name {
+    static let mtskOpenAppDeepLink = Notification.Name("mtsk.openAppDeepLink")
+}
