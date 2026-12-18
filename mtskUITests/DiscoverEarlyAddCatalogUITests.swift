@@ -33,7 +33,9 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         back.tap()
         XCTAssertTrue(app.scrollViews["discover.scroll"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
 
-        let shelfMode = app.descendants(matching: .any)["home.mode.picker"].firstMatch.buttons["书架"]
+        // RootView now splits the header into multiple view stages; query the
+        // shelf button directly instead of assuming it lives under one container id.
+        let shelfMode = app.buttons["书架"].firstMatch
         XCTAssertTrue(shelfMode.waitForExistence(timeout: 15), app.debugDescription)
         shelfMode.tap()
         // The shelf now shows one book only through the "continue reading" hero,
