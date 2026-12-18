@@ -215,7 +215,6 @@ struct SourceFeedList: View {
                     .frame(minHeight: 34)
                     .accessibilityIdentifier("source.subscription.member.\(alias)")
                 }
-                SubscriptionAdditionsSection(library: library, feed: feed, busy: busy)
             }
         }
         .accessibilityElement(children: .contain)
@@ -236,9 +235,6 @@ struct SourceFeedList: View {
             Button { onAction(.copyAddress(feed)) } label: { Label("复制", systemImage: "doc.on.doc") }
                 .tint(.gray).disabled(busy)
                 .accessibilityIdentifier("source.subscription.copyAddress")
-            Button { onAction(.history(feed)) } label: { Label("历史", systemImage: "clock.arrow.circlepath") }
-                .tint(.orange).disabled(busy)
-                .accessibilityIdentifier("source.subscription.history")
             Button {
                 onAction(.rename(feed, feed.customName))
             } label: { Label("改名", systemImage: "pencil") }

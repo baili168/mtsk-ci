@@ -217,20 +217,6 @@ final class SourceFeedsUITests: XCTestCase {
         app.alerts.buttons["保存"].tap()
         let title = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.title.")).firstMatch
         wait({ title.exists && title.label == "My Feed" }, "保存订阅名称")
-        subscriptionRow.tap()
-        XCTAssertTrue(app.staticTexts["source.subscription.member.甲样例"].waitForExistence(timeout: 10))
-        let more = app.buttons["source.feed.additions"].firstMatch
-        if !more.exists || !more.isHittable { app.swipeUp() }
-        tap("source.feed.additions")
-        wait({ count.exists && count.label.contains("1 个关闭") }, "补源预览应保留发布方关闭设置")
-        XCTAssertTrue(app.staticTexts["source.import.preview.summary"].firstMatch.label.contains("共 1 个书源"))
-        tap("source.import.confirmSelected.button")
-        let member = app.staticTexts["source.subscription.member.乙样例"].firstMatch
-        XCTAssertTrue(member.waitForExistence(timeout: 15))
-        let toggle = app.switches["source.feed.member.enabled"].firstMatch
-        wait({ toggle.exists && toggle.value as? String == "0" }, "补充项应默认关闭")
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        wait({ toggle.isEnabled && toggle.value as? String == "1" }, "手动开启只影响该成员")
         subscriptionRow.swipeLeft()
         tap("source.subscription.rename")
         let resetName = app.alerts.textFields.firstMatch
