@@ -333,7 +333,7 @@ struct DrawerSidebar: View {
         case .selectBooks:
             return String(localized: "多选书籍")
         case .manageGroups:
-            return String(localized: "管理分组")
+            return String(localized: "新建或管理书架")
         case .announcement:
             return String(localized: "公告")
         case .about:

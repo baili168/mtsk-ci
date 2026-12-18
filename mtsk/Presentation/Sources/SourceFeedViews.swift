@@ -270,7 +270,7 @@ struct SourceFeedAddressSheet: View {
     var body: some View {
         CompatibleNavigationRoot {
             Form {
-                Section("当前订阅地址") {
+                Section {
                     Text(feed.address)
                         .font(.footnote.monospaced())
                         .textSelection(.enabled)
@@ -281,11 +281,13 @@ struct SourceFeedAddressSheet: View {
                     } label: {
                         Label("复制当前地址", systemImage: "doc.on.doc")
                     }.accessibilityIdentifier("source.feed.copyCurrentAddress")
+                } header: {
+                    Text("当前订阅地址")
                 } footer: {
                     Text("订阅包含 \(feed.members.count) 个已安装书源。更换后先保留现有关联，再检查新文件中的变化。")
                 }
 
-                Section("新订阅地址") {
+                Section {
                     TextField("输入新的 JSON/XBS 订阅链接", text: $address)
                         .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
@@ -314,6 +316,8 @@ struct SourceFeedAddressSheet: View {
                         .disabled(busy)
                         .accessibilityIdentifier("source.feed.binding.save")
                     }
+                } header: {
+                    Text("新订阅地址")
                 } footer: {
                     Text("匹配只按书源身份，不按显示名称。保存后会弹出导入预览，逐项选择本机未安装或规则有变化的书源；不会自动覆盖。")
                 }
@@ -663,12 +667,12 @@ private struct FeedSelectionPage: View {
                 Spacer()
                 Button("扫描二维码") { showScanner = true }
             }.buttonStyle(.borderless)
-            if let target = normalizedAddress, let bindingPreview {
-                Text("已唯一匹配 \(bindingPreview.count) 个书源").foregroundStyle(.secondary)
+            if let target = normalizedAddress, let preview = bindingPreview {
+                Text("已唯一匹配 \(preview.count) 个书源").foregroundStyle(.secondary)
                 Button("保存更新地址") {
                     let original = feed
                     perform(write: true) {
-                        try await library.bindSubscription(original, address: target, members: bindingPreview)
+                        try await library.bindSubscription(original, address: target, members: preview)
                         editingAddress = false
                         bindingPreview = nil
                         address = ""

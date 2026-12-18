@@ -220,6 +220,10 @@ struct RootView: View {
     #endif
     @StateObject private var localBookLibrary: LocalBookLibrary
     @State private var showsDocumentImport = false
+    /// The shelf header offers separate import entries; the picker narrows its
+    /// allowed types so "导入本地书籍" cannot silently pick a source file.
+    private enum ShelfImportScope { case all, books, sources }
+    @State private var shelfImportScope: ShelfImportScope = .all
     @State private var pickedDocuments: [URL] = []
     @State private var showsWiFiTransfer = false
     @State private var externalSourceFiles: [(url: URL, didAccess: Bool, kind: ExternalFileImportKind)] = []
@@ -656,10 +660,17 @@ struct RootView: View {
         // 等文件选择器完全收起再导航，避免书源预览与选择器竞争展示。
         let urls = pickedDocuments
         pickedDocuments = []
+        shelfImportScope = .all
         for url in urls { handleOpenURL(url) }
     }) {
         LocalDocumentImportPicker(
-            allowedContentTypes: LocalBook.importTypes + [.javaScript, SourceExportBuilder.xbsType],
+            allowedContentTypes: {
+                switch shelfImportScope {
+                case .books: return LocalBook.importTypes
+                case .sources: return [.json, .javaScript, SourceExportBuilder.xbsType]
+                case .all: return LocalBook.importTypes + [.javaScript, SourceExportBuilder.xbsType]
+                }
+            }(),
             allowsMultipleSelection: true,
             onPick: { result in
                 switch result {
@@ -1001,6 +1012,16 @@ struct RootView: View {
                             bookshelfDisplayModeRaw = (bookshelfDisplayMode == .cover ? BookshelfDisplayMode.list : .cover).rawValue
                         },
                         onImport: { showsDocumentImport = true },
+                        onNewShelf: { navigationCoordinator.present(.shelfGroups) },
+                        onManageShelf: { navigationCoordinator.present(.shelfGroups) },
+                        onImportLocalBooks: {
+                            shelfImportScope = .books
+                            showsDocumentImport = true
+                        },
+                        onImportSources: {
+                            shelfImportScope = .sources
+                            showsDocumentImport = true
+                        },
                         onCreateGroupAndMoveOnline: { bookID in
                             quickGroupMoveTarget = .online(bookID)
                         },

@@ -81,5 +81,6 @@ enum C15EarlyShelfFixture {
 enum C15EarlyShelfFixture {
     static let argument = "-ui-test-discover-early-shelf"
     static let sourceJSON = "{}"
+    static let categoryAction: [String: Any] = [:]
 }
 #endif

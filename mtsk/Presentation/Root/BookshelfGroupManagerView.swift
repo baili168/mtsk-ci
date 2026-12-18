@@ -55,7 +55,7 @@ struct BookshelfGroupManagerView: View {
 
             List {
                 Section {
-                    Text("点击右上角添加分组，或长按书籍选择「移动到分组」手动整理书架；删除自定义分组不会删除书籍，组内书籍会回到默认书架。")
+                    Text("点击右上角添加书架，或长按书籍选择「移动到分组」手动整理；默认书架显示尚未归入任何分组（以及从分组移回）的书籍。删除自定义分组不会删除书籍，组内书籍会回到默认书架。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)

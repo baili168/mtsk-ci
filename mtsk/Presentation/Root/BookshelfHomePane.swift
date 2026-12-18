@@ -168,6 +168,11 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     var onToast: ((String) -> Void)? = nil
     var onToggleDisplayMode: (() -> Void)? = nil
     var onImport: (() -> Void)? = nil
+    /// Masthead header actions: create/manage a shelf and import either kind of file.
+    var onNewShelf: (() -> Void)? = nil
+    var onManageShelf: (() -> Void)? = nil
+    var onImportLocalBooks: (() -> Void)? = nil
+    var onImportSources: (() -> Void)? = nil
     var onCreateGroupAndMoveOnline: ((String) -> Void)? = nil
     var onCreateGroupAndMoveLocal: ((String) -> Void)? = nil
     /// 第三个参数非空时：详情页是从书架阅读器里的「换源」推进来的，换源成功把结果交回这里，
@@ -226,6 +231,19 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             pinned: pinnedBookIDs,
             validGroupIDs: validGroupIDs
         )
+    }
+
+    /// The masthead's "continue reading" card. Every shelf can have one; it is
+    /// hidden while selecting or when the shelf has no online books.
+    private var mastheadHeroBook: BookshelfItemViewData? {
+        guard ShelfCoverAppearanceKind.active.headerStyle == .masthead, !isEditing else { return nil }
+        return filteredBooks.first
+    }
+
+    /// Rows below the hero, without repeating the hero book itself.
+    private var browseBooks: [BookshelfItemViewData] {
+        guard let hero = mastheadHeroBook else { return filteredBooks }
+        return filteredBooks.filter { $0.bookID != hero.bookID }
     }
 
     private var selectedBookCount: Int { selectedOnlineBookIDs.count + selectedLocalBookIDs.count }
@@ -687,12 +705,12 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     /// 灯下书架页头：最近一本书的封面铺满做「继续阅读」大卡，下面是书架名 + 本数 + 切换。
     private var dengxiaShelfHeader: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if selectedShelf == .primary, !isEditing, let item = filteredBooks.first {
+            if !isEditing, let item = filteredBooks.first {
                 Button { openReader(item) } label: {
                     DengxiaHeroCard(
                         sourceID: item.sourceID, coverURL: item.coverURL, localPath: item.localCoverPath,
                         title: item.title, author: item.author,
-                        kicker: Self.dengxiaKicker(item),
+                        kicker: Self.dengxiaKicker(item, isShelfScoped: selectedShelf != .primary),
                         subtitle: item.chapterTitle.isEmpty ? item.progressText : item.chapterTitle,
                         progress: Self.dengxiaProgress(item),
                         buttonTitle: isAudioBook(item) ? String(localized: "接着听") : String(localized: "接着读")
@@ -710,18 +728,39 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                     count: String(localized: "\(filteredBooks.count + filteredLocalBooks.count) 本")
                 )
                 Spacer(minLength: 8)
-                if let onImport {
-                    Button(action: onImport) {
-                        Image(systemName: "plus")
+                Menu {
+                    if let onNewShelf {
+                        Button { onNewShelf() } label: { Label("新建书架", systemImage: "plus.rectangle.on.folder") }
+                    }
+                    if let onImportLocalBooks {
+                        Button { onImportLocalBooks() } label: { Label("导入本地书籍…", systemImage: "book") }
+                    }
+                    if let onImportSources {
+                        Button { onImportSources() } label: { Label("导入书源…", systemImage: "link") }
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .regular))
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(InkPaper.surface.opacity(0.6)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("新建书架或导入")
+                .accessibilityIdentifier("root.siteManager.button")
+                if let onManageShelf {
+                    Menu {
+                        Button { onManageShelf() } label: { Label("管理当前书架", systemImage: "slider.horizontal.3") }
+                    } label: {
+                        Image(systemName: "ellipsis")
                             .font(.system(size: 15, weight: .regular))
                             .frame(width: 34, height: 34)
                             .background(Circle().fill(InkPaper.surface.opacity(0.6)))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityLabel("导入书籍或书源")
-                    .accessibilityIdentifier("root.siteManager.button")
+                    .accessibilityLabel("管理当前书架")
+                    .accessibilityIdentifier("bookshelf.shelf.menu")
                 }
                 if !isEditing, !filteredBooks.isEmpty || !filteredLocalBooks.isEmpty {
                     Button { isEditing = true } label: {
@@ -759,13 +798,14 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     }
 
     /// 大卡小标题：「继续阅读 · 2 小时前」。
-    static func dengxiaKicker(_ item: BookshelfItemViewData) -> String {
+    static func dengxiaKicker(_ item: BookshelfItemViewData, isShelfScoped: Bool = false) -> String {
+        let lead = isShelfScoped ? String(localized: "本架最近阅读") : String(localized: "继续阅读")
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = .autoupdatingCurrent
         formatter.unitsStyle = .full
         let interval = item.updatedAt.timeIntervalSinceNow
-        guard interval < -60 else { return String(localized: "继续阅读 · 刚刚") }
-        return String(localized: "继续阅读 · \(formatter.localizedString(fromTimeInterval: interval))")
+        guard interval < -60 else { return String(localized: "\(lead) · 刚刚") }
+        return String(localized: "\(lead) · \(formatter.localizedString(fromTimeInterval: interval))")
     }
 
     /// 阅读进度：当前章序 / 已知章数；不知道章数时不画进度线。
@@ -816,7 +856,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     private func listView(focused: BlackHoleShelfBook.ID?) -> some View {
         if ShelfListAppearanceKind.active.usesInkLayout {
             LazyVGrid(columns: listColumns, alignment: .leading, spacing: 0) {
-                ForEach(Array(filteredBooks.enumerated()), id: \.element.id) { index, item in
+                ForEach(Array(browseBooks.enumerated()), id: \.element.id) { index, item in
                     listItem(item, focused: focused == .online(item.bookID))
                         .inkStaggeredAppear(index: index, enabled: AppSkinBehavior.active.staggeredShelfAppear && !hasRevealedRows)
                 }
@@ -833,7 +873,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             }
         } else {
             LazyVGrid(columns: listColumns, alignment: .leading, spacing: 0) {
-                ForEach(filteredBooks) { item in
+                ForEach(browseBooks) { item in
                     listItem(item, focused: focused == .online(item.bookID))
                 }
             }
@@ -847,11 +887,11 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         let fullColor = ShelfCoverAppearanceKind.active.usesFullColorCoverGrid
         return BookshelfCoverGrid(viewportWidth: viewportWidth) { preset in
             if fullColor {
-                ForEach(filteredBooks) { item in
+                ForEach(browseBooks) { item in
                     dengxiaCoverItem(item, preset: preset, focused: focused == .online(item.bookID))
                 }
             } else {
-                ForEach(Array(filteredBooks.enumerated()), id: \.element.id) { index, item in
+                ForEach(Array(browseBooks.enumerated()), id: \.element.id) { index, item in
                     coverItem(item)
                         .inkStaggeredAppear(index: index, enabled: AppSkinBehavior.active.staggeredShelfAppear && !hasRevealedRows)
                 }
