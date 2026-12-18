@@ -139,6 +139,15 @@ enum XBSMediaContent {
         return url
     }
 
+    /// 视频正文里能直接交给 AVPlayer 的媒体地址。带签名参数的 `.m3u8?...` 也算。
+    static func isMediaURL(_ string: String) -> Bool {
+        guard let url = playableURL(string) else { return false }
+        switch url.pathExtension.lowercased() {
+        case "m3u8", "mpd", "mp4": return true
+        default: return false
+        }
+    }
+
     // MARK: - 工具
 
     private static let urlAllowed: CharacterSet = {

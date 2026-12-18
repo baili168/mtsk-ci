@@ -336,7 +336,7 @@ final class XBSWebViewSession: NSObject, WKNavigationDelegate, WKScriptMessageHa
         timers.forEach { $0.cancel() }
         timers.removeAll()
         webView.navigationDelegate = nil
-        if options.sourceRegex != nil {
+        if options.sourceRegex != nil, !(options.scriptAfterSniffMiss && options.script != nil) {
             finish(.failure(XBSWebViewError.sniffMissed))
             return
         }
@@ -353,10 +353,10 @@ final class XBSWebViewSession: NSObject, WKNavigationDelegate, WKScriptMessageHa
     }
 
     private func finish(matchedURL url: String) {
-        finish(.success(Data(url.utf8)))
+        finish(.success(Data(url.utf8)), isSniffMatch: true)
     }
 
-    private func finish(_ result: Result<Data, Error>) {
+    private func finish(_ result: Result<Data, Error>, isSniffMatch: Bool = false) {
         guard !finished else { return }
         finished = true
         timers.forEach { $0.cancel() }
@@ -365,7 +365,9 @@ final class XBSWebViewSession: NSObject, WKNavigationDelegate, WKScriptMessageHa
         webView?.stopLoading()
         let continuation = continuation
         self.continuation = nil
-        continuation?.resume(with: result.map { XBSWebViewResponse(data: $0, finalURL: finalURL) })
+        continuation?.resume(with: result.map {
+            XBSWebViewResponse(data: $0, finalURL: finalURL, isSniffMatch: isSniffMatch)
+        })
     }
 
     // MARK: - 嗅探消息

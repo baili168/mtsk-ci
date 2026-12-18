@@ -15,11 +15,14 @@ import Foundation
 enum XBSKernelError: Error, Equatable, LocalizedError {
     case actionMissing(String)
     case chapterConfigurationMissing(site: String, action: String)
+    case mediaResolverFailed(pageURL: String, reason: String)
 
     var errorDescription: String? {
         switch self {
         case .actionMissing(let action): return "书源没有配置\(action)"
         case .chapterConfigurationMissing(let site, let action): return "站点(\(site))没有\(action)配置，请换源"
+        case .mediaResolverFailed(let pageURL, let reason):
+            return "视频播放页二次解析失败（\(pageURL)）：\(reason)"
         }
     }
 }
@@ -269,16 +272,39 @@ struct XBSKernelService: XBSKernelExecuting {
         let params = XBSParserParams(actionID: .chapterContent, queryInfo: info)
         let (output, report) = try await perform(config, source: source, normalized: normalized, params: params,
                                                  requestURL: inputURL, pageLimit: maxPageCount > 0 ? maxPageCount : nil)
-        let dict = output.value as? [String: Any] ?? [:]
+        var dict = output.value as? [String: Any] ?? [:]
         var raw = XBSKernelService.text(dict["content"]) ?? ""
         if source.sourceType == "comic" {
             raw = Self.comicContent(dict["content"] as? String ?? raw,
                                     baseURL: output.finalURL ?? inputURL, sourceURL: source.sourceUrl)
-        } else if source.sourceType == "video", raw.isEmpty {
+        } else if source.sourceType == "video" {
             // 视频源的 JSParser 不返回 content，而是把媒体地址放在 url/httpHeaders 键里
             // （对应原版 VideoReadPlayerCon.lpNetWorkDelegateQueryFinish: 直接消费结果字典的行为）。
             // 把整个结果字典 JSON 化后交出，ResolveVideoStreamUseCase 再经 XBSMediaContent.video() 解析。
-            if let url = dict["url"] as? String, !url.isEmpty {
+            // 若 url 是 iframe/player 页而不是媒体地址，按书源声明的 mediaResolver / webViewFollow
+            // 在同一 Cookie 分区里再加载一次，取最终媒体地址。
+            if let pageURL = dict["url"] as? String, !pageURL.isEmpty, !XBSMediaContent.isMediaURL(pageURL) {
+                let resolver = output.mediaResolver
+                    ?? XBSMediaResolverOptions.resolve(requestInfo: nil, config: config, source: source)
+                if let resolver {
+                    let headers: [String: String]
+                    if let configuredHeaders = config.setting("httpHeaders") {
+                        headers = XBSValue.headers(configuredHeaders.foundationValue)
+                    } else {
+                        headers = source.httpHeaders
+                    }
+                    dict["url"] = try await followMediaResolver(
+                        resolver,
+                        pageURL: pageURL,
+                        referer: inputURL,
+                        headers: headers,
+                        cookieOwnerKey: XBSSourcePartition.cookieKey(
+                            sourceUrl: normalized.sourceUrl, alias: normalized.alias
+                        )
+                    )
+                }
+            }
+            if raw.isEmpty, let url = dict["url"] as? String, !url.isEmpty {
                 raw = (JSONSerialization.isValidJSONObject(dict)
                     ? (try? JSONSerialization.data(withJSONObject: dict)).flatMap { String(data: $0, encoding: .utf8) }
                     : nil) ?? url
@@ -295,6 +321,48 @@ struct XBSKernelService: XBSKernelExecuting {
             finalURL: output.finalURL ?? inputURL
         )
         return (model, report)
+    }
+
+    /// 用现有 WebView 基础设施加载一次 player 页；只允许一层，失败必须报明确错误。
+    private func followMediaResolver(
+        _ options: XBSMediaResolverOptions,
+        pageURL: String,
+        referer: String,
+        headers: [String: String],
+        cookieOwnerKey: String
+    ) async throws -> String {
+        try Task.checkCancellation()
+        guard let webView = transport.webView else {
+            throw XBSKernelError.mediaResolverFailed(pageURL: pageURL, reason: "没有可用的 WebView")
+        }
+        let targetURL = XBSMediaResolver.resolvedURL(pageURL, base: referer)
+        var requestHeaders = headers
+        if !requestHeaders.keys.contains(where: { $0.caseInsensitiveCompare("Referer") == .orderedSame }),
+           let refererURL = URL(string: referer),
+           ["http", "https"].contains(refererURL.scheme?.lowercased() ?? "") {
+            requestHeaders["Referer"] = referer
+        }
+        let request = XBSWebViewRequest(
+            url: targetURL,
+            postFields: nil,
+            postCharset: "UTF-8",
+            headers: requestHeaders,
+            options: options.webViewOptions,
+            forbidCookie: false,
+            cookieOwnerKey: cookieOwnerKey
+        )
+        do {
+            let response = try await webView.load(request)
+            return try XBSMediaResolver.mediaURL(from: response, options: options, pageURL: targetURL)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            var reason = error.localizedDescription
+            if let urlError = error as? URLError, urlError.code == .timedOut {
+                reason = "WebView 加载超时"
+            }
+            throw XBSKernelError.mediaResolverFailed(pageURL: targetURL, reason: reason)
+        }
     }
 
     /// Distinguishes native, already formatted pages from old cached chapter output.

@@ -31,6 +31,8 @@ struct XBSActionOutput {
     let rawListNodes: Int
     let firstFieldError: XBSRuleErrorSample?
     let lastResponseText: String?
+    /// 本次请求从 `requestInfo` 返回字典里解析到的视频二次解析配置（若声明了）。
+    let mediaResolver: XBSMediaResolverOptions?
 
     init(
         value: Any,
@@ -38,7 +40,8 @@ struct XBSActionOutput {
         pages: Int,
         rawListNodes: Int = 0,
         firstFieldError: XBSRuleErrorSample? = nil,
-        lastResponseText: String? = nil
+        lastResponseText: String? = nil,
+        mediaResolver: XBSMediaResolverOptions? = nil
     ) {
         self.value = value
         self.finalURL = finalURL
@@ -46,6 +49,7 @@ struct XBSActionOutput {
         self.rawListNodes = rawListNodes
         self.firstFieldError = firstFieldError
         self.lastResponseText = lastResponseText
+        self.mediaResolver = mediaResolver
     }
 }
 
@@ -133,7 +137,8 @@ struct XBSActionPipeline {
                 pages: outcome.pages,
                 rawListNodes: snapshot.rawListNodes,
                 firstFieldError: snapshot.firstFieldError,
-                lastResponseText: snapshot.lastResponseText
+                lastResponseText: snapshot.lastResponseText,
+                mediaResolver: outcome.lastAttempt?.request.mediaResolver
             )
             return XBSActionOutcome(output: output, diagnostics: snapshot, invalidResponseReason: nil)
         } catch let error as XBSActionError {

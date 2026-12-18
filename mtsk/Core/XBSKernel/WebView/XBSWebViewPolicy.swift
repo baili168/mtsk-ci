@@ -30,6 +30,8 @@ protocol XBSWebViewLoading: Sendable {
 struct XBSWebViewResponse: Sendable, Equatable {
     let data: Data
     let finalURL: String
+    /// 数据来自 `sourceRegex` 嗅探命中（而不是 `webViewJs` / outerHTML 的执行结果）。
+    var isSniffMatch = false
 }
 
 enum XBSWebViewError: Error, Equatable, LocalizedError {

@@ -98,7 +98,8 @@ struct XBSWebViewOptions: Sendable, Equatable {
     var script: String?
     /// 秒。`webViewJsDelay` 是数字或字符串就取它的 floatValue，否则配了 `sourceRegex` 为 3、没配为 1。
     var scriptDelay: TimeInterval
-    /// 已去掉 `/…/` 包裹，不区分大小写。配了它就只认嗅探结果：没命中不执行 `webViewJs`，直接失败。
+    /// 已去掉 `/…/` 包裹，不区分大小写。配了它通常只认嗅探结果；`scriptAfterSniffMiss` 为真时
+    /// 没命中仍执行 `webViewJs` 收尾。
     var sourceRegex: String?
     /// 用嗅探池（子资源也过跳过名单、也参与嗅探）：`webViewSniff` 为真，或 `sourceRegex` 是非空字符串。
     var sniff: Bool
@@ -108,6 +109,8 @@ struct XBSWebViewOptions: Sendable, Equatable {
     var skipURLsUnless: [String]
     /// `WKContentRuleList` 的 JSON。没配是内置的拦图片和样式表；配成空串则不加。
     var contentRules: String?
+    /// 配了 `sourceRegex` 但嗅探未命中时，仍执行 `script` 收尾（视频二次解析用；默认保持原行为）。
+    var scriptAfterSniffMiss = false
 
     /// `LPWebView` 内置的内容规则。
     static let defaultContentRules = #"[{ "trigger": { "url-filter": ".*", "resource-type": ["image", "style-sheet"] }, "action": { "type": "block" } }]"#
@@ -138,6 +141,8 @@ struct XBSRequest: Sendable, Equatable {
     var webView: XBSWebViewOptions?
     /// 通道 1、2 将 HTTP 错误状态的响应体也交给解析器。默认通道按状态码重试。
     var acceptsHTTPErrorResponses = false
+    /// 视频正文动作可选的二次解析配置（`mediaResolver` / `webViewFollow`）；其它动作不使用。
+    var mediaResolver: XBSMediaResolverOptions? = nil
 
     /// 各动作的默认缓存时长（`_dicCacheTime`，§4.1）。
     static func defaultCacheTime(for actionID: XBSActionID) -> TimeInterval {
@@ -178,6 +183,7 @@ struct XBSRequest: Sendable, Equatable {
         let headers = layers.value("httpHeaders").map(XBSValue.headers) ?? [:]
         let createType = XBSValue.int(layers.value("requestCreateType")) ?? 0
         let webView = layers.webViewOptions()
+        let mediaResolver = layers.mediaResolverOptions()
         let httpPOST = isPOST && webView == nil
         let manualHTTP = httpPOST && createType > 0
         let contentType = headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value ?? ""
@@ -236,7 +242,8 @@ struct XBSRequest: Sendable, Equatable {
             cachePolicy: XBSCachePolicy(rawValue: XBSValue.int(layers.value("cachePolicy")) ?? 0) ?? .normal,
             sendsRawBody: manualHTTP,
             webView: webView,
-            acceptsHTTPErrorResponses: [1, 2].contains(XBSValue.int(layers.value("requestChannel")) ?? 0)
+            acceptsHTTPErrorResponses: [1, 2].contains(XBSValue.int(layers.value("requestChannel")) ?? 0),
+            mediaResolver: mediaResolver
         ))
     }
 }
@@ -263,6 +270,7 @@ private struct XBSRequestLayers {
     /// 有 `webView` 这个键就走 WebView，值是什么都一样：`LPNetWork` 只判断键在不在，
     /// 书源里大量写 `'webView': ''`，也有 `webView: retryCount > 0` 这种算出 false 的，照样走 WebView。
     /// 只配 `sourceRegex` 不配 `webView` 的仍是普通请求。
+    /// `mediaResolver` / `webViewFollow` 由 `mediaResolverOptions()` 单独解析，不改变外层 WebView 的选项。
     func webViewOptions() -> XBSWebViewOptions? {
         let present = requestInfo?["webView"] != nil || config.raw["webView"] != nil || config.moreKeys["webView"] != nil
             || source.raw["webView"] != nil
@@ -287,6 +295,11 @@ private struct XBSRequestLayers {
             skipURLsUnless: Self.urlList(value("webViewSkipUrlsUnless")),
             contentRules: Self.contentRules(value("webViewContentRules"))
         )
+    }
+
+    /// `mediaResolver` / `webViewFollow` 与请求参数走同一套分层顺序。
+    func mediaResolverOptions() -> XBSMediaResolverOptions? {
+        XBSMediaResolverOptions.resolve(requestInfo: requestInfo, config: config, source: source)
     }
 
     /// 数组取其中的字符串；字符串按 `\n` 切开。不去空白（原版用 `rangeOfString:` 原样比较），空项永远不命中，直接丢掉。
