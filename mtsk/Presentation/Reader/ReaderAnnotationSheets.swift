@@ -164,7 +164,7 @@ final class ReaderAnnotationController: ObservableObject {
                 await delete(id: id, bookID: bookID, repository: repository, onToast: onToast)
             }
 
-        case .configureRole, .lookupDictionary:
+        case .addBookmark, .configureRole, .lookupDictionary:
             break
         }
     }

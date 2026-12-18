@@ -50,6 +50,7 @@ actor Database {
     private static let bookAnnotationsMigrationID = "015_book_annotations"
     /// 阅读统计 PR2：只加新表，记每天每本书每种媒介的阅读秒数。
     private static let readingDailyStatsMigrationID = "016_reading_daily_stats"
+    private static let bookmarkAnchorMigrationID = "017_bookmark_anchor"
 
     private let dbPointer: OpaquePointer?
     private let unavailableMessage: String?
@@ -628,6 +629,21 @@ actor Database {
                     dbPointer: dbPointer
                 )
             }
+
+            // 多书签：旧表只按章保存一条；补锚点/备注列后同一章可保存多条独立书签。
+            if try migrationApplied(bookmarkAnchorMigrationID, dbPointer: dbPointer) == false {
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "chapter_index", definition: "INTEGER NOT NULL DEFAULT 0")
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "text_offset", definition: "INTEGER")
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "progress", definition: "REAL")
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "quote_text", definition: "TEXT NOT NULL DEFAULT ''")
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "prefix_context", definition: "TEXT NOT NULL DEFAULT ''")
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "suffix_context", definition: "TEXT NOT NULL DEFAULT ''")
+                try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "note_text", definition: "TEXT")
+                try execute(
+                    "INSERT INTO schema_migrations (id, applied_at) VALUES ('\(bookmarkAnchorMigrationID)', \(Date().timeIntervalSince1970));",
+                    dbPointer: dbPointer
+                )
+            }
         }
     }
 
@@ -1008,7 +1024,14 @@ actor Database {
                 book_title TEXT NOT NULL DEFAULT '',
                 chapter_url TEXT NOT NULL,
                 chapter_title TEXT NOT NULL DEFAULT '',
+                chapter_index INTEGER NOT NULL DEFAULT 0,
                 page_index INTEGER NOT NULL DEFAULT 0,
+                text_offset INTEGER,
+                progress REAL,
+                quote_text TEXT NOT NULL DEFAULT '',
+                prefix_context TEXT NOT NULL DEFAULT '',
+                suffix_context TEXT NOT NULL DEFAULT '',
+                note_text TEXT,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );

@@ -143,6 +143,8 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     private var selectionOverlay: ReaderSelectionOverlayController?
     private var activeSelection: ScrollSelectionState?
     private var cursorPanGesture: UIPanGestureRecognizer?
+    private var longPressGesture: UILongPressGestureRecognizer?
+    private var longPressSettingObserver: NSObjectProtocol?
     private var isDraggingCursor = false
     private var draggingLeftCursor = false
 
@@ -381,6 +383,17 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         setupTableView()
         setupSelectionOverlay()
         setupTapGesture()
+        longPressSettingObserver = ReaderLongPressSelectionPreference.observe { [weak self] enabled in
+            guard let self else { return }
+            self.longPressGesture?.isEnabled = enabled
+            if !enabled { self.clearSelection() }
+        }
+    }
+
+    deinit {
+        if let longPressSettingObserver {
+            NotificationCenter.default.removeObserver(longPressSettingObserver)
+        }
     }
 
     private func setupSelectionOverlay() {
@@ -415,7 +428,9 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.4
         longPress.delegate = self
+        longPress.isEnabled = ReaderLongPressSelectionPreference.isEnabled
         tableView.addGestureRecognizer(longPress)
+        self.longPressGesture = longPress
         tap.require(toFail: longPress)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCursorPan(_:)))
@@ -433,6 +448,9 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === longPressGesture {
+            return ReaderLongPressSelectionPreference.isEnabled
+        }
         if gestureRecognizer === cursorPanGesture {
             guard let overlay = selectionOverlay, overlay.isShowingCursors else { return false }
             let point = gestureRecognizer.location(in: view)
@@ -473,6 +491,10 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard ReaderLongPressSelectionPreference.isEnabled else {
+            gesture.isEnabled = false
+            return
+        }
         let pointInView = gesture.location(in: view)
         switch gesture.state {
         case .began:
@@ -661,7 +683,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             }
             scrollDelegate?.scrollContainer(self, didPerformAction: context)
 
-        case .readFromHere, .share, .writeNote, .deleteAnnotation:
+        case .readFromHere, .share, .writeNote, .addBookmark, .deleteAnnotation:
             clearSelection()
             scrollDelegate?.scrollContainer(self, didPerformAction: context)
         }

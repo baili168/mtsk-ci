@@ -77,6 +77,7 @@ struct MeTabView: View {
                     }
                 }
                 Toggle("启动后继续上次阅读", isOn: $autoRead)
+                    .accessibilityIdentifier("settings.bookshelf.autoRead")
                 Toggle("点击书封进入详情页", isOn: $tapCoverOpensDetail)
                     .accessibilityIdentifier("settings.bookshelf.tapDetail")
                 Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
@@ -630,8 +631,9 @@ private struct BookshelfSettingsPage: View {
                 Toggle("更新提醒", isOn: $notifyOnUpdate)
                     .onChange(of: notifyOnUpdate) { enabled in
                         if enabled { BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded() }
-                    }
+                }
                 Toggle("启动后继续上次阅读", isOn: $autoRead)
+                    .accessibilityIdentifier("settings.bookshelf.autoRead")
             } header: {
                 Text("书架界面")
             } footer: {

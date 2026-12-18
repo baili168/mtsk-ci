@@ -45,6 +45,10 @@ struct LocalBookReaderView: View {
     @State private var catalogSegment = 0
     @State private var catalogSearch = ""
     @State private var catalogChapters: [ChapterItem] = []
+    @State private var bookmarks: [BookmarkEntry] = []
+    @State private var bookmarkDraft: ReaderBookmarkDraft?
+    @State private var isBookmarked = false
+    @State private var currentPageText = ""
     @State private var brightness = Double(UIScreen.main.brightness)
     @State private var navigationRevision = 0
     @State private var visiblePage = 0
@@ -227,6 +231,9 @@ struct LocalBookReaderView: View {
                             nextTitle: usesPageControls ? "下一页" : "下一章")
                         ReaderBottomToolbar(items: [
                             .init(id: "catalog", title: "目录", assetName: "target_mulu", selectedAssetName: "target_mulu_hl", isSelected: false) { open(.contents) },
+                            .init(id: "bookmark", title: "书签",
+                                  assetName: isBookmarked ? "target_shoucang_hl" : "target_shoucang",
+                                  selectedAssetName: "target_shoucang_hl", isSelected: isBookmarked) { toggleBookmark() },
                             .init(id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl", isSelected: false) { open(.settings) }
                         ], accent: ReadingChromeStyle.accent, animation: AppMotion.panel(reduceMotion: reduceMotion))
                     }
@@ -327,6 +334,7 @@ struct LocalBookReaderView: View {
         .onAppear { catalogChapters = makeCatalogChapters() }
         .task(id: book.id) {
             await annotationController.load(bookID: annotationBookID, repository: container.bookAnnotationRepository)
+            await loadBookmarks()
         }
         .onChangeCompat(of: pdf != nil) { _ in catalogChapters = makeCatalogChapters() }
         .task(id: retryRevision) {
@@ -589,6 +597,17 @@ struct LocalBookReaderView: View {
                 appearanceMessage = "已复制到剪贴板"
             }
         }
+        .sheet(item: $bookmarkDraft) { draft in
+            ReaderBookmarkEditorSheet(
+                draft: draft,
+                onSave: { updated in
+                    Task { await saveBookmarkDraft(updated) }
+                },
+                onDelete: { id in
+                    Task { await deleteBookmark(id: id) }
+                }
+            )
+        }
         .alert("听书", isPresented: Binding(get: { speech.errorMessage != nil }, set: { if !$0 { speech.errorMessage = nil } })) {
             Button("确定", role: .cancel) { speech.errorMessage = nil }
         } message: { Text(speech.errorMessage ?? "") }
@@ -835,6 +854,23 @@ struct LocalBookReaderView: View {
             },
             annotations: annotationController.annotations,
             onSelectionAction: { context, chapterText in
+                if context.action == .addBookmark {
+                    let selection = context.selection
+                    let captured = BookAnnotationAnchorResolver.captureContext(in: chapterText, range: selection.range)
+                    bookmarkDraft = ReaderBookmarkController.makeDraft(
+                        bookID: annotationBookID,
+                        bookTitle: book.title,
+                        chapterURL: context.chapterURL,
+                        chapterTitle: context.chapterTitle,
+                        chapterIndex: selection.chapterIndex,
+                        pageIndex: visiblePage,
+                        textOffset: selection.range.location,
+                        quoteText: captured.quote.isEmpty ? selection.text : captured.quote,
+                        prefixContext: captured.prefix,
+                        suffixContext: captured.suffix
+                    )
+                    return
+                }
                 annotationController.handleSelectionAction(
                     context,
                     chapterText: chapterText,
@@ -889,12 +925,14 @@ struct LocalBookReaderView: View {
         let offset = selection.location.textOffset
         textOffset = offset
         currentPageUTF16Length = max(1, selection.location.pageText.utf16.count)
+        currentPageText = selection.location.pageText
         initialTextOffset = offset
         if let targetPath, let fragment = try? LocalBookFiles.resource(targetPath, in: root).fragment,
            let anchor = paging.chapters[chapter]?.anchors[fragment], offset <= anchor, anchor < offset + currentPageUTF16Length {
             self.targetPath = nil
         }
         progression = Double(selection.pageIndex) / Double(max(selection.totalPages - 1, 1))
+        syncBookmarkState()
     }
 
     private func restoredNativeOffset(in content: LocalBookPublicationChapter) -> Int {
@@ -958,6 +996,8 @@ struct LocalBookReaderView: View {
         progression = position.progression
         visiblePage = position.page
         visiblePageCount = position.totalPages
+        currentPageText = ""
+        syncBookmarkState()
     }
 
     private func openOriginal() {
@@ -1224,10 +1264,12 @@ struct LocalBookReaderView: View {
                 visibleChapterID: currentCatalogChapterID, bookID: LocalBookReadAloudSource.bookID(for: book),
                 sourceID: "", speech: speechSession.activeChapterPosition, followsSpeech: followsSpeech,
                 chapters: catalogChapters), cachedChapterIDs: Set(catalogChapters.map(\.id)),
-            bookmarks: [], showsBookmarks: false, isLoading: book.format == .pdf && pdf == nil,
+            bookmarks: bookmarks, showsBookmarks: book.format != .pdf,
+            isLoading: book.format == .pdf && pdf == nil,
             errorMessage: loadingError, continuationTitle: nil,
             isReversed: $catalogReversed, selectedSegment: $catalogSegment, searchText: $catalogSearch,
-            onClose: closePanel, onSelectChapter: selectCatalogChapter, onSelectBookmark: { _ in },
+            onClose: closePanel, onSelectChapter: selectCatalogChapter,
+            onSelectBookmark: { bookmark in jumpToBookmark(bookmark) },
             onRefresh: nil, onSwitchSource: nil,
             conversionMode: preferences.fanjianMode,
             annotations: annotationController.annotations,
@@ -1242,6 +1284,12 @@ struct LocalBookReaderView: View {
                         onToast: { _ in }
                     )
                 }
+            },
+            onDeleteBookmark: { bookmark in
+                Task { await deleteBookmark(id: bookmark.id) }
+            },
+            onEditBookmark: { bookmark in
+                bookmarkDraft = ReaderBookmarkController.makeDraft(from: bookmark)
             },
             onExportAnnotations: exportAnnotations)
         }
@@ -1295,6 +1343,171 @@ struct LocalBookReaderView: View {
         closePanel()
         setBars(false)
     }
+
+    private var currentBookmarkChapterURL: String {
+        if book.format == .pdf { return "pdf-page-\(chapter)" }
+        return book.chapters[safeLocal: chapter]?.path ?? ""
+    }
+
+    private func bookmarkMatches(
+        _ bookmark: BookmarkEntry,
+        chapterURL: String,
+        pageIndex: Int,
+        textOffset: Int?
+    ) -> Bool {
+        guard normalizedChapterURLMatchText(bookmark.chapterURL) == normalizedChapterURLMatchText(chapterURL) else {
+            return false
+        }
+        if let bookmarkOffset = bookmark.textOffset {
+            return bookmarkOffset == textOffset
+        }
+        return bookmark.pageIndex == max(0, pageIndex)
+    }
+
+    private func toggleBookmark() {
+        guard book.format != .pdf else {
+            annotationController.notify("PDF 暂不支持书签")
+            return
+        }
+        let bookID = annotationBookID
+        let chapterURL = currentBookmarkChapterURL
+        let chapterTitle = book.chapters[safeLocal: chapter]?.title ?? title
+        let pageIndex = visiblePage
+        let chapterIndex = chapter
+        let textOffset = usesOriginalEPUB ? nil : (textOffset ?? initialTextOffset)
+        let progress = usesOriginalEPUB ? progression : nil
+        let chapterText = paging.chapters[chapter]?.text ?? ""
+        let captured = BookmarkAnchorResolver.capture(
+            chapterText: chapterText,
+            textOffset: textOffset ?? 0,
+            quoteUTF16Length: currentPageText.utf16.count
+        )
+        let quoteText = captured.quote.isEmpty
+            ? String(currentPageText.prefix(64))
+            : captured.quote
+        let wasBookmarked = isBookmarked
+        isBookmarked.toggle()
+        Task {
+            do {
+                let entries = try await container.bookmarkRepository.fetch(bookID: bookID)
+                if let existing = entries.first(where: {
+                    bookmarkMatches($0, chapterURL: chapterURL, pageIndex: pageIndex, textOffset: textOffset)
+                }) {
+                    try await container.bookmarkRepository.remove(id: existing.id)
+                    await loadBookmarks()
+                    annotationController.notify("已移除书签")
+                } else {
+                    try await container.bookmarkRepository.save(
+                        ReaderBookmarkController.makeEntry(
+                            bookID: bookID,
+                            bookTitle: book.title,
+                            chapterURL: chapterURL,
+                            chapterTitle: chapterTitle,
+                            pageIndex: pageIndex,
+                            chapterIndex: chapterIndex,
+                            textOffset: textOffset,
+                            progress: progress,
+                            quoteText: quoteText,
+                            prefixContext: captured.prefix,
+                            suffixContext: captured.suffix
+                        )
+                    )
+                    await loadBookmarks()
+                    annotationController.notify("已添加书签")
+                }
+            } catch {
+                isBookmarked = wasBookmarked
+                annotationController.notify("书签保存失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func syncBookmarkState() {
+        guard book.format != .pdf else { return }
+        let chapterURL = currentBookmarkChapterURL
+        let pageIndex = visiblePage
+        let targetOffset = usesOriginalEPUB ? nil : (textOffset ?? initialTextOffset)
+        Task {
+            let entries = (try? await container.bookmarkRepository.fetch(bookID: annotationBookID)) ?? []
+            await MainActor.run {
+                guard visiblePage == pageIndex else { return }
+                bookmarks = entries
+                isBookmarked = entries.contains {
+                    bookmarkMatches($0, chapterURL: chapterURL, pageIndex: pageIndex, textOffset: targetOffset)
+                }
+            }
+        }
+    }
+
+    private func loadBookmarks() async {
+        guard book.format != .pdf else {
+            bookmarks = []
+            return
+        }
+        let entries = (try? await container.bookmarkRepository.fetch(bookID: annotationBookID)) ?? []
+        await MainActor.run {
+            bookmarks = entries
+            isBookmarked = entries.contains {
+                bookmarkMatches($0, chapterURL: currentBookmarkChapterURL, pageIndex: visiblePage, textOffset: textOffset)
+            }
+        }
+    }
+
+    private func saveBookmarkDraft(_ draft: ReaderBookmarkDraft) async {
+        do {
+            try await container.bookmarkRepository.save(draft.makeEntry())
+            await loadBookmarks()
+            annotationController.notify(draft.isExisting ? "书签已更新" : "已添加书签")
+        } catch {
+            annotationController.notify("书签保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func deleteBookmark(id: String) async {
+        do {
+            try await container.bookmarkRepository.remove(id: id)
+            await loadBookmarks()
+            annotationController.notify("已删除书签")
+        } catch {
+            annotationController.notify("书签删除失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func jumpToBookmark(_ bookmark: BookmarkEntry) {
+        guard book.format != .pdf else { return }
+        let targetIndex: Int
+        if let matched = book.chapters.firstIndex(where: {
+            $0.path == bookmark.chapterURL
+                || LocalBookFiles.documentPath($0.path) == LocalBookFiles.documentPath(bookmark.chapterURL)
+        }) {
+            targetIndex = matched
+        } else if (0..<book.chapters.count).contains(bookmark.chapterIndex) {
+            targetIndex = bookmark.chapterIndex
+        } else {
+            annotationController.notify("书签章节不存在")
+            return
+        }
+        followsSpeech = false
+        if usesOriginalEPUB {
+            goToChapter(targetIndex, path: bookmark.chapterURL)
+            progression = min(max(bookmark.progress ?? 0, 0), 1)
+            navigationRevision += 1
+        } else {
+            Task {
+                let transform = ReadAloudTextTransform(rawValue: preferences.fanjianMode) ?? .original
+                _ = await paging.prepareChapter(targetIndex, transform: transform, pdfDisplayMode: pdfDisplayMode)
+                let chapterText = paging.chapters[targetIndex]?.text ?? ""
+                let offset = BookmarkAnchorResolver.resolveOffset(for: bookmark, in: chapterText)
+                    ?? bookmark.textOffset
+                    ?? 0
+                goToChapter(targetIndex, offset: offset)
+            }
+        }
+        catalogSearch = ""
+        closePanel()
+        setBars(false)
+    }
+
     private func openChapterEditor() {
         Task {
             await library.saveProgress(id: book.id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset)
@@ -1460,6 +1673,7 @@ struct LocalBookReaderView: View {
         textOffset = usesOriginalEPUB ? nil : offset
         initialTextOffset = offset
         legacyProgress = nil
+        currentPageText = ""
         jumpToLastPage = lastPage; progression = 0; visiblePage = 0; visiblePageCount = 1
         navigationRevision += 1; webError = nil
         if usesOriginalEPUB { loadingError = nil }
@@ -1630,8 +1844,11 @@ private struct LocalPublicationStyle: Equatable {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
         let ink = "rgba(\(Int(r * 255)),\(Int(g * 255)),\(Int(b * 255)),\(a))"
+        let selectionCSS = ReaderLongPressSelectionPreference.isEnabled
+            ? ""
+            : ":where(body){-webkit-user-select:none!important;user-select:none!important;}"
         if preservesPublisherStyles {
-            css = ":where(html){color-scheme:\(theme.isDark ? "dark" : "light");}:where(body){color:\(ink);}"
+            css = ":where(html){color-scheme:\(theme.isDark ? "dark" : "light");}:where(body){color:\(ink);}\(selectionCSS)"
             return
         }
         let size = min(max(preferences.fontSize, 14), 32)
@@ -1653,6 +1870,7 @@ private struct LocalPublicationStyle: Equatable {
         p{margin:0 0 \(preferences.paragraphSpacing)px!important;text-indent:\(preferences.headIndentCharacters)em!important;}
         h1,h2,h3{text-align:\(preferences.titleAlignmentRaw == 1 ? "center" : (preferences.titleAlignmentRaw == 2 ? "right" : "left"))!important;color:\(ink)!important;font-family:\(family)!important;font-size:\(size + preferences.titleFontSizeOffset)px!important;line-height:\(font.lineHeight + preferences.titleLineSpacing)px!important;margin:0 0 \(preferences.titleParagraphSpacing)px!important;}
         img,svg{max-width:100%;}img{height:auto;}
+        \(selectionCSS)
         """
     }
 }
