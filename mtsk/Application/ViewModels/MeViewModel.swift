@@ -96,6 +96,8 @@ struct BackupPackage: Codable, Sendable {
     let bookData: BackupBookData?
     /// Local books have no online bookshelf progress row; iCloud carries their annotations separately.
     let localBookAnnotations: [BookAnnotationEntry]?
+    /// 完整备份的书源订阅；旧备份没有这一节，分类备份也不携带。
+    let subscriptions: [BackupSourceSubscription]?
 
     init(
         version: Int,
@@ -106,7 +108,8 @@ struct BackupPackage: Codable, Sendable {
         searchHistory: [String],
         settings: [BackupSettingRecord],
         bookData: BackupBookData? = nil,
-        localBookAnnotations: [BookAnnotationEntry]? = nil
+        localBookAnnotations: [BookAnnotationEntry]? = nil,
+        subscriptions: [BackupSourceSubscription]? = nil
     ) {
         self.version = version
         self.exportedAt = exportedAt
@@ -117,6 +120,7 @@ struct BackupPackage: Codable, Sendable {
         self.settings = settings
         self.bookData = bookData
         self.localBookAnnotations = localBookAnnotations
+        self.subscriptions = subscriptions
     }
 
     static func exportableProgressEntries(_ entries: [ReadingProgressEntry]) -> [ReadingProgressEntry] {
@@ -283,12 +287,26 @@ struct BackupPackage: Codable, Sendable {
         }
         let validatedLocalNotes = try BackupBookData(annotations: localNotes)
             .validated(bookIDs: Set(localNotes.map(\.bookID))).annotations
+        let validatedSubscriptions = try Self.validatedSubscriptions(subscriptions ?? [])
+        let sourceAliases = Set(validatedSources.map(\.alias))
+        for feed in validatedSubscriptions {
+            for file in feed.files {
+                for binding in file.bindings where !sourceAliases.contains(binding.alias) {
+                    throw ReaderError.storageFailure(
+                        String(localized: "备份中的订阅绑定引用了不存在的书源：\(binding.alias)")
+                    )
+                }
+            }
+        }
         switch category {
-        case .sources where !validatedProgress.isEmpty || !searchHistory.isEmpty || !settings.isEmpty || !(bookData?.isEmpty ?? true):
+        case .sources where !validatedProgress.isEmpty || !searchHistory.isEmpty || !settings.isEmpty
+            || !(bookData?.isEmpty ?? true) || !validatedSubscriptions.isEmpty:
             throw ReaderError.storageFailure(String(localized: "站点备份包含其他分类的数据。"))
-        case .bookshelf where !validatedSources.isEmpty || !validatedProgress.allSatisfy(\.isInBookshelf) || !searchHistory.isEmpty || !settings.isEmpty:
+        case .bookshelf where !validatedSources.isEmpty || !validatedProgress.allSatisfy(\.isInBookshelf)
+            || !searchHistory.isEmpty || !settings.isEmpty || !validatedSubscriptions.isEmpty:
             throw ReaderError.storageFailure(String(localized: "书架备份包含其他分类的数据。"))
-        case .readingHistory where !validatedSources.isEmpty || !validatedProgress.allSatisfy({ !$0.isInBookshelf }) || !settings.isEmpty:
+        case .readingHistory where !validatedSources.isEmpty || !validatedProgress.allSatisfy({ !$0.isInBookshelf })
+            || !settings.isEmpty || !validatedSubscriptions.isEmpty:
             throw ReaderError.storageFailure(String(localized: "阅读足迹备份包含其他分类的数据。"))
         default:
             break
@@ -303,7 +321,8 @@ struct BackupPackage: Codable, Sendable {
             searchHistory: validatedHistory,
             settings: validatedSettings,
             bookData: validatedBookData,
-            localBookAnnotations: validatedLocalNotes.isEmpty ? nil : validatedLocalNotes
+            localBookAnnotations: validatedLocalNotes.isEmpty ? nil : validatedLocalNotes,
+            subscriptions: validatedSubscriptions.isEmpty ? nil : validatedSubscriptions
         )
     }
 
@@ -372,6 +391,103 @@ struct BackupPackage: Codable, Sendable {
             return values.count <= maxStringArrayCount
         }
     }
+
+    /// 订阅是完整备份的新增可选节。旧备份解码为 nil，分类备份必须为空；
+    /// 结构不合法时整份备份拒绝恢复，不能只丢弃部分订阅。
+    private static func validatedSubscriptions(
+        _ input: [BackupSourceSubscription]
+    ) throws -> [BackupSourceSubscription] {
+        guard input.count <= BackupConstants.maxSubscriptionFeedCount else {
+            throw ReaderError.storageFailure(String(localized: "备份包含过多书源订阅。"))
+        }
+        var addresses = Set<String>()
+        var aliases = Set<String>()
+        var fileCount = 0
+        var bindingCount = 0
+        return try input.map { feed in
+            guard let address = SourceSubscription.address(for: feed.address),
+                  address.utf8.count <= BackupConstants.maxSubscriptionAddressBytes else {
+                throw ReaderError.storageFailure(String(localized: "备份包含无效的书源订阅地址。"))
+            }
+            guard addresses.insert(address).inserted else {
+                throw ReaderError.storageFailure(String(localized: "备份包含重复的书源订阅地址。"))
+            }
+            let kind = feed.kind.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !kind.isEmpty, kind.utf8.count <= BackupConstants.maxSubscriptionFieldBytes else {
+                throw ReaderError.storageFailure(String(localized: "备份包含无效的书源订阅类型。"))
+            }
+            guard !feed.files.isEmpty else {
+                throw ReaderError.storageFailure(String(localized: "备份中的书源订阅缺少文件。"))
+            }
+            var remoteKeys = Set<String>()
+            let files = try feed.files.map { file -> BackupSourceSubscription.File in
+                fileCount += 1
+                guard fileCount <= BackupConstants.maxSubscriptionFileCount else {
+                    throw ReaderError.storageFailure(String(localized: "备份包含过多书源订阅文件。"))
+                }
+                guard !file.remoteKey.isEmpty,
+                      file.remoteKey.utf8.count <= BackupConstants.maxSubscriptionFieldBytes,
+                      remoteKeys.insert(file.remoteKey).inserted else {
+                    throw ReaderError.storageFailure(String(localized: "备份包含无效或重复的书源订阅文件标识。"))
+                }
+                guard let fileAddress = SourceSubscription.address(for: file.address),
+                      fileAddress.utf8.count <= BackupConstants.maxSubscriptionAddressBytes else {
+                    throw ReaderError.storageFailure(String(localized: "备份包含无效的书源订阅文件地址。"))
+                }
+                let customName: String?
+                if let rawName = file.customName {
+                    guard let valid = SourceSubscription.validCustomName(rawName) else {
+                        throw ReaderError.storageFailure(String(localized: "备份包含无效的订阅名称。"))
+                    }
+                    customName = valid
+                } else {
+                    customName = nil
+                }
+                guard file.lastError.map({ $0.utf8.count <= BackupConstants.maxSubscriptionErrorBytes }) ?? true,
+                      file.available.map({ $0 >= 0 }) ?? true else {
+                    throw ReaderError.storageFailure(String(localized: "备份包含无效的订阅检查状态。"))
+                }
+                let bindings = try file.bindings.map { binding -> BackupSourceSubscription.File.Binding in
+                    bindingCount += 1
+                    guard bindingCount <= BackupConstants.maxSubscriptionBindingCount else {
+                        throw ReaderError.storageFailure(String(localized: "备份包含过多书源订阅绑定。"))
+                    }
+                    guard !binding.alias.isEmpty,
+                          binding.alias.utf8.count <= BackupConstants.maxSubscriptionFieldBytes,
+                          aliases.insert(binding.alias).inserted else {
+                        throw ReaderError.storageFailure(String(localized: "备份包含无效或重复的书源订阅成员。"))
+                    }
+                    guard binding.nativeKey.utf8.count <= BackupConstants.maxSubscriptionFieldBytes,
+                          !binding.revision.isEmpty,
+                          binding.revision.utf8.count <= BackupConstants.maxSubscriptionFieldBytes,
+                          binding.lastError.map({ $0.utf8.count <= BackupConstants.maxSubscriptionErrorBytes }) ?? true,
+                          binding.available.map({ $0 >= 0 }) ?? true else {
+                        throw ReaderError.storageFailure(String(localized: "备份包含无效的书源订阅绑定。"))
+                    }
+                    return BackupSourceSubscription.File.Binding(
+                        alias: binding.alias,
+                        nativeKey: binding.nativeKey,
+                        revision: binding.revision,
+                        checkedAt: binding.checkedAt,
+                        updatedAt: binding.updatedAt,
+                        lastError: binding.lastError,
+                        available: binding.available
+                    )
+                }
+                return BackupSourceSubscription.File(
+                    remoteKey: file.remoteKey,
+                    address: fileAddress,
+                    customName: customName,
+                    checkedAt: file.checkedAt,
+                    updatedAt: file.updatedAt,
+                    lastError: file.lastError,
+                    available: file.available,
+                    bindings: bindings
+                )
+            }
+            return BackupSourceSubscription(address: address, kind: kind, enabled: feed.enabled, files: files)
+        }
+    }
 }
 
 enum BackupConstants {
@@ -388,6 +504,12 @@ enum BackupConstants {
     static let maxRSSArticlesValueBytes = maxDataBytes
     static let maxTotalSettingValueBytes = maxDataBytes
     static let maxStringArrayCount = 100_000
+    static let maxSubscriptionFeedCount = 20_000
+    static let maxSubscriptionFileCount = 50_000
+    static let maxSubscriptionBindingCount = 100_000
+    static let maxSubscriptionAddressBytes = 8_192
+    static let maxSubscriptionFieldBytes = 4_096
+    static let maxSubscriptionErrorBytes = 4_096
     static let lastBackupAtKey = "mtsk.backup.lastExportAt"
     static let webDAVHistoryKey = "webdav.sync.history"
     static let webDAVRetryQueueKey = "webdav.retry.queue"
@@ -997,6 +1119,13 @@ final class MeViewModel: ObservableObject {
         defer { isSyncingBackup = false }
 
         let sources = category == nil || category == .sources ? try await sourceRepository.fetchAllForBackup() : []
+        // 订阅只属于完整备份；分类备份保持原有内容边界。
+        let subscriptions: [BackupSourceSubscription]
+        if category == nil {
+            subscriptions = try await sourceRepository.fetchSourceSubscriptionsForBackup()
+        } else {
+            subscriptions = []
+        }
         let progressEntries: [ReadingProgressEntry]
         if category == .sources {
             progressEntries = []
@@ -1038,7 +1167,8 @@ final class MeViewModel: ObservableObject {
             searchHistory: searchHistory,
             settings: settings,
             bookData: bookData,
-            localBookAnnotations: localNotes.isEmpty ? nil : localNotes
+            localBookAnnotations: localNotes.isEmpty ? nil : localNotes,
+            subscriptions: subscriptions.isEmpty ? nil : subscriptions
         )
 
         let validation = Task.detached(priority: .utility) {
@@ -1694,6 +1824,7 @@ final class MeViewModel: ObservableObject {
     private struct SourceRestoreMapping {
         let package: BackupPackage
         let decisions: [String: WebDAVRestoreRecordDecision]
+        let aliases: [String: String]
         let written: Int
         let skipped: Int
     }
@@ -1727,7 +1858,7 @@ final class MeViewModel: ObservableObject {
         }
         let map = BackupRestoreIdentityMap(aliases: aliases)
         return SourceRestoreMapping(package: try map.package(package), decisions: try map.decisions(recordDecisions),
-            written: written, skipped: package.sources.count - written)
+            aliases: aliases, written: written, skipped: package.sources.count - written)
     }
 
     @discardableResult
@@ -1819,11 +1950,16 @@ final class MeViewModel: ObservableObject {
             )
         }
 
+        let incomingSubscriptions = package.subscriptions ?? []
         let sourceRestore = try await restoreSourcesAndMap(package, strategy: strategy, recordDecisions: recordDecisions)
         let package = sourceRestore.package
         let recordDecisions = sourceRestore.decisions
         let restoredSourceCount = sourceRestore.written
         let skippedSourceCount = sourceRestore.skipped
+        let subscriptionRestore = try await sourceRepository.restoreSourceSubscriptions(
+            incomingSubscriptions,
+            aliases: sourceRestore.aliases
+        )
 
         let localProgressByID = try await progressRepository.progressDates(for: package.readingProgress.map(\.bookID))
         var restoredProgressCount = 0
@@ -1858,11 +1994,17 @@ final class MeViewModel: ObservableObject {
         await loadSummary()
         // 首页书架只在收到这个通知时重载；不发的话恢复的书要下拉或重启才出现。
         NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        var message: String
         if skippedNewerLocalProgressCount > 0 || skippedSourceCount > 0 {
-            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，按“\(strategy.title)”策略跳过 \(skippedSourceCount) 个书源、\(skippedNewerLocalProgressCount) 条书架记录。")
+            message = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，按“\(strategy.title)”策略跳过 \(skippedSourceCount) 个书源、\(skippedNewerLocalProgressCount) 条书架记录。")
         } else {
-            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，策略：\(strategy.title)。")
+            message = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，策略：\(strategy.title)。")
         }
+        if subscriptionRestore.skippedBindings > 0 {
+            message += String(localized: " 另有 \(subscriptionRestore.skippedBindings) 个订阅绑定与本地冲突，已跳过。")
+        }
+        actionMessage = message
+        logBackup("backup subscription restore: feeds=\(subscriptionRestore.restoredFeeds) files=\(subscriptionRestore.restoredFiles) bindings=\(subscriptionRestore.restoredBindings) skipped=\(subscriptionRestore.skippedBindings)")
         return package
     }
 
