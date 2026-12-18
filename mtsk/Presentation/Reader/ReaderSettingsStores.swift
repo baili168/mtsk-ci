@@ -180,7 +180,7 @@ enum ReaderTypographyLimits {
     }
 }
 
-struct ReaderLayoutPreferences: Codable, Equatable {
+struct ReaderLayoutPreferences: Equatable {
     var fontName: String
     var fontSize: Double
     var layoutPresetID: String
@@ -204,6 +204,169 @@ struct ReaderLayoutPreferences: Codable, Equatable {
     var titleParagraphSpacing: Double
     var titleFontWeight: Double
     var titleFontSizeOffset: Double
+
+    init(fontName: String, fontSize: Double, layoutPresetID: String, alignmentRaw: Int,
+         lineSpacing: Double, horizontalPadding: Double, verticalPadding: Double,
+         topMargin: Double, bottomMargin: Double, widgetLeft: Double, widgetRight: Double,
+         widgetBottom: Double, widgetTitleLeft: Double, widgetTitleTop: Double,
+         headIndentCharacters: Double, fontWeight: Double, wordSpacing: Double,
+         paragraphSpacing: Double, titleWordSpacing: Double, titleLineSpacing: Double,
+         titleParagraphSpacing: Double, titleFontWeight: Double, titleFontSizeOffset: Double) {
+        self.fontName = fontName
+        self.fontSize = fontSize
+        self.layoutPresetID = layoutPresetID
+        self.alignmentRaw = alignmentRaw
+        self.lineSpacing = lineSpacing
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.topMargin = topMargin
+        self.bottomMargin = bottomMargin
+        self.widgetLeft = widgetLeft
+        self.widgetRight = widgetRight
+        self.widgetBottom = widgetBottom
+        self.widgetTitleLeft = widgetTitleLeft
+        self.widgetTitleTop = widgetTitleTop
+        self.headIndentCharacters = headIndentCharacters
+        self.fontWeight = fontWeight
+        self.wordSpacing = wordSpacing
+        self.paragraphSpacing = paragraphSpacing
+        self.titleWordSpacing = titleWordSpacing
+        self.titleLineSpacing = titleLineSpacing
+        self.titleParagraphSpacing = titleParagraphSpacing
+        self.titleFontWeight = titleFontWeight
+        self.titleFontSizeOffset = titleFontSizeOffset
+    }
+}
+
+extension ReaderLayoutPreferences: Codable {
+    /// Fallback used while migrating older per-book profiles or reading-config
+    /// files that predate the full typography payload. Values match the phone
+    /// `default1` preset so an incomplete import keeps the familiar layout.
+    init() {
+        self.init(
+            fontName: "",
+            fontSize: 20,
+            layoutPresetID: "default1",
+            alignmentRaw: ReaderLayoutPreset.defaultAlignmentRaw,
+            lineSpacing: 10,
+            horizontalPadding: 20,
+            verticalPadding: 0,
+            topMargin: 0,
+            bottomMargin: 0,
+            widgetLeft: 20,
+            widgetRight: 20,
+            widgetBottom: 13,
+            widgetTitleLeft: 20,
+            widgetTitleTop: 20,
+            headIndentCharacters: 2,
+            fontWeight: 0,
+            wordSpacing: 0,
+            paragraphSpacing: 14,
+            titleWordSpacing: 0,
+            titleLineSpacing: 10,
+            titleParagraphSpacing: 14,
+            titleFontWeight: 3,
+            titleFontSizeOffset: 1
+        )
+    }
+
+    /// Older per-book profiles and hand-authored config files may only carry a
+    /// subset of the typography keys. Decode missing fields from the standard
+    /// phone preset instead of rejecting the whole profile.
+    init(from decoder: Decoder) throws {
+        let defaults = ReaderLayoutPreferences()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            fontName: try container.decodeIfPresent(String.self, forKey: .fontName) ?? defaults.fontName,
+            fontSize: try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? defaults.fontSize,
+            layoutPresetID: try container.decodeIfPresent(String.self, forKey: .layoutPresetID) ?? defaults.layoutPresetID,
+            alignmentRaw: try container.decodeIfPresent(Int.self, forKey: .alignmentRaw) ?? defaults.alignmentRaw,
+            lineSpacing: try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? defaults.lineSpacing,
+            horizontalPadding: try container.decodeIfPresent(Double.self, forKey: .horizontalPadding) ?? defaults.horizontalPadding,
+            verticalPadding: try container.decodeIfPresent(Double.self, forKey: .verticalPadding) ?? defaults.verticalPadding,
+            topMargin: try container.decodeIfPresent(Double.self, forKey: .topMargin) ?? defaults.topMargin,
+            bottomMargin: try container.decodeIfPresent(Double.self, forKey: .bottomMargin) ?? defaults.bottomMargin,
+            widgetLeft: try container.decodeIfPresent(Double.self, forKey: .widgetLeft) ?? defaults.widgetLeft,
+            widgetRight: try container.decodeIfPresent(Double.self, forKey: .widgetRight) ?? defaults.widgetRight,
+            widgetBottom: try container.decodeIfPresent(Double.self, forKey: .widgetBottom) ?? defaults.widgetBottom,
+            widgetTitleLeft: try container.decodeIfPresent(Double.self, forKey: .widgetTitleLeft) ?? defaults.widgetTitleLeft,
+            widgetTitleTop: try container.decodeIfPresent(Double.self, forKey: .widgetTitleTop) ?? defaults.widgetTitleTop,
+            headIndentCharacters: try container.decodeIfPresent(Double.self, forKey: .headIndentCharacters) ?? defaults.headIndentCharacters,
+            fontWeight: try container.decodeIfPresent(Double.self, forKey: .fontWeight) ?? defaults.fontWeight,
+            wordSpacing: try container.decodeIfPresent(Double.self, forKey: .wordSpacing) ?? defaults.wordSpacing,
+            paragraphSpacing: try container.decodeIfPresent(Double.self, forKey: .paragraphSpacing) ?? defaults.paragraphSpacing,
+            titleWordSpacing: try container.decodeIfPresent(Double.self, forKey: .titleWordSpacing) ?? defaults.titleWordSpacing,
+            titleLineSpacing: try container.decodeIfPresent(Double.self, forKey: .titleLineSpacing) ?? defaults.titleLineSpacing,
+            titleParagraphSpacing: try container.decodeIfPresent(Double.self, forKey: .titleParagraphSpacing) ?? defaults.titleParagraphSpacing,
+            titleFontWeight: try container.decodeIfPresent(Double.self, forKey: .titleFontWeight) ?? defaults.titleFontWeight,
+            titleFontSizeOffset: try container.decodeIfPresent(Double.self, forKey: .titleFontSizeOffset) ?? defaults.titleFontSizeOffset
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case fontName, fontSize, layoutPresetID, alignmentRaw, lineSpacing
+        case horizontalPadding, verticalPadding, topMargin, bottomMargin
+        case widgetLeft, widgetRight, widgetBottom, widgetTitleLeft, widgetTitleTop
+        case headIndentCharacters, fontWeight, wordSpacing, paragraphSpacing
+        case titleWordSpacing, titleLineSpacing, titleParagraphSpacing
+        case titleFontWeight, titleFontSizeOffset
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(fontName, forKey: .fontName)
+        try container.encode(fontSize, forKey: .fontSize)
+        try container.encode(layoutPresetID, forKey: .layoutPresetID)
+        try container.encode(alignmentRaw, forKey: .alignmentRaw)
+        try container.encode(lineSpacing, forKey: .lineSpacing)
+        try container.encode(horizontalPadding, forKey: .horizontalPadding)
+        try container.encode(verticalPadding, forKey: .verticalPadding)
+        try container.encode(topMargin, forKey: .topMargin)
+        try container.encode(bottomMargin, forKey: .bottomMargin)
+        try container.encode(widgetLeft, forKey: .widgetLeft)
+        try container.encode(widgetRight, forKey: .widgetRight)
+        try container.encode(widgetBottom, forKey: .widgetBottom)
+        try container.encode(widgetTitleLeft, forKey: .widgetTitleLeft)
+        try container.encode(widgetTitleTop, forKey: .widgetTitleTop)
+        try container.encode(headIndentCharacters, forKey: .headIndentCharacters)
+        try container.encode(fontWeight, forKey: .fontWeight)
+        try container.encode(wordSpacing, forKey: .wordSpacing)
+        try container.encode(paragraphSpacing, forKey: .paragraphSpacing)
+        try container.encode(titleWordSpacing, forKey: .titleWordSpacing)
+        try container.encode(titleLineSpacing, forKey: .titleLineSpacing)
+        try container.encode(titleParagraphSpacing, forKey: .titleParagraphSpacing)
+        try container.encode(titleFontWeight, forKey: .titleFontWeight)
+        try container.encode(titleFontSizeOffset, forKey: .titleFontSizeOffset)
+    }
+
+    /// Writes every global layout key. Used by the reading-config importer so
+    /// imported values and in-reader changes go through one canonical mapping.
+    @MainActor
+    func persist(to defaults: UserDefaults) {
+        defaults.set(fontName, forKey: ReaderPreferencesStore.Key.fontName)
+        defaults.set(fontSize, forKey: ReaderPreferencesStore.Key.fontSize)
+        defaults.set(layoutPresetID, forKey: ReaderPreferencesStore.Key.layoutPresetID)
+        defaults.set(alignmentRaw, forKey: ReaderPreferencesStore.Key.alignmentRaw)
+        defaults.set(lineSpacing, forKey: ReaderPreferencesStore.Key.lineSpacing)
+        defaults.set(horizontalPadding, forKey: ReaderPreferencesStore.Key.horizontalPadding)
+        defaults.set(verticalPadding, forKey: ReaderPreferencesStore.Key.verticalPadding)
+        defaults.set(topMargin, forKey: ReaderPreferencesStore.Key.topMargin)
+        defaults.set(bottomMargin, forKey: ReaderPreferencesStore.Key.bottomMargin)
+        defaults.set(widgetLeft, forKey: ReaderPreferencesStore.Key.widgetLeft)
+        defaults.set(widgetRight, forKey: ReaderPreferencesStore.Key.widgetRight)
+        defaults.set(widgetBottom, forKey: ReaderPreferencesStore.Key.widgetBottom)
+        defaults.set(widgetTitleLeft, forKey: ReaderPreferencesStore.Key.widgetTitleLeft)
+        defaults.set(widgetTitleTop, forKey: ReaderPreferencesStore.Key.widgetTitleTop)
+        defaults.set(headIndentCharacters, forKey: ReaderPreferencesStore.Key.headIndentCharacters)
+        defaults.set(fontWeight, forKey: ReaderPreferencesStore.Key.fontWeight)
+        defaults.set(wordSpacing, forKey: ReaderPreferencesStore.Key.wordSpacing)
+        defaults.set(paragraphSpacing, forKey: ReaderPreferencesStore.Key.paragraphSpacing)
+        defaults.set(titleWordSpacing, forKey: ReaderPreferencesStore.Key.titleWordSpacing)
+        defaults.set(titleLineSpacing, forKey: ReaderPreferencesStore.Key.titleLineSpacing)
+        defaults.set(titleParagraphSpacing, forKey: ReaderPreferencesStore.Key.titleParagraphSpacing)
+        defaults.set(titleFontWeight, forKey: ReaderPreferencesStore.Key.titleFontWeight)
+        defaults.set(titleFontSizeOffset, forKey: ReaderPreferencesStore.Key.titleFontSizeOffset)
+    }
 }
 
 @MainActor
@@ -211,7 +374,7 @@ final class ReaderPreferencesStore: ObservableObject {
     nonisolated static let readerTutorialNeverShowKey = "reader.tutorial.never.show"
     private static let dialogueHighlightDidChange = Notification.Name("reader.dialogueHighlight.didChange")
 
-    private enum Key {
+    enum Key {
         static let themeIndex = "reader.theme.index"
         static let previousThemeIndex = "reader.theme.previousIndex"
         static let preferredNightTheme = "reader.theme.preferredNightIndex"
@@ -244,7 +407,7 @@ final class ReaderPreferencesStore: ObservableObject {
         static let fanjianMode = "fanjianZi"
         static let iPadDoubleCol = "tr_iPadDoubleCol"
         static let keepScreenOn = "changLiang"
-        static let autoDarkMode = "tr_autoDarkModel"
+        static let dayNightMode = "reader.dayNight.mode"
         static let autoHideHomeIndicator = "tr_autoHomeIndicator"
         static let statusBarStatus = "r_statusBarStatus"
         static let popGestureType = "r_popGestureType"
@@ -360,6 +523,9 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private var layout: ReaderLayoutPreferences { bookAppearanceVariant?.layout ?? standardLayout }
     var isBookAppearanceAvailable: Bool { bookAppearance != nil }
+    /// True when the current book has an enabled per-book scheme that overrides
+    /// the app-wide reading appearance.
+    var hasBookAppearanceOverride: Bool { bookAppearanceIsDark != nil }
 
     @Published private var standardThemeIndex: Int { didSet { defaults.set(standardThemeIndex, forKey: Key.themeIndex) } }
     var themeIndex: Int {
@@ -487,16 +653,26 @@ final class ReaderPreferencesStore: ObservableObject {
     @Published var fanjianMode: Int { didSet { defaults.set(fanjianMode, forKey: Key.fanjianMode) } }
     @Published var iPadDoubleCol: Bool { didSet { defaults.set(iPadDoubleCol, forKey: Key.iPadDoubleCol) } }
     @Published var keepScreenOn: Bool { didSet { defaults.set(keepScreenOn, forKey: Key.keepScreenOn) } }
-    @Published private var standardAutoDarkMode: Bool { didSet { defaults.set(standardAutoDarkMode, forKey: Key.autoDarkMode) } }
+    /// App-wide day / night / system reading mode. Per-book appearance still
+    /// takes precedence through `bookAppearanceIsDark`.
+    @Published var dayNightMode: ReaderDayNightMode {
+        didSet {
+            defaults.set(dayNightMode.rawValue, forKey: Key.dayNightMode)
+            if dayNightMode != .system, sessionAppearanceOverride != nil {
+                sessionAppearanceOverride = nil
+            }
+        }
+    }
     @Published private(set) var sessionAppearanceOverride: ColorScheme?
     var autoDarkMode: Bool {
-        get { activeBookAppearance.map { $0.mode == .system } ?? standardAutoDarkMode }
+        get { activeBookAppearance.map { $0.mode == .system } ?? (dayNightMode == .system) }
         set {
             clearSessionAppearanceOverride()
             if let isDark = bookAppearanceIsDark {
                 updateBookAppearance { $0.mode = newValue ? .system : (isDark ? .night : .day) }
             } else {
-                standardAutoDarkMode = newValue
+                let currentIsDark = ReaderAppearanceLibrary.shared.theme(for: themeIndex).isDark
+                dayNightMode = newValue ? .system : (currentIsDark ? .night : .day)
             }
         }
     }
@@ -593,7 +769,10 @@ final class ReaderPreferencesStore: ObservableObject {
         fanjianMode = defaults.integer(forKey: Key.fanjianMode)
         iPadDoubleCol = defaults.bool(forKey: Key.iPadDoubleCol)
         keepScreenOn = defaults.bool(forKey: Key.keepScreenOn)
-        standardAutoDarkMode = defaults.bool(forKey: Key.autoDarkMode)
+        let storedDayNightMode = defaults.string(forKey: Key.dayNightMode)
+            .flatMap(ReaderDayNightMode.init(rawValue:))
+        dayNightMode = storedDayNightMode
+            ?? (ReaderAppearanceLibrary.shared.theme(for: defaults.integer(forKey: Key.themeIndex)).isDark ? .night : .day)
         autoHideHomeIndicator = defaults.object(forKey: Key.autoHideHomeIndicator) as? Bool ?? true
         statusBarStatus = defaults.integer(forKey: Key.statusBarStatus)
         popGestureType = defaults.object(forKey: Key.popGestureType) as? Int ?? ReaderPopGestureMode.guarded.rawValue
@@ -623,6 +802,10 @@ final class ReaderPreferencesStore: ObservableObject {
                 guard let self else { return }
                 let enabled = self.defaults.bool(forKey: Key.showChapterTitle)
                 if self.showChapterTitle != enabled { self.showChapterTitle = enabled }
+                let modeRaw = self.defaults.string(forKey: Key.dayNightMode)
+                if let modeRaw, let mode = ReaderDayNightMode(rawValue: modeRaw), self.dayNightMode != mode {
+                    self.dayNightMode = mode
+                }
             }
 
         fontObserver = NotificationCenter.default.addObserver(
@@ -799,6 +982,9 @@ final class ReaderPreferencesStore: ObservableObject {
         ReaderPerformance.event(editing ? "TypographyEditingBegin" : "TypographyEditingEnd")
         if !editing { persistLayout() }
     }
+
+    /// Snapshot of the app-wide layout regardless of any bound book override.
+    func globalReadingLayoutSnapshot() -> ReaderLayoutPreferences { standardLayout }
 
     private func persistLayout() {
         if let bookID = bookAppearance?.scope.bookID, let profile = activeBookAppearance {

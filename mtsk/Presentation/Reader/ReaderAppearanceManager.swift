@@ -97,6 +97,8 @@ struct ReaderAppearanceManager: View {
     @State private var paywallFeature: PremiumFeature?
     @State private var bookAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var showsWiFiFontTransfer = false
+    @State private var showsReadingConfigTransfer = false
+    @AppStorage("reader.dayNight.mode") private var dayNightModeRaw = ""
 
     var body: some View {
         CompatibleNavigationRoot {
@@ -175,6 +177,9 @@ struct ReaderAppearanceManager: View {
                     fontName = importedName
                 }
             )
+        }
+        .sheet(isPresented: $showsReadingConfigTransfer) {
+            ReaderReadingConfigTransferView(appearance: library)
         }
         .alert("字体与背景", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("确定", role: .cancel) { message = nil }
@@ -344,6 +349,19 @@ struct ReaderAppearanceManager: View {
 
     private var themeSections: some View {
         Group {
+            Section {
+                Picker("全局昼夜模式", selection: globalDayNightBinding) {
+                    ForEach(ReaderDayNightMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("reader.appearance.dayNightMode")
+            } header: {
+                sectionHeading("全局阅读方案")
+            } footer: {
+                sectionFootnote("白天/夜间会同步应用到正文、目录和阅读面板；本书设置了独立方案时以单书为准。")
+            }
             if let bookPreferences, bookPreferences.isBookAppearanceAvailable {
                 Section {
                     Button {
@@ -416,7 +434,29 @@ struct ReaderAppearanceManager: View {
                     }
                 }
             } header: { sectionHeading("阅读主题") }
+            Section {
+                Button {
+                    showsReadingConfigTransfer = true
+                } label: {
+                    appearanceActionLabel("导出 / 导入阅读配置", systemImage: "square.and.arrow.up.on.square")
+                }
+                .accessibilityIdentifier("reader.appearance.readingConfig")
+            } footer: {
+                sectionFootnote("用 JSON 迁移全局阅读设置、单书方案、选字工具栏和自定义主题。")
+            }
         }
+    }
+
+    private var globalDayNightBinding: Binding<ReaderDayNightMode> {
+        Binding(
+            get: {
+                if let mode = ReaderDayNightMode(rawValue: dayNightModeRaw) { return mode }
+                return ReaderThemeOption.option(forStorageIndex: themeIndex).isDark ? .night : .day
+            },
+            set: { mode in
+                dayNightModeRaw = mode.rawValue
+            }
+        )
     }
 
     private func wallpaperImportLabel(_ title: String, systemImage: String) -> some View {
