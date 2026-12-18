@@ -1106,10 +1106,6 @@ final class SourceLibraryViewModel: ObservableObject {
             return
         }
         var summary = SourceBatchImport.UpdateSummary()
-        // Keep at most one reviewed snapshot: a single changed feed can open its
-        // selection preview directly; several changed feeds stay a toast so the
-        // user reviews each row consciously instead of an unexpected queue.
-        var singleReview: (feed: SourceSubscription, batch: SourceBatchImport, additions: Int, updates: Int)?
         for (index, feed) in feeds.enumerated() {
             if Task.isCancelled { break }
             subscriptionProgress = "\(title) \(index + 1)/\(feeds.count)"
@@ -1139,11 +1135,12 @@ final class SourceLibraryViewModel: ObservableObject {
                     summary.unchanged += snapshot.preview.items.count - additions - updates
                     summary.failed += max(0, feed.members.count - matched)
                     if additions > 0 || updates > 0 {
-                        if singleReview == nil {
-                            singleReview = (feed, snapshot, additions, updates)
-                        } else {
-                            singleReview = nil
-                        }
+                        // Pull-to-check records availability only. Opening a
+                        // preview here would block the subsequent bulk update;
+                        // the row's swipe check owns the explicit review flow.
+                        try? await sourceRepository.database.recordSubscriptionCheck(
+                            feed, available: additions + updates, updated: false, error: nil
+                        )
                     } else {
                         // Pull-to-check must move an unchanged feed out of the
                         // 待检查 bucket, exactly like the single-row check.
@@ -1159,16 +1156,6 @@ final class SourceLibraryViewModel: ObservableObject {
         guard !Task.isCancelled else { return }
         let message = apply ? summary.message
             : "可更新 \(summary.updated) 个，新书源 \(summary.additions) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
-        if !apply, let review = singleReview, importPreview == nil {
-            subscriptionProgress = nil
-            do {
-                try await publishSubscriptionReview(review.batch, feed: review.feed,
-                                                    additions: review.additions, updates: review.updates)
-            } catch {
-                presentFailure((error as? ReaderError)?.errorDescription ?? message)
-            }
-            return
-        }
         if summary.failed > 0 { presentWarning(message) } else { presentSuccess(message) }
     }
 
