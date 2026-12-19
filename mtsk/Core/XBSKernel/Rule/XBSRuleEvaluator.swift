@@ -280,6 +280,20 @@ enum XBSJSONPath {
             guard let value = current else { return nil }
             let parts = segment.components(separatedBy: "[")
             let key = parts[0]
+            // 香色老规则把 `item[0]` 当作「当前数组的第 0 项」，而不是先取
+            // 字典里的 `item` 键。`data/Content/item[0]/Content/item[0]`
+            // 就是这种写法；按普通字段名处理会得到 nil。
+            if key == "item", value is [Any] {
+                var selected: Any = value
+                for indexPart in parts.dropFirst() {
+                    guard let nested = selected as? [Any], !nested.isEmpty else { return nil }
+                    let index = Int(indexPart.replacingOccurrences(of: "]", with: "")
+                        .trimmingCharacters(in: .whitespaces)) ?? 0
+                    selected = nested[max(0, min(index, nested.count - 1))]
+                }
+                current = selected
+                continue
+            }
             if !key.isEmpty {
                 if let array = value as? [Any] {
                     let mapped = array.compactMap { ($0 as? [String: Any])?[key] }
