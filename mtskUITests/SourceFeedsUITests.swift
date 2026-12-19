@@ -35,6 +35,7 @@ final class SourceFeedsUITests: XCTestCase {
         button("书源订阅").tap()
 
         let members = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members."))
+        XCTAssertTrue(members.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertEqual(members.count, 1, app.debugDescription)
         XCTAssertTrue(members.firstMatch.label.contains("5 个书源"), app.debugDescription)
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.row.")).firstMatch
