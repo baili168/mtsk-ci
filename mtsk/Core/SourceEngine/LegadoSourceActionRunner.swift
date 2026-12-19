@@ -1072,8 +1072,12 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         attemptedRequestURLs.append(request.url)
                     }
                     expansionState.appendAttemptedURL(request.url)
-        var networkResponse = inlineBookWorldResponse(request.url)
-            ?? (try await loadPreparedResponse(request, stage: "chapterList"))
+        var networkResponse: LoadedResponse
+        if let inline = inlineBookWorldResponse(request.url) {
+            networkResponse = inline
+        } else {
+            networkResponse = try await loadPreparedResponse(request, stage: "chapterList")
+        }
                     networkResponse = try await applyLoginCheckIfNeeded(
                         networkResponse,
                         source: legado,
