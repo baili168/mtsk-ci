@@ -103,6 +103,8 @@ final class ReaderAutoReadSession: ObservableObject {
 
     private let defaults: UserDefaults
     private weak var engine: (any ReaderAutoReadEngine)?
+    /// 供界面判断自动阅读是否真的可启动；未 attach 时 `start()` 过去会静默返回。
+    var isAttached: Bool { engine != nil }
     private var mode = ReaderAutoReadMode.paged
     private var pageTask: Task<Void, Never>?
     private var chapterTask: Task<Void, Never>?
