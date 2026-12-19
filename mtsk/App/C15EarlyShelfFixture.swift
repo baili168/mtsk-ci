@@ -19,6 +19,13 @@ enum C15EarlyShelfFixture {
         var bookWorld = source["bookWorld"] as? [String: Any] ?? [:]
         bookWorld["category"] = categoryAction
         source["bookWorld"] = bookWorld
+        // The early-shelf chapter pages use `<article><div id="content">`; the
+        // base reading fixture parses a different DOM shape.
+        if var chapterContent = source["chapterContent"] as? [String: Any] {
+            chapterContent["content"] = "//div[@id='content']"
+            chapterContent["title"] = "//article/h1/text()"
+            source["chapterContent"] = chapterContent
+        }
         sources[C15ReadingFlowFixture.alias] = source
         guard let encoded = try? JSONSerialization.data(withJSONObject: sources, options: [.sortedKeys]) else {
             return C15ReadingFlowFixture.sourceJSON
