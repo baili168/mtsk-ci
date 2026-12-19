@@ -13,7 +13,6 @@ struct SourceDetailView: View {
     @StateObject var viewModel: SourceDetailViewModel
     @ObservedObject var library: SourceLibraryViewModel
     @State private var feedRequest: SourceFeedRequest?
-    @State private var historyFeed: SourceSubscription?
     @State private var sharingSource: XBSSource?
     @State private var sharesScriptCache = false
     @State private var sharesReadingPreferences = false
@@ -88,9 +87,6 @@ struct SourceDetailView: View {
         .background(InkPaper.pageCanvas)
         .sheet(item: $feedRequest) { request in
             SourceFeedSheet(library: library, request: request)
-        }
-        .sheet(item: $historyFeed) { feed in
-            SourceUpdateHistorySheet(library: library, feed: feed)
         }
         .task(id: viewModel.source.updatedAt) {
             // Building an entry can evaluate a URL rule and wait on source storage.
@@ -188,23 +184,6 @@ struct SourceDetailView: View {
             }
             .disabled(library.isImporting || library.isUpdatingSubscriptions)
             .accessibilityIdentifier("source.detail.feed")
-
-            if let feed {
-                Button {
-                    guard !authCoordinator.isPrompting, feedRequest == nil else { return }
-                    historyFeed = feed.scoped(to: viewModel.source.alias) ?? feed
-                } label: {
-                    HStack {
-                        Label("更新历史", systemImage: "clock.arrow.circlepath")
-                        Spacer()
-                        Text("最近 \(SourceUpdateHistoryPolicy.limitPerSource) 条")
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption)
-                    }.font(.subheadline).frame(minHeight: 40).contentShape(Rectangle())
-                }
-                .disabled(library.isImporting || library.isUpdatingSubscriptions)
-                .accessibilityIdentifier("source.detail.history")
-            }
 
             if showsLoginEntry {
                 Button {

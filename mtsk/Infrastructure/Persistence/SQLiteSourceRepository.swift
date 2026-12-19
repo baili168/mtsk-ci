@@ -202,40 +202,13 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         // PR-16/F2: 删行前按 source_id 收集正文文件路径(事务前快照), 事务后清理。
         let invalidatedFilePaths = try await contentFilePaths(aliases: invalidatedAliases)
         if let subscription {
-            let previous = try makeUpdateHistorySnapshot(existing: existing, subscription: subscription)
             try await database.commitSubscription(subscription, alias: storedSource.alias, nativeKey: nativeKey,
-                                                  existing: existing, statements: statements, previous: previous)
+                                                  existing: existing, statements: statements)
         } else {
             try await database.executeTransaction(statements)
         }
         removeInvalidatedContentFiles(invalidatedFilePaths)
         return existing == nil
-    }
-
-    /// 只有真正要写新规则（upsertLocked 只在变更时调用）才记录更新前快照。
-    private func makeUpdateHistorySnapshot(existing: StoredSource?,
-                                           subscription: SourceSubscriptionImport) throws -> SourceUpdateHistorySnapshot? {
-        guard let existing else { return nil }
-        let normalizedData = try encoder.encode(existing.normalized)
-        let reason: String
-        switch subscription {
-        case .refresh(let feed):
-            // 只写主机名，避免把带签名的完整订阅地址带进历史或日志。
-            reason = "订阅更新（\(feed.host)）"
-        case .subscribe:
-            reason = "导入并绑定更新地址"
-        case .addMissing:
-            reason = "从订阅补充书源"
-        }
-        return SourceUpdateHistorySnapshot(
-            sourceID: existing.alias,
-            sourceName: existing.source.sourceName,
-            rawJSON: existing.rawJSON,
-            normalizedJSON: String(decoding: normalizedData, as: UTF8.self),
-            ruleUpdatedAt: existing.updatedAt,
-            reason: reason,
-            kind: .update
-        )
     }
 
     /// PR-16/F2: 按 source_id 收集待失效源的正文文件路径(事务前快照)。

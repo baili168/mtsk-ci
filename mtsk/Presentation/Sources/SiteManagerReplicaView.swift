@@ -21,7 +21,6 @@ struct SiteManagerReplicaView: View {
     @State private var isImportPresented = false
     @State private var showingSubscriptions = false
     @State private var subscriptionAddressFeed: SourceSubscription?
-    @State private var subscriptionHistoryFeed: SourceSubscription?
     @State private var pendingSubscriptionReviewAddress: String?
     @State private var subscriptionDeleteTarget: SourceSubscription?
     @State private var subscriptionRenameTarget: SourceSubscription?
@@ -108,9 +107,6 @@ struct SiteManagerReplicaView: View {
                     pendingSubscriptionReviewAddress = address
                     subscriptionAddressFeed = nil
                 }
-            }
-            .sheet(item: $subscriptionHistoryFeed) { feed in
-                SourceUpdateHistorySheet(library: viewModel, feed: feed)
             }
             .confirmationDialog(subscriptionDeleteTarget.map { "删除订阅“\($0.displayTitle)”？" } ?? "删除订阅？",
                 isPresented: Binding(get: { subscriptionDeleteTarget != nil }, set: { if !$0 { subscriptionDeleteTarget = nil } }),
@@ -209,8 +205,6 @@ struct SiteManagerReplicaView: View {
         case .copyAddress(let feed):
             UIPasteboard.general.string = feed.address
             showToast("已复制订阅地址")
-        case .history(let feed):
-            subscriptionHistoryFeed = feed
         case .rename(let feed, let name):
             subscriptionRenameDraft = name ?? ""
             subscriptionRenameTarget = feed
