@@ -3061,9 +3061,6 @@ private struct ReaderScreen: View {
         // Outer overlay owns the only scroller; this content lays out flat.
         VStack(spacing: 0) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
-                toolbarActionButton(title: String(localized: "自动阅读"), systemImage: "play.circle", action: startAutoRead)
-                    .accessibilityIdentifier("reader.autoRead.start")
-                    .disabled(!canStartAutoRead)
                 toolbarActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                     closeActivePanel()
                     Task { _ = await viewModel.reload() }
