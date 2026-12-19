@@ -829,15 +829,7 @@ private struct ReaderScreen: View {
                                    book: viewModel.readerBookReviewMetadata, title: viewModel.bookTitle)
             }
         }
-        .listeningSetup($listeningRequest, onDismiss: {
-            // Closing listening setup must not leave the "tap shows chrome"
-            // surface armed: restore the bars without animation so the next tap
-            // on the text turns a page immediately.
-            guard activePanel == nil else { return }
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { barsHidden = false }
-        })
+        .listeningSetup($listeningRequest)
         .sheet(isPresented: $isShowingTTSConfigSheet) {
             CompatibleNavigationRoot {
                 TTSConfigSettingsView()
@@ -6311,10 +6303,6 @@ private struct ReaderScreen: View {
             onStart()
             return
         }
-        // The floating action leaves the toolbar's full-screen tap surface in
-        // front of the text. Retire it under the sheet so the first tap back
-        // turns a page. A settings subpanel should keep its own back stack.
-        if activePanel == nil { barsHidden = true }
         let source = viewModel.makeReadAloudChapterSource(textTransform: ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original)
         listeningRequest = SpeechListeningRequest(bookID: source.context.bookID, source: source, chapter: visibleChapterIndex, startPlayback: onStart)
     }
