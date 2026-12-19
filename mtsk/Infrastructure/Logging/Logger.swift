@@ -261,9 +261,16 @@ final class AppLogger: ObservableObject {
     /// Snapshot of pending export content for the preview sheet.
     /// Nonisolated so the UI can build it off the main thread.
     nonisolated func buildExportPreview() -> DiagnosticExportPreview {
-        let records = persistentDirectory.map { directory in
+        var records = persistentDirectory.map { directory in
             persistenceQueue.sync { Self.tailRecords(in: directory, pinnedCategories: Self.exportPinnedCategories) }
         } ?? []
+        // A manual reset marks a clean boundary for user feedback runs: export
+        // only what happened after the most recent reset.
+        if let resetIndex = records.lastIndex(where: {
+            ($0["message"] as? String) == Self.feedbackResetMarker
+        }) {
+            records = Array(records[resetIndex...])
+        }
         let reports = includeAppAttachments ? CrashReportStore.defaultDirectory().map { CrashReportStore(directory: $0).loadAll() } ?? [] : []
         var levelCounts: [String: Int] = [:]
         var categoryCounts: [String: Int] = [:]
@@ -298,6 +305,13 @@ final class AppLogger: ObservableObject {
             lines: lines,
             crashReports: reports.compactMap { try? JSONSerialization.data(withJSONObject: $0) }
         )
+    }
+
+    nonisolated static let feedbackResetMarker = "feedback-reset"
+
+    /// Start a clean diagnostic window before the user reproduces a problem.
+    nonisolated func resetFeedbackLog() {
+        logRuntime(Self.feedbackResetMarker, category: "diagnostic", level: .info)
     }
 
     /// Export a shareable diagnostic document for in-app troubleshooting.

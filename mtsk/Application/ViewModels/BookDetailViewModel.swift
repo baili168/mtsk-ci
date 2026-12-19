@@ -377,12 +377,30 @@ final class BookDetailViewModel: ObservableObject {
             let sourceID = item.sourceID
             let detailURL = item.detailUrl
             let book = legadoBookContext(from: item)
-            let output = try await withDetailTimeout(seconds: 30) {
-                try await useCase.execute(
-                    sourceID: sourceID,
-                    detailURL: detailURL,
-                    book: book
-                )
+            // Book-world sources can hand back a short-lived/empty payload right
+            // after login or a subscription refresh; the rule then JSON-parses an
+            // empty body. Retry once before showing the failure page.
+            var output: (BookDetailModel, SourceRunReport)
+            var attempt = 0
+            while true {
+                do {
+                    output = try await withDetailTimeout(seconds: 30) {
+                        try await useCase.execute(sourceID: sourceID, detailURL: detailURL, book: book)
+                    }
+                    break
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let message = error.localizedDescription
+                    let transient = message.contains("脚本执行失败")
+                        || message.localizedCaseInsensitiveContains("JSON Parse")
+                    guard attempt == 0, transient else { throw error }
+                    attempt += 1
+                    appLogger?.log("book detail retry after transient script failure: sourceID=\(sourceID)",
+                                   category: .source, level: .warning)
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard bookID == loadingID else { return }
+                }
             }
             guard bookID == loadingID else { return }
             detail = mergedDetail(output.0)
@@ -1199,7 +1217,16 @@ final class BookDetailViewModel: ObservableObject {
     }
 
     private func isBookWorldPlaceholderURL(_ url: String) -> Bool {
-        URLComponents(string: url)?.fragment?.hasPrefix("bookWorld-") == true
+        if URLComponents(string: url)?.fragment?.hasPrefix("bookWorld-") == true { return true }
+        // Aggregated book-world sources may store the category node as a data:
+        // URL whose JSON has an empty `url`; there is no detail page to fetch.
+        let lower = url.lowercased()
+        guard lower.hasPrefix("data:;base64,"),
+              let data = Data(base64Encoded: String(url.dropFirst("data:;base64,".count))),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["book_id"] != nil || object["bookId"] != nil else { return false }
+        let detail = (object["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return detail.isEmpty
     }
 
     /// Explicit reader-entry seed.

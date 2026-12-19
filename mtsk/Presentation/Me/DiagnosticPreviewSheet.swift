@@ -14,9 +14,17 @@ struct DiagnosticExportSection: View {
     @State private var preparing = false
     @State private var pendingURL: URL?
     @State private var errorMessage: String?
+    @State private var resetMessage: String?
 
     var body: some View {
         Section {
+            Button {
+                logger.resetFeedbackLog()
+                resetMessage = String(localized: "已重置。请现在复现问题，然后导出诊断日志。")
+            } label: {
+                Label("重置日志并开始记录", systemImage: "arrow.counterclockwise")
+            }
+            .accessibilityIdentifier("settings.diagnostics.reset")
             Button(action: prepare) {
                 HStack {
                     Label("导出诊断日志", systemImage: "doc.text.magnifyingglass")
@@ -37,6 +45,11 @@ struct DiagnosticExportSection: View {
                 Button("知道了", role: .cancel) { errorMessage = nil }
             } message: {
                 Text(errorMessage ?? "")
+            }
+            .alert("日志已重置", isPresented: Binding(get: { resetMessage != nil }, set: { if !$0 { resetMessage = nil } })) {
+                Button("知道了", role: .cancel) { resetMessage = nil }
+            } message: {
+                Text(resetMessage ?? "")
             }
         } header: {
             Text("诊断与反馈")
