@@ -22,8 +22,14 @@ struct AppliedBookSourceSwitch: Sendable {
 
     @MainActor static func publish(previousBookID: String, prepared: PreparedSourceSwitch,
                                    catalog: ChapterCatalogSnapshot, progress: ReadingProgressEntry?, extra: BookExtraEntry?) {
-        guard !previousBookID.isEmpty, previousBookID != prepared.targetBookID else { return }
-        changes.send(Self(previousBookID: previousBookID, prepared: prepared, catalog: catalog, progress: progress, extra: extra))
+        publish(Self(previousBookID: previousBookID, prepared: prepared, catalog: catalog, progress: progress, extra: extra))
+    }
+
+    /// Publish the exact value the caller installed. Keeping one instance makes
+    /// the coordinator's result and the observed event identical.
+    @MainActor static func publish(_ change: AppliedBookSourceSwitch) {
+        guard !change.previousBookID.isEmpty, change.previousBookID != change.prepared.targetBookID else { return }
+        changes.send(change)
     }
 }
 
