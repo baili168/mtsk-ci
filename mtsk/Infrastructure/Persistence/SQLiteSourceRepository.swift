@@ -344,6 +344,10 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
         try await database.withTransaction { db in
+            // 删除书源时解除书架绑定，但保留书籍、进度、书签与笔记；
+            // 打开这些书会提示重新选择书源。
+            try db.execute("UPDATE reading_progress SET source_id = '' WHERE source_id = ?;",
+                           bindings: [.text(alias)])
             try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)])
         }
     }
@@ -359,6 +363,10 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         while start < unique.count {
             let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            statements.append(SQLiteStatement(
+                "UPDATE reading_progress SET source_id = '' WHERE source_id IN (\(placeholders));",
+                bindings: chunk.map(SQLiteValue.text)
+            ))
             statements.append(SQLiteStatement(
                 "DELETE FROM sources WHERE id IN (\(placeholders));",
                 bindings: chunk.map(SQLiteValue.text)
@@ -387,6 +395,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
                 try db.execute("UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
                                bindings: [.double(Date().timeIntervalSince1970), .text(source.id)])
             case .delete:
+                try db.execute("UPDATE reading_progress SET source_id = '' WHERE source_id = ?;",
+                               bindings: [.text(source.id)])
                 try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(source.id)])
             }
             return source.source.sourceName

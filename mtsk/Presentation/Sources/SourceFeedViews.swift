@@ -229,17 +229,21 @@ struct SourceFeedList: View {
                 .tint(tint).disabled(busy)
                 .accessibilityIdentifier("source.subscription.update")
             Button { onAction(.changeAddress(feed)) } label: { Label("改链接", systemImage: "link") }
+                .labelStyle(.titleOnly)
                 .tint(AppPalette.selectionAccent).disabled(busy)
                 .accessibilityIdentifier("source.subscription.changeAddress")
             Button { onAction(.copyAddress(feed)) } label: { Label("复制", systemImage: "doc.on.doc") }
+                .labelStyle(.titleOnly)
                 .tint(.gray).disabled(busy)
                 .accessibilityIdentifier("source.subscription.copyAddress")
             Button {
                 onAction(.rename(feed, feed.customName))
             } label: { Label("改名", systemImage: "pencil") }
+                .labelStyle(.titleOnly)
                 .tint(.indigo).disabled(busy)
                 .accessibilityIdentifier("source.subscription.rename")
             Button(role: .destructive) { onAction(.delete(feed)) } label: { Label("删除", systemImage: "trash") }
+                .labelStyle(.titleOnly)
                 .accessibilityIdentifier("source.subscription.delete")
         }
         .disabled(busy)

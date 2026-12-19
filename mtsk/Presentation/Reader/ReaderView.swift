@@ -829,7 +829,15 @@ private struct ReaderScreen: View {
                                    book: viewModel.readerBookReviewMetadata, title: viewModel.bookTitle)
             }
         }
-        .listeningSetup($listeningRequest)
+        .listeningSetup($listeningRequest, onDismiss: {
+            // Closing listening setup must not leave the "tap shows chrome"
+            // surface armed: restore the bars without animation so the next tap
+            // on the text turns a page immediately.
+            guard activePanel == nil else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { barsHidden = false }
+        })
         .sheet(isPresented: $isShowingTTSConfigSheet) {
             CompatibleNavigationRoot {
                 TTSConfigSettingsView()

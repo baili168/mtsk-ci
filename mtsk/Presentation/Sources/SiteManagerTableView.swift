@@ -285,14 +285,12 @@ struct SiteManagerTableView: UIViewRepresentable {
                 self?.parent.onTogglePin(source)
             }
             pin.backgroundColor = .systemIndigo
-            pin.image = UIImage(systemName: isPinned ? "pin.slash" : "pin.fill")
 
             let manage = UIContextualAction(style: .normal, title: "管理") { [weak self] _, _, completion in
                 completion(true)
                 self?.parent.onManage(source)
             }
             manage.backgroundColor = .systemGray
-            manage.image = UIImage(systemName: "link")
 
             let shareAction = UIContextualAction(
                 style: .normal,
@@ -302,7 +300,6 @@ struct SiteManagerTableView: UIViewRepresentable {
                 completion(true)
             }
             shareAction.backgroundColor = AppRowActionColor.share
-            shareAction.image = UIImage(systemName: "square.and.arrow.up")
 
             let isSubscribed = parent.subscribedAliases.contains(source.alias)
             let actionTitle = isSubscribed ? "更新" : "绑定"
@@ -311,13 +308,11 @@ struct SiteManagerTableView: UIViewRepresentable {
                 self?.parent.onUpdate(source)
             }
             update.backgroundColor = UIColor(AppPalette.selectionAccent)
-            update.image = UIImage(systemName: isSubscribed ? "arrow.clockwise" : "link")
 
             let delete = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, completion in
                 completion(true)
                 self?.parent.onDelete(source)
             }
-            delete.image = UIImage(systemName: "trash")
 
             // The array's first action sits nearest the trailing edge. UIKit has
             // no documented action-count cap; keep action titles short so

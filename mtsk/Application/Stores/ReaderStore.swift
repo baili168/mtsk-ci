@@ -3793,8 +3793,13 @@ final class ReaderStore: ObservableObject {
             // 任何场景下都直接说清原因并引导换源；重试和重拉目录对已删除的书源无效。
             var sourceName = failedChapter.sourceID
             if case ReaderError.sourceNotFound(let id) = error { sourceName = id }
-            title = "书源已不存在"
-            message = "《\(bookTitle)》使用的书源「\(sourceName)」已被删除或不可用，无法读取内容。"
+            if sourceName.isEmpty {
+                title = "书籍未绑定书源"
+                message = "《\(bookTitle)》还没有可用的书源，原书源可能已被删除。"
+            } else {
+                title = "书源已不存在"
+                message = "《\(bookTitle)》使用的书源「\(sourceName)」已被删除或不可用，无法读取内容。"
+            }
             suggestion = "点「换源」选择一个可用书源，阅读进度会尽量保留。"
             actions.removeAll { $0 == .retryFailedLoad }
             actions.insert(.switchSource, at: 0)

@@ -738,6 +738,8 @@ private struct VideoScrubber: View {
 
 private struct VideoEpisodePanel: View {
     @ObservedObject var viewModel: VideoPlayerViewModel
+    /// 默认保持原来的横向网格；长综艺集名可切换为逐行列表。
+    @AppStorage("video.episodeLayout") private var showsEpisodeAsList = false
 
     var body: some View {
         ScrollViewReader { reader in
@@ -764,10 +766,29 @@ private struct VideoEpisodePanel: View {
                             Text("选集").font(.headline)
                             Text("共 \(viewModel.episodes.count) 集").font(.footnote).foregroundStyle(.secondary)
                             Spacer()
+                            Button {
+                                showsEpisodeAsList.toggle()
+                            } label: {
+                                Image(systemName: showsEpisodeAsList ? "square.grid.2x2" : "list.bullet")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .frame(width: 36, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(showsEpisodeAsList ? "切换为网格选集" : "切换为列表选集")
+                            .accessibilityIdentifier("video.episodes.layout")
                         }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
-                            ForEach(viewModel.episodes, id: \.id) { episode in
-                                episodeCell(episode)
+                        if showsEpisodeAsList {
+                            LazyVStack(spacing: 8) {
+                                ForEach(viewModel.episodes, id: \.id) { episode in
+                                    episodeRow(episode)
+                                }
+                            }
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
+                                ForEach(viewModel.episodes, id: \.id) { episode in
+                                    episodeCell(episode)
+                                }
                             }
                         }
                     }
@@ -799,6 +820,32 @@ private struct VideoEpisodePanel: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(current ? Color.accentColor.opacity(0.6) : .clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .id(episode.id)
+        .accessibilityAddTraits(current ? .isSelected : [])
+    }
+
+    private func episodeRow(_ episode: ChapterItem) -> some View {
+        let current = episode.id == viewModel.currentChapter.id
+        return Button {
+            viewModel.select(episode)
+        } label: {
+            HStack(spacing: 8) {
+                if current { Image(systemName: "waveform").font(.system(size: 11, weight: .bold)) }
+                Text(viewModel.episodeLabel(episode))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 14, weight: current ? .semibold : .regular))
+            .foregroundStyle(current ? Color.accentColor : .primary)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(current ? Color.accentColor.opacity(0.12) : Color(uiColor: .secondarySystemBackground))
             )
         }
         .buttonStyle(.plain)

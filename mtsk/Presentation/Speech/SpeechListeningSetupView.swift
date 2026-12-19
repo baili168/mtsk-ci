@@ -91,19 +91,22 @@ enum SpeechListeningQuickStart {
 }
 
 extension View {
-    func listeningSetup(_ request: Binding<SpeechListeningRequest?>) -> some View {
-        modifier(ListeningSetupSheet(request: request))
+    func listeningSetup(_ request: Binding<SpeechListeningRequest?>,
+                        onDismiss: (() -> Void)? = nil) -> some View {
+        modifier(ListeningSetupSheet(request: request, onDismiss: onDismiss))
     }
 }
 
 private struct ListeningSetupSheet: ViewModifier {
     @Binding var request: SpeechListeningRequest?
+    let onDismiss: (() -> Void)?
     @State private var afterDismiss: (() -> Void)?
     func body(content: Content) -> some View {
         content.sheet(item: $request, onDismiss: {
             let action = afterDismiss
             afterDismiss = nil
             action?()
+            onDismiss?()
         }) { item in
             SpeechListeningSetupView(request: item) { start in
                 guard request?.id == item.id else { return }
