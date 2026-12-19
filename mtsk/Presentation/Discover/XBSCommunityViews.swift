@@ -237,7 +237,7 @@ struct XBSBookReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             XBSReviewListView(context: context, scope: .book(detailURL: detailURL, book: book, title: title))
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -245,7 +245,6 @@ struct XBSBookReviewSheet: View {
                     }
                 }
         }
-        .navigationViewStyle(.stack)
     }
 }
 

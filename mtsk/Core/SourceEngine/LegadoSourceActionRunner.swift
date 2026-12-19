@@ -808,6 +808,27 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 )
             )
         }
+        if let inline = inlineBookWorldResponse(inputURL) {
+            let detail = try parseBookDetail(
+                source: source,
+                legado: legado,
+                response: inline,
+                inputURL: inputURL,
+                params: params,
+                analyzer: tools.ruleAnalyzer,
+                initialBook: book
+            )
+            return (
+                detail,
+                report(
+                    source: source, actionID: "bookDetail", requestURL: inputURL,
+                    executedRequestURL: nil, finalResponseURL: inputURL, success: true,
+                    runtimeEngine: inline.runtimeEngine,
+                    message: "legado.detail title=\(detail.displayTitle) inlineDataURL",
+                    started: started
+                )
+            )
+        }
         let requestRuleURL = detailRequestURL(from: bookContext, fallback: inputURL)
         let request = try tools.requestBuilder.build(
             ruleURL: requestRuleURL,
@@ -873,6 +894,21 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 started: started
             )
         )
+    }
+
+    /// Aggregated Legado sources carry a book-world node as
+    /// `data:;base64,<payload>,{options}`. Their `bookDetail.init` expects the
+    /// previous step as hex and decodes it with `hexDecodeToString`, so feed the
+    /// decoded JSON as hex instead of trying to fetch a `data:` URL over HTTP.
+    private func inlineBookWorldResponse(_ rawURL: String) -> LoadedResponse? {
+        let prefix = "data:;base64,"
+        guard rawURL.lowercased().hasPrefix(prefix) else { return nil }
+        let body = rawURL.dropFirst(prefix.count)
+        guard let comma = body.firstIndex(of: ",") else { return nil }
+        guard let data = Data(base64Encoded: String(body[..<comma])) else { return nil }
+        let hex = data.map { String(format: "%02x", $0) }.joined()
+        return LoadedResponse(finalURL: rawURL, statusCode: nil, headers: [:],
+                              rawData: Data(hex.utf8), text: hex, runtimeEngine: .http)
     }
 
     /// 设置后，目录解析在拿到这么多章后立即收手（不翻页），用于“先读当前章”的懒加载入口。
@@ -1036,7 +1072,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         attemptedRequestURLs.append(request.url)
                     }
                     expansionState.appendAttemptedURL(request.url)
-                    var networkResponse = try await loadPreparedResponse(request, stage: "chapterList")
+        var networkResponse = inlineBookWorldResponse(request.url)
+            ?? (try await loadPreparedResponse(request, stage: "chapterList"))
                     networkResponse = try await applyLoginCheckIfNeeded(
                         networkResponse,
                         source: legado,
