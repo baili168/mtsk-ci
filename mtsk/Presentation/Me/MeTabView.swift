@@ -182,11 +182,7 @@ struct MeTabView: View {
             case .cacheManagement:
                 CacheManagementPage(viewModel: viewModel)
             case .cloudBackup:
-                #if SELF_SIGNED_FULL_ACCESS
                 LocalBackupPage(controller: container.localBackupController)
-                #else
-                CloudBackupPage(viewModel: viewModel, localLibrary: localLibrary)
-                #endif
             case .iCloudSync:
                 ICloudSyncSettingsPage()
             case .about:
@@ -253,57 +249,6 @@ private struct ReaderSettingsPage: View {
 
     var body: some View {
         Form {
-            Section("字体与排版") {
-                Button("导入与管理字体、背景") { showsAppearanceManager = true }
-                Picker("字体", selection: $fontName) {
-                    ForEach(appearance.fontOptions.filter { $0.fontName.isEmpty || UIFont(name: $0.fontName, size: 20) != nil }) { option in
-                        Text(option.title).tag(option.fontName)
-                    }
-                }
-                HStack {
-                    Text("字号")
-                    Slider(value: $fontSize, in: ReaderTypographyLimits.fontSize, step: 1)
-                    Text("\(Int(fontSize))")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("行距")
-                    Slider(value: $lineSpacing, in: 2...16, step: 1)
-                    Text("\(Int(lineSpacing))")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("段间距")
-                    Slider(value: $paragraphSpacing, in: 0...40, step: 1)
-                    Text("\(Int(paragraphSpacing))")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("首行缩进")
-                    Slider(value: $headIndentCharacters, in: ReaderTypographyLimits.headIndentCharacters, step: 1)
-                    Text("\(Int(headIndentCharacters))字")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                Text("0 字为不缩进，默认 2 字。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Picker("对齐", selection: $alignmentRaw) {
-                    Text("左对齐").tag(0)
-                    Text("居中").tag(1)
-                    Text("右对齐").tag(2)
-                    Text("两端对齐").tag(3)
-                }
-                Picker("排版算法", selection: $typesetStyleRaw) {
-                    ForEach(ReaderTypesetStyle.allCases) { style in
-                        Text("\(style.title) · \(style.detail)").tag(style.rawValue)
-                    }
-                }
-            }
-
             Section("阅读外观") {
                 Picker("昼夜模式", selection: dayNightModeBinding) {
                     ForEach(ReaderDayNightMode.allCases) { mode in

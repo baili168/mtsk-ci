@@ -3077,9 +3077,6 @@ private struct ReaderScreen: View {
                 toolbarActionButton(title: "段评", systemImage: "bubble.left.and.bubble.right") {
                     openReviewsPanel()
                 }
-                toolbarActionButton(title: "缓存", systemImage: "square.and.arrow.down") {
-                    openPanel(.cache)
-                }
                 toolbarActionButton(title: "朗读", systemImage: "speaker.wave.2") {
                     chooseListeningMode { startReadAloudDefault(); openPanel(.speech) }
                 }
