@@ -38,12 +38,12 @@ struct CompatibleNavigationRoot<Sidebar: View, Content: View>: View {
                     sidebar
                 } detail: {
                     NavigationStack {
-                        content
+                        content.enablesInteractivePopGesture()
                     }
                 }
             } else {
                 NavigationStack {
-                    content
+                    content.enablesInteractivePopGesture()
                 }
             }
         } else {
