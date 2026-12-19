@@ -189,7 +189,9 @@ final class ReaderSourceSwitchUITests: XCTestCase {
                                           missingChapter: missing, latest: latest)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         tapReaderToolbarItem("reader.sourceSwitch.button", x: 337, in: app)
-        tap(app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch)
+            let candidate = app.buttons["sourceswitch.candidate.c15-reading-flow-candidate"].firstMatch
+            if candidate.exists, candidate.frame.isEmpty { app.swipeUp() }
+            tap(candidate)
         return app
     }
 

@@ -29,6 +29,12 @@ final class ReaderListeningDismissalUITests: XCTestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 25))
         result.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.50)).tap()
         XCTAssertTrue(app.buttons["detail.back.button"].firstMatch.waitForExistence(timeout: 25))
+        let startReading = app.buttons["detail.startReading.button"].firstMatch
+        XCTAssertTrue(startReading.waitForExistence(timeout: 25), app.debugDescription)
+        let startReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            startReading.exists && startReading.isEnabled
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [startReady], timeout: 25), .completed, app.debugDescription)
         let window = app.windows.firstMatch
         let bounds = window.frame
         let safe = bounds.insetBy(dx: 0, dy: 70)
