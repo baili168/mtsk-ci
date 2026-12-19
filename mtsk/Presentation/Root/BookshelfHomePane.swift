@@ -561,20 +561,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 }
                 .accessibilityLabel("新建书架或导入")
                 .accessibilityIdentifier("root.siteManager.button")
-                if let onManageShelf {
-                    Menu {
-                        Button { onManageShelf() } label: { Label("管理当前书架", systemImage: "slider.horizontal.3") }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .regular))
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(InkPaper.surface.opacity(0.6)))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("管理当前书架")
-                    .accessibilityIdentifier("bookshelf.shelf.menu")
-                }
                 if !isEditing, !filteredBooks.isEmpty || !filteredLocalBooks.isEmpty {
                     Button { isEditing = true } label: {
                         Image(systemName: "checkmark.circle")
