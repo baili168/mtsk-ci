@@ -280,7 +280,7 @@ struct SiteManagerTableView: UIViewRepresentable {
                   indexPath.row < parent.sections[indexPath.section].sources.count else { return nil }
             let source = parent.sections[indexPath.section].sources[indexPath.row]
             let isPinned = parent.pinnedTopIDs.contains(source.id)
-            let pin = UIContextualAction(style: .normal, title: isPinned ? "取消置顶" : "置顶") { [weak self] _, _, completion in
+            let pin = UIContextualAction(style: .normal, title: isPinned ? "取消" : "置顶") { [weak self] _, _, completion in
                 completion(true)
                 self?.parent.onTogglePin(source)
             }

@@ -228,7 +228,7 @@ struct SourceFeedList: View {
             }
                 .tint(tint).disabled(busy)
                 .accessibilityIdentifier("source.subscription.update")
-            Button { onAction(.changeAddress(feed)) } label: { Label("改链接", systemImage: "link") }
+            Button { onAction(.changeAddress(feed)) } label: { Label("改址", systemImage: "link") }
                 .labelStyle(.titleOnly)
                 .tint(AppPalette.selectionAccent).disabled(busy)
                 .accessibilityIdentifier("source.subscription.changeAddress")
