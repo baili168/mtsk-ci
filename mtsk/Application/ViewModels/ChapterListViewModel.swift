@@ -38,6 +38,11 @@ final class ChapterListViewModel: ObservableObject {
     private let bookExtraRepository: BookExtraRepositoryProtocol?
     private let switchBookSourceUseCase: SwitchBookSourceUseCase
     private let commitPreparedSourceSwitchUseCase: any CommitPreparedSourceSwitchUseCaseProtocol
+    private lazy var sourceSwitchCoordinator = SourceSwitchCoordinator(
+        switchBookSourceUseCase: switchBookSourceUseCase,
+        commitPreparedSourceSwitchUseCase: commitPreparedSourceSwitchUseCase,
+        progressRepository: progressRepository
+    )
     private(set) var isPersistedBookshelfEntry: Bool
     private(set) var isSwitchingSource: Bool = false
     private var sourceSwitchOperationID: UUID?
@@ -355,56 +360,45 @@ final class ChapterListViewModel: ObservableObject {
                 sourceSwitchOperationID = nil
             }
         }
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.sourceSwitchOperationID == operationID
+                && self.bookID == initialBookID
+                && self.detail.sourceID == initialSourceID
+        }
 
         do {
             let currentChapter = chapters.first(where: { $0.url == progress?.chapterURL })
-            let prepared = try await switchBookSourceUseCase.prepareSwitch(
-                candidate: source,
-                currentDetail: detail,
-                currentChapter: currentChapter,
-                currentChapterIndex: progress?.locator?.chapterIndex ?? currentChapter?.index,
-                currentOffset: progress?.offset ?? 0.0,
-                precheckContent: false,
-                expectedSourceType: sourceType
+            let preparation = try await sourceSwitchCoordinator.prepare(
+                SourceSwitchPrepareRequest(
+                    candidate: source,
+                    currentDetail: detail,
+                    currentChapter: currentChapter,
+                    currentChapterIndex: progress?.locator?.chapterIndex ?? currentChapter?.index,
+                    currentOffset: progress?.offset ?? 0.0,
+                    precheckContent: false,
+                    expectedSourceType: sourceType
+                ),
+                isCurrent: isCurrent
             )
-
-            let preparedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: prepared.targetChapters)
-
-            // Pre-commit validation
-            guard !Task.isCancelled else { return false }
-            guard sourceSwitchOperationID == operationID else { return false }
-            guard bookID == initialBookID, detail.sourceID == initialSourceID else { return false }
-
-            let request = SourceSwitchCommitRequest(
+            let outcome = try await sourceSwitchCoordinator.commit(
+                preparation,
                 previousBookID: bookID,
                 previousProgress: progress,
                 previousExtra: nil,
-                prepared: prepared,
-                mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient
+                mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient,
+                isCurrent: isCurrent,
+                install: { [weak self] change, commitResult in
+                    self?.applyCommitResult(change: change, commitResult: commitResult)
+                }
             )
-
-            let commitResult: SourceSwitchCommitResult
-            do {
-                commitResult = try await commitPreparedSourceSwitchUseCase.execute(request: request)
-            } catch SourceSwitchCommitError.targetAlreadyExists(let targetBookID) {
-                guard sourceSwitchOperationID == operationID else { return false }
-                let existingProgress = try? await progressRepository.fetch(bookID: targetBookID)
-                let conflict = SourceSwitchConflict(
-                    targetBookID: targetBookID,
-                    targetSourceName: source.sourceName,
-                    bookTitle: prepared.targetDetail.displayTitle,
-                    existingChapterTitle: existingProgress?.chapterTitle,
-                    existingProgressPercent: existingProgress?.locator?.progressPercent,
-                    prepared: prepared,
-                    mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient
-                )
+            switch outcome {
+            case .conflict(let conflict):
                 self.sourceSwitchConflict = conflict
                 return false
+            case .applied:
+                return true
             }
-
-            // --- APPLY PHASE: Synchronous, 0 await, 0 cancellation checks ---
-            applyCommitResult(prepared: prepared, commitResult: commitResult, catalog: preparedCatalog)
-            return true
         } catch is CancellationError {
             return false
         } catch {
@@ -415,15 +409,10 @@ final class ChapterListViewModel: ObservableObject {
     }
 
     private func applyCommitResult(
-        prepared: PreparedSourceSwitch,
-        commitResult: SourceSwitchCommitResult,
-        catalog: ChapterCatalogSnapshot
+        change: AppliedBookSourceSwitch,
+        commitResult: SourceSwitchCommitResult
     ) {
-        let change = AppliedBookSourceSwitch(previousBookID: bookID, prepared: prepared, catalog: catalog,
-            progress: commitResult.targetProgress, extra: commitResult.targetExtra)
         installSourceChange(change)
-        AppliedBookSourceSwitch.publish(previousBookID: change.previousBookID, prepared: prepared, catalog: catalog,
-            progress: change.progress, extra: change.extra)
         if commitResult.didReplaceBookshelfEntry {
             NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
         }
@@ -501,8 +490,14 @@ final class ChapterListViewModel: ObservableObject {
         }
         didAttemptProgressHydration = true
         availableSources.removeAll { $0.sourceID == conflict.prepared.targetSourceID }
-        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: conflict.prepared, catalog: catalog,
-            progress: progress, extra: bookExtra)
+        let change = sourceSwitchCoordinator.makeAppliedChange(
+            previousBookID: previousBookID,
+            prepared: conflict.prepared,
+            catalog: catalog,
+            progress: progress,
+            extra: bookExtra
+        )
+        sourceSwitchCoordinator.publish(change)
         return true
     }
 
@@ -512,18 +507,28 @@ final class ChapterListViewModel: ObservableObject {
         isSwitchingSource = true
         defer { isSwitchingSource = false }
         sourceSwitchConflict = nil
-        let request = SourceSwitchCommitRequest(
-            previousBookID: bookID,
-            previousProgress: progress,
-            previousExtra: nil,
-            prepared: conflict.prepared,
-            mode: conflict.mode,
-            overwriteTarget: true
-        )
         do {
             let preparedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters)
-            let commitResult = try await commitPreparedSourceSwitchUseCase.execute(request: request)
-            applyCommitResult(prepared: conflict.prepared, commitResult: commitResult, catalog: preparedCatalog)
+            let preparation = SourceSwitchPreparation(
+                prepared: conflict.prepared,
+                catalog: preparedCatalog
+            )
+            let outcome = try await sourceSwitchCoordinator.commit(
+                preparation,
+                previousBookID: bookID,
+                previousProgress: progress,
+                previousExtra: nil,
+                mode: conflict.mode,
+                overwriteTarget: true,
+                isCurrent: { true },
+                install: { [weak self] change, commitResult in
+                    self?.applyCommitResult(change: change, commitResult: commitResult)
+                }
+            )
+            if case .conflict(let remaining) = outcome {
+                sourceSwitchConflict = remaining
+                return false
+            }
             return true
         } catch {
             errorMessage = "覆盖换源失败：\(error.localizedDescription)"

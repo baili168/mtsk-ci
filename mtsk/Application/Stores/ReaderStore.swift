@@ -462,6 +462,11 @@ final class ReaderStore: ObservableObject {
     private var chapterReviewsKey: String?
     private let switchBookSourceUseCase: SwitchBookSourceUseCase
     private let commitPreparedSourceSwitchUseCase: any CommitPreparedSourceSwitchUseCaseProtocol
+    private lazy var sourceSwitchCoordinator = SourceSwitchCoordinator(
+        switchBookSourceUseCase: switchBookSourceUseCase,
+        commitPreparedSourceSwitchUseCase: commitPreparedSourceSwitchUseCase,
+        progressRepository: progressRepository
+    )
     private var sourceSwitchOperationID: UUID?
     @Published private(set) var isPersistedBookshelfEntry: Bool
     @Published private(set) var isAddingToBookshelf = false
@@ -1991,69 +1996,60 @@ final class ReaderStore: ObservableObject {
                 sourceSwitchOperationID = nil
             }
         }
-        let prepared = try await switchBookSourceUseCase.prepareSwitch(
-            candidate: source,
-            currentDetail: readerSwitchDetail,
-            currentChapter: anchor,
-            currentChapterIndex: anchorIndex,
-            currentOffset: preservedOffset,
-            precheckContent: true,
-            expectedSourceType: sourceType
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.sourceSwitchOperationID == operationID
+                && self.bookID == initialBookID
+                && self.currentChapter.sourceID == initialSourceID
+                && stillVisible()
+        }
+        let preparation = try await sourceSwitchCoordinator.prepare(
+            SourceSwitchPrepareRequest(
+                candidate: source,
+                currentDetail: readerSwitchDetail,
+                currentChapter: anchor,
+                currentChapterIndex: anchorIndex,
+                currentOffset: preservedOffset,
+                precheckContent: true,
+                expectedSourceType: sourceType
+            ),
+            isCurrent: isCurrent
         )
-
-        let preparedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: prepared.targetChapters)
-
-        // Pre-commit validation
-        try Task.checkCancellation()
-        guard sourceSwitchOperationID == operationID else {
-            throw CancellationError()
-        }
-        guard bookID == initialBookID, currentChapter.sourceID == initialSourceID, stillVisible() else {
-            throw CancellationError()
-        }
-        guard let content = prepared.prefetchedContent else {
+        guard let content = preparation.prepared.prefetchedContent else {
             throw SourceSwitchError.unreadableContent("换源预检未获取到正文")
         }
 
-        let commitResult: SourceSwitchCommitResult
         // Serialize against progress saves: block new entries, drain the ones
         // already in flight, then commit. The defer guarantees the flag is
         // restored on every exit including cancellation.
         suspendProgressSaves()
         defer { resumeProgressSaves() }
-        do {
-            try await progressSaveGate.waitUntilDrained()
-            guard bookID == initialBookID, currentChapter.sourceID == initialSourceID,
-                  sourceSwitchOperationID == operationID, stillVisible() else { throw CancellationError() }
-            let commitRequest = SourceSwitchCommitRequest(previousBookID: bookID, prepared: prepared,
-                mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient)
-            commitResult = try await commitPreparedSourceSwitchUseCase.execute(request: commitRequest)
-        } catch SourceSwitchCommitError.targetAlreadyExists(let targetBookID) {
-            let existingProgress = try? await progressService.fetch(bookID: targetBookID)
-            try Task.checkCancellation()
-            let conflict = SourceSwitchConflict(
-                targetBookID: targetBookID,
-                targetSourceName: source.sourceName,
-                bookTitle: prepared.targetDetail.displayTitle,
-                existingChapterTitle: existingProgress?.chapterTitle,
-                existingProgressPercent: existingProgress?.locator?.progressPercent,
-                prepared: prepared,
-                mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient,
-                preservedOffset: preservedOffset
-            )
-            self.sourceSwitchConflict = conflict
-            throw SourceSwitchCommitError.targetAlreadyExists(targetBookID)
-        }
+        try await progressSaveGate.waitUntilDrained()
 
-        // --- APPLY PHASE: Synchronous, 0 await, 0 cancellation checks ---
-        applyPreparedSourceSwitch(
-            prepared: prepared,
-            commitResult: commitResult,
-            content: content,
-            catalog: preparedCatalog
+        let outcome = try await sourceSwitchCoordinator.commit(
+            preparation,
+            previousBookID: bookID,
+            previousProgress: nil,
+            previousExtra: nil,
+            mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient,
+            preservedOffset: preservedOffset,
+            isCurrent: isCurrent,
+            install: { [weak self] _, commitResult in
+                self?.applyPreparedSourceSwitch(
+                    prepared: preparation.prepared,
+                    commitResult: commitResult,
+                    content: content,
+                    catalog: preparation.catalog
+                )
+            }
         )
-
-        return "已切换到 \(source.sourceName) · \(prepared.mappedChapter.title)"
+        switch outcome {
+        case .applied:
+            return "已切换到 \(source.sourceName) · \(preparation.prepared.mappedChapter.title)"
+        case .conflict(let conflict):
+            sourceSwitchConflict = conflict
+            throw SourceSwitchCommitError.targetAlreadyExists(conflict.targetBookID)
+        }
     }
 
     private func applyPreparedSourceSwitch(
@@ -2062,7 +2058,6 @@ final class ReaderStore: ObservableObject {
         content: ChapterContentModel,
         catalog: ChapterCatalogSnapshot
     ) {
-        let previousBookID = bookID
         _ = beginChapterLoad()
 
         // A pending debounced save belongs to the previous book; cancel it so
@@ -2168,8 +2163,6 @@ final class ReaderStore: ObservableObject {
         sourceSearchProgress = nil
         sourceSearchErrorMessage = nil
 
-        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: prepared, catalog: catalog,
-            progress: commitResult.targetProgress, extra: commitResult.targetExtra)
         schedulePrefetchIfNeeded()
     }
 
@@ -2309,8 +2302,14 @@ final class ReaderStore: ObservableObject {
         issue = nil
         catalogNotice = nil
         lastChapterLoadFailure = nil
-        AppliedBookSourceSwitch.publish(previousBookID: previousBookID, prepared: prepared, catalog: catalog,
-            progress: persisted, extra: targetExtra)
+        let change = sourceSwitchCoordinator.makeAppliedChange(
+            previousBookID: previousBookID,
+            prepared: prepared,
+            catalog: catalog,
+            progress: persisted,
+            extra: targetExtra
+        )
+        sourceSwitchCoordinator.publish(change)
         schedulePrefetchIfNeeded()
         return true
     }
@@ -2329,26 +2328,36 @@ final class ReaderStore: ObservableObject {
             throw SourceSwitchError.unreadableContent("换源预检未获取到正文")
         }
 
-        let commitRequest = SourceSwitchCommitRequest(
-            previousBookID: bookID,
-            previousProgress: nil,
-            previousExtra: nil,
-            prepared: conflict.prepared,
-            mode: conflict.mode,
-            overwriteTarget: true
-        )
         suspendProgressSaves()
         defer { resumeProgressSaves() }
         do {
             let preparedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters)
             try await progressSaveGate.waitUntilDrained()
-            let commitResult = try await commitPreparedSourceSwitchUseCase.execute(request: commitRequest)
-            applyPreparedSourceSwitch(
+            let preparation = SourceSwitchPreparation(
                 prepared: conflict.prepared,
-                commitResult: commitResult,
-                content: content,
                 catalog: preparedCatalog
             )
+            let outcome = try await sourceSwitchCoordinator.commit(
+                preparation,
+                previousBookID: bookID,
+                previousProgress: nil,
+                previousExtra: nil,
+                mode: conflict.mode,
+                overwriteTarget: true,
+                isCurrent: { true },
+                install: { [weak self] _, commitResult in
+                    self?.applyPreparedSourceSwitch(
+                        prepared: conflict.prepared,
+                        commitResult: commitResult,
+                        content: content,
+                        catalog: preparedCatalog
+                    )
+                }
+            )
+            if case .conflict(let remaining) = outcome {
+                sourceSwitchConflict = remaining
+                throw SourceSwitchCommitError.targetAlreadyExists(remaining.targetBookID)
+            }
         } catch {
             // Keep the alert so the user can retry or cancel.
             sourceSwitchConflict = conflict
