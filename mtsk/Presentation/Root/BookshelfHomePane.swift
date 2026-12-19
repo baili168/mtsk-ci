@@ -533,6 +533,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 .buttonStyle(AppPressableButtonStyle())
                 .accessibilityIdentifier("bookshelf.continue")
                 .accessibilityLabel("接着读，\(item.title)，\(item.chapterTitle)")
+                .contextMenu { bookshelfContextMenu(for: item) }
+                .accessibilityHint("轻点继续阅读，长按编辑书籍、查看详情、换源或删除")
                 .padding(.top, 4)
             }
             HStack(spacing: 4) {
