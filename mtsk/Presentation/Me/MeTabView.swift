@@ -198,9 +198,7 @@ struct MeTabView: View {
 
 private struct ReaderSettingsPage: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
-    @State private var showsAppearanceManager = false
     @State private var showsSelectionToolbarSettings = false
-    @State private var showsReadingConfigTransfer = false
     @AppStorage("reader.theme.index") private var themeIndex = 0
     @AppStorage("tr_fontName") private var fontName = ""
     @AppStorage("tr_fontSize") private var fontSize = 20.0
@@ -249,22 +247,6 @@ private struct ReaderSettingsPage: View {
 
     var body: some View {
         Form {
-            Section("阅读外观") {
-                Picker("昼夜模式", selection: dayNightModeBinding) {
-                    ForEach(ReaderDayNightMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("reader.settings.dayNightMode")
-                Text("全局模式会同步应用到正文、目录和阅读面板。单本书设置了独立阅读方案时，以单书方案为准。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("阅读配置导入/导出") {
-                    showsReadingConfigTransfer = true
-                }
-            }
-
             Section("朗读与转换") {
                 NavigationLink {
                     TTSConfigSettingsView()
@@ -433,14 +415,8 @@ private struct ReaderSettingsPage: View {
             }
         }
         .appReadableListWidth()
-        .sheet(isPresented: $showsAppearanceManager) {
-            ReaderAppearanceManager(fontName: $fontName, themeIndex: $themeIndex)
-        }
         .sheet(isPresented: $showsSelectionToolbarSettings) {
             ReaderSelectionToolbarSettingsView()
-        }
-        .sheet(isPresented: $showsReadingConfigTransfer) {
-            ReaderReadingConfigTransferView(appearance: appearance)
         }
         .inkScrollBackground()
         .navigationTitle("设置")
@@ -451,18 +427,6 @@ private struct ReaderSettingsPage: View {
         .pageLifecycleLog("ReaderSettingsPage") {
             "fontSize=\(Int(fontSize)) lineSpacing=\(Int(lineSpacing)) headIndent=\(Int(headIndentCharacters))"
         }
-    }
-
-    private var dayNightModeBinding: Binding<ReaderDayNightMode> {
-        Binding(
-            get: {
-                if let mode = ReaderDayNightMode(rawValue: dayNightModeRaw) { return mode }
-                return ReaderThemeOption.option(forStorageIndex: themeIndex).isDark ? .night : .day
-            },
-            set: { mode in
-                dayNightModeRaw = mode.rawValue
-            }
-        )
     }
 
     private func applySpeechHTTPPreset(_ preset: CustomTTSEnginePreset) {

@@ -542,9 +542,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 )
                 Spacer(minLength: 8)
                 Menu {
-                    if let onNewShelf {
-                        Button { onNewShelf() } label: { Label("新建书架", systemImage: "plus.rectangle.on.folder") }
-                    }
                     if let onImportLocalBooks {
                         Button { onImportLocalBooks() } label: { Label("导入本地书籍…", systemImage: "book") }
                     }
