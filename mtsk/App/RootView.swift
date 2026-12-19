@@ -38,12 +38,12 @@ struct CompatibleNavigationRoot<Sidebar: View, Content: View>: View {
                     sidebar
                 } detail: {
                     NavigationStack {
-                        content.enablesInteractivePopGesture()
+                        content
                     }
                 }
             } else {
                 NavigationStack {
-                    content.enablesInteractivePopGesture()
+                    content
                 }
             }
         } else {
@@ -519,17 +519,21 @@ struct RootView: View {
                 case .siteManager:
                     SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
                         .environmentObject(container)
+                        .enablesInteractivePopGesture()
                 case .sourceDetail(let alias):
                     SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
                         .environmentObject(container)
+                        .enablesInteractivePopGesture()
                 case .meSettings(let initialDestination):
                     MeTabView(
                         viewModel: container.meViewModel,
                         initialDestination: initialDestination,
                         localLibrary: localBookLibrary
                     )
+                    .enablesInteractivePopGesture()
                 case .readingHistory:
                     makeReadingHistoryView()
+                        .enablesInteractivePopGesture()
                 case .cloudBackup:
                     #if SELF_SIGNED_FULL_ACCESS
                     LocalBackupPage(controller: container.localBackupController)
@@ -554,6 +558,7 @@ struct RootView: View {
                             await deleteCustomGroup(groupID)
                         }
                     )
+                    .enablesInteractivePopGesture()
                 case .search(let query, let scopeID):
                     SearchView(
                         viewModel: searchViewModel,
@@ -562,12 +567,15 @@ struct RootView: View {
                         initialScope: scopeID.map { .single(sourceID: $0, sourceName: sourceDisplayName(for: $0)) },
                         detailFactory: { makeBookDetailView($0) }
                     )
+                    .enablesInteractivePopGesture()
                 case .discoverSourcePicker:
                     sourcePickerPage
                 case .bookDetail(let sourceID, let detailURL, let bookID):
                     makeBookDetailView(sourceID: sourceID, detailURL: detailURL, bookID: bookID)
+                        .enablesInteractivePopGesture()
                 case .chapterList(let sourceID, let detailURL, let bookID):
                     makeChapterListView(sourceID: sourceID, detailURL: detailURL, bookID: bookID)
+                        .enablesInteractivePopGesture()
                 case .reader(let bookID, let sourceID, let locator):
                     makeReaderView(bookID: bookID, sourceID: sourceID, locator: locator)
                 }
