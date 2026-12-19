@@ -53,7 +53,13 @@ enum C15EarlyShelfFixture {
     static var tocURL: String {
         let rows = (1...169).map { index -> String in
             let name = index == 169 ? latest : "第\(index)章 目录样本"
-            let body = "<article><h1>\(name)</h1><div id='content'><p>C15 第\(index)章离线正文。</p><p>用于验证目录行可恢复。</p></div></article>"
+            let body = """
+                <article><h1>\(name)</h1><div id='content'>
+                <p>C15 第\(index)章离线正文。这一段提供足够长度的确定性文本，用来确认从发现页加入书架后，目录行能够正确对应到正文，而不是被阅读器误判为导航页或空章节。</p>
+                <p>用于验证目录行可恢复，并覆盖跨章翻页、阅读进度保存以及重新打开书籍后的章节定位。内容完全来自本地 data URL，不依赖公网、时间戳或第三方站点数据。</p>
+                <p>目录共 169 章，最后一章用于验证书架最新章节与目录末尾的一致性。</p>
+                </div></article>
+                """
             return "<li><a href=\"\(dataURL(mediaType: "text/html", body: body))\">\(name)</a></li>"
         }.joined()
         return dataURL(mediaType: "text/html", body: "<ul>\(rows)</ul>")
