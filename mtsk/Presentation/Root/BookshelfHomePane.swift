@@ -170,7 +170,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     /// hidden while selecting or when the shelf has no online books.
     private var mastheadHeroBook: BookshelfItemViewData? {
         guard ShelfCoverAppearanceKind.active.headerStyle == .masthead, !isEditing else { return nil }
-        return filteredBooks.first
+        // Big card is the book read most recently, not the first sorted row.
+        return filteredBooks.max { $0.updatedAt < $1.updatedAt }
     }
 
     /// Rows below the hero, without repeating the hero book itself.

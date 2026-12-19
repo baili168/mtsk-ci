@@ -151,10 +151,14 @@ struct LocalBackupPage: View {
                 NavigationLink("分类备份与 WebDAV") {
                     CloudBackupPage(viewModel: backupViewModel(), isAdvancedOnly: true)
                 }
+                NavigationLink("iCloud 同步") {
+                    ICloudSyncSettingsPage()
+                }
+                .accessibilityIdentifier("local.backup.icloudSync")
             } header: {
                 Text("高级")
             } footer: {
-                Text("JSON、.mtskbackup 分类备份和本地书库 ZIP 请在这里恢复。")
+                Text("JSON、.mtskbackup 分类备份和本地书库 ZIP 请在这里恢复；iCloud 同步用于在登录同一账号的设备间同步阅读进度与笔记。")
             }
             .disabled(controller.isWorking || exporting)
         }

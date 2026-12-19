@@ -160,7 +160,7 @@ final class CloudKitReadingSyncEngine: ObservableObject {
                 && detail.localizedDescription.localizedCaseInsensitiveContains("production schema")
         }
         if hasMissingProductionType {
-            return String(localized: "iCloud 同步服务的配置尚未就绪。阅读进度和笔记仍保留在本机，请稍后重试。")
+            return String(localized: "iCloud 容器还没有部署当前环境的数据结构。阅读进度和笔记仍保留在本机；可在 CloudKit 控制台部署 schema 后重试。")
         }
         return error.localizedDescription
     }
