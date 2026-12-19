@@ -90,26 +90,21 @@ final class DependencyContainer: ObservableObject {
     /// 付费功能判断；Pro 入口隐藏时不加锁。
     lazy var premiumGate = PremiumGate(entitlements: entitlementStore)
     lazy var localBookLibrary = LocalBookLibrary()
+    /// One settings/backup view model for the whole app: pages no longer rebuild
+    /// it (and re-run its summary queries) every time they open.
+    lazy var meViewModel = MeViewModel(
+        sourceRepository: sourceRepository, cacheRepository: cacheRepository,
+        progressRepository: progressRepository, coverStore: coverStore,
+        fetchSearchHistoryUseCase: fetchSearchHistoryUseCase, saveSearchHistoryUseCase: saveSearchHistoryUseCase,
+        fetchBookDetailUseCase: fetchBookDetailUseCase, fetchChapterListUseCase: fetchChapterListUseCase,
+        fetchChapterContentUseCase: fetchChapterContentUseCase, appLogger: logger,
+        bookDataStore: backupBookDataStore, premiumGate: premiumGate
+    )
     lazy var iCloudBackupController: ICloudBackupController = {
-        let viewModel = MeViewModel(
-            sourceRepository: sourceRepository, cacheRepository: cacheRepository,
-            progressRepository: progressRepository, coverStore: coverStore,
-            fetchSearchHistoryUseCase: fetchSearchHistoryUseCase, saveSearchHistoryUseCase: saveSearchHistoryUseCase,
-            fetchBookDetailUseCase: fetchBookDetailUseCase, fetchChapterListUseCase: fetchChapterListUseCase,
-            fetchChapterContentUseCase: fetchChapterContentUseCase, appLogger: logger, bookDataStore: backupBookDataStore,
-            premiumGate: premiumGate
-        )
-        return ICloudBackupController(library: localBookLibrary, gate: premiumGate, makeViewModel: { viewModel })
+        ICloudBackupController(library: localBookLibrary, gate: premiumGate, makeViewModel: { [unowned self] in self.meViewModel })
     }()
     lazy var localBackupController = LocalBackupController(library: localBookLibrary, makeViewModel: { [unowned self] in
-        MeViewModel(
-            sourceRepository: self.sourceRepository, cacheRepository: self.cacheRepository,
-            progressRepository: self.progressRepository, coverStore: self.coverStore,
-            fetchSearchHistoryUseCase: self.fetchSearchHistoryUseCase, saveSearchHistoryUseCase: self.saveSearchHistoryUseCase,
-            fetchBookDetailUseCase: self.fetchBookDetailUseCase, fetchChapterListUseCase: self.fetchChapterListUseCase,
-            fetchChapterContentUseCase: self.fetchChapterContentUseCase, appLogger: self.logger,
-            bookDataStore: self.backupBookDataStore, premiumGate: self.premiumGate
-        )
+        self.meViewModel
     }, annotationRepository: self.bookAnnotationRepository)
 
     // MARK: - Eager (lightweight, needed for bookshelf display)

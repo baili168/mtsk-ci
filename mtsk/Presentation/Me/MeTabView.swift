@@ -82,7 +82,6 @@ struct MeTabView: View {
             }
 
             Section {
-                settingsRow(title: String(localized: "漫画阅读界面设置"), destination: .comicReaderSettings)
                 settingsRow(title: String(localized: "文本阅读界面设置"), destination: .readerSettings)
                 Toggle("显示书源检测进度条", isOn: $showSourceCheckBanner)
             } header: {

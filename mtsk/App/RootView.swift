@@ -524,7 +524,7 @@ struct RootView: View {
                         .environmentObject(container)
                 case .meSettings(let initialDestination):
                     MeTabView(
-                        viewModel: makeMeViewModel(),
+                        viewModel: container.meViewModel,
                         initialDestination: initialDestination,
                         localLibrary: localBookLibrary
                     )
@@ -534,7 +534,7 @@ struct RootView: View {
                     #if SELF_SIGNED_FULL_ACCESS
                     LocalBackupPage(controller: container.localBackupController)
                     #else
-                    CloudBackupPage(viewModel: makeMeViewModel(), localLibrary: localBookLibrary)
+                    CloudBackupPage(viewModel: container.meViewModel, localLibrary: localBookLibrary)
                     #endif
                 case .announcement:
                     AnnouncementPage()
@@ -2288,27 +2288,6 @@ struct RootView: View {
             searchViewModel.prepareForPresentation(source: nil)
         }
         navigationCoordinator.present(.search(query: query, scopeID: effectiveSourceID))
-    }
-
-    private func makeMeViewModel() -> MeViewModel {
-        MeViewModel(
-            sourceRepository: container.sourceRepository,
-            cacheRepository: container.cacheRepository,
-            progressRepository: container.progressRepository,
-            coverStore: container.coverStore,
-            fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
-            saveSearchHistoryUseCase: container.saveSearchHistoryUseCase,
-            fetchBookDetailUseCase: container.fetchBookDetailUseCase,
-            fetchChapterListUseCase: container.fetchChapterListUseCase,
-            fetchChapterContentUseCase: container.fetchChapterContentUseCase,
-            appLogger: container.logger,
-            bookDataStore: container.backupBookDataStore,
-            imageCaches: ImageCacheMaintenance(
-                comicPipeline: container.comicImagePipeline,
-                decodedImages: .shared
-            ),
-            premiumGate: container.premiumGate
-        )
     }
 
     private func sourceMatchesPickerQuery(_ source: SourceSummary) -> Bool {
