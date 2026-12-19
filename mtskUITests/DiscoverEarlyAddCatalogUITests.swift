@@ -55,6 +55,8 @@ final class DiscoverEarlyAddCatalogUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let catalog = app.buttons["reader.catalog.button"].firstMatch
         XCTAssertTrue(catalog.waitForExistence(timeout: 15), app.debugDescription)
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in catalog.isHittable }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 15), .completed, app.debugDescription)
         catalog.tap()
         XCTAssertTrue(app.cells["chapter.row.0"].waitForExistence(timeout: 20), app.debugDescription)
         let bottom = app.buttons["catalog.scroll.toggle.button"].firstMatch

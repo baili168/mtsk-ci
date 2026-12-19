@@ -344,8 +344,6 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
         try await database.withTransaction { db in
-            // 历史与 sources 没有外键（INSERT OR REPLACE 的级联会误删历史），删除源时手动清理。
-            try db.execute("DELETE FROM source_update_history WHERE source_id = ?;", bindings: [.text(alias)])
             try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)])
         }
     }
@@ -361,10 +359,6 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         while start < unique.count {
             let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            statements.append(SQLiteStatement(
-                "DELETE FROM source_update_history WHERE source_id IN (\(placeholders));",
-                bindings: chunk.map(SQLiteValue.text)
-            ))
             statements.append(SQLiteStatement(
                 "DELETE FROM sources WHERE id IN (\(placeholders));",
                 bindings: chunk.map(SQLiteValue.text)
@@ -393,7 +387,6 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
                 try db.execute("UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
                                bindings: [.double(Date().timeIntervalSince1970), .text(source.id)])
             case .delete:
-                try db.execute("DELETE FROM source_update_history WHERE source_id = ?;", bindings: [.text(source.id)])
                 try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(source.id)])
             }
             return source.source.sourceName
