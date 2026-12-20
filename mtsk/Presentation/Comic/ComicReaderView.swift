@@ -579,8 +579,7 @@ import UIKit
                     Button("完成") { dismiss() }
                 }
             }
-            .modifier(ComicSettingsBackground())
-            .tint(Self.accent)
+            .readerSettingsFormStyle()
         }
         .preferredColorScheme(AppSkinBehavior.active.comicForcesDarkScheme ? .dark : nil)
     }
@@ -589,22 +588,6 @@ import UIKit
 }
 
 // MARK: - UIKit 桥接
-
-/// 设置表深色底（与阅读器 chrome 同色；iOS 15 无 scrollContentBackground，仅 16+ 隐藏默认底）。
-private struct ComicSettingsBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 16.0, *) {
-                content
-                    .scrollContentBackground(.hidden)
-                    .background(ReadingChromeStyle.background.ignoresSafeArea())
-            } else {
-                content
-                    .background(ReadingChromeStyle.background.ignoresSafeArea())
-            }
-        }
-    }
-}
 
 /// 值变更的系统版本兼容（与 RootView.onChangeCompat 同语义）。
 private struct ComicChangeModifier<Value: Equatable>: ViewModifier {

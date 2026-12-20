@@ -1187,6 +1187,22 @@ extension View {
 
 }
 
+/// Shared background/tint for every reader settings form, including comic.
+struct ReaderSettingsFormBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(ReaderSettingsStyle.panelBackground.ignoresSafeArea())
+            .tint(ReaderSettingsStyle.accent)
+    }
+}
+
+extension View {
+    func readerSettingsFormStyle() -> some View {
+        modifier(ReaderSettingsFormBackground())
+    }
+}
+
 struct ReaderToolbarActionButton: View {
     let title: String
     var assetName: String? = nil
