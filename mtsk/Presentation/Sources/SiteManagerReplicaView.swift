@@ -166,12 +166,12 @@ struct SiteManagerReplicaView: View {
             .onChangeCompat(of: viewModel.subscriptionReview.isEmpty) { isEmpty in
                 if !isEmpty { isSubscriptionReviewPresented = true }
             }
-            .alert("更新全部订阅？", isPresented: $confirmUpdateAll) {
+            .alert("检查全部订阅更新？", isPresented: $confirmUpdateAll) {
                 Button("取消", role: .cancel) {}
-                Button("更新已关联书源") { Task { await viewModel.updateAllSubscriptions() } }
+                Button("检查并预览") { Task { await viewModel.updateAllSubscriptions() } }
                     .accessibilityIdentifier("source.feeds.applyAll")
             } message: {
-                Text("仅更新已开启订阅中匹配的书源，不自动添加新源。规则发生变化时，该源的目录和正文缓存需要重新加载。")
+                Text("先检查并打开预览；确认后只更新已关联书源，不自动添加新源。规则变化后，该源的目录和正文缓存需要重新加载。")
             }
 
             overlays(snapshot)
@@ -502,7 +502,7 @@ struct SiteManagerReplicaView: View {
             .accessibilityIdentifier("source.feeds.checkAll")
         }
         Button { confirmUpdateAll = true } label: {
-            Label("更新全部订阅", systemImage: "arrow.down.circle")
+            Label("检查全部订阅更新", systemImage: "arrow.down.circle")
         }.disabled(!canRunBatch)
         .accessibilityIdentifier("source.subscriptions.updateAll")
     }

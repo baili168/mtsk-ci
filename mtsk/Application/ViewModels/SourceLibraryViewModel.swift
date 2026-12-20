@@ -1146,11 +1146,20 @@ final class SourceLibraryViewModel: ObservableObject {
             do {
                 guard try await sourceRepository.database.participatesInSubscriptionBatch(feed) else { continue }
                 if apply {
+                    // "更新全部" now goes through the same review as checking:
+                    // nothing is written before the user confirms. Only members
+                    // already installed are considered, so new sources are not
+                    // silently added by this entry.
                     let batch = try await inspectSubscription(feed)
-                    let result = try await applyCheckedSubscription(batch, feed: feed)
-                    summary.updated += result.updated
-                    summary.unchanged += result.unchanged
-                    summary.failed += result.failed
+                    let updates = batch.preview.updateCount
+                    guard updates > 0 else { continue }
+                    reviewGroups.append(SubscriptionReviewGroup(feed: feed, batch: batch))
+                    summary.updated += updates
+                    summary.unchanged += batch.preview.items.count - updates
+                    summary.failed += max(0, feed.members.count - batch.preview.items.count)
+                    try? await sourceRepository.database.recordSubscriptionCheck(
+                        feed, available: updates, updated: false, error: nil
+                    )
                 } else {
                     // Check mode must see the whole file, including members that
                     // are not installed yet. A refresh-only batch only reports
@@ -1187,11 +1196,17 @@ final class SourceLibraryViewModel: ObservableObject {
             } catch is CancellationError { break }
             catch { summary.failed += feed.members.count }
         }
-        subscriptionReview = apply ? [] : reviewGroups
+        subscriptionReview = reviewGroups
         if apply, summary.updated > 0 || summary.failed > 0 { await loadSources() } else { await reloadSubscriptions() }
         guard !Task.isCancelled else { return }
-        let message = apply ? summary.message
-            : "可更新 \(summary.updated) 个，新书源 \(summary.additions) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
+        let message: String
+        if apply {
+            message = summary.updated > 0
+                ? "发现 \(summary.updated) 个书源可更新，已打开预览；确认后才会写入。"
+                : "已关联书源均为最新版本。"
+        } else {
+            message = "可更新 \(summary.updated) 个，新书源 \(summary.additions) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
+        }
         if summary.failed > 0 { presentWarning(message) } else { presentSuccess(message) }
     }
 
