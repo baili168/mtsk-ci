@@ -278,6 +278,7 @@ private struct ReaderScreen: View {
     @State private var cachedChapterIDs: Set<String> = []
     @State private var isHandlingChapterTurn = false
     @AppStorage(SourceSwitchPreferences.relaxAuthorMatchKey) private var relaxSourceAuthorMatch = false
+    @AppStorage(ReaderInlineReviewPreference.showKey) private var showsInlineReviewBubbles = true
     @State private var sourceSwitchTask: Task<Void, Never>?
     @State private var sourceSwitchingSourceID: String?
     @State private var sourceSwitchFailure: String?
@@ -3067,6 +3068,14 @@ private struct ReaderScreen: View {
                 }
                 toolbarActionButton(title: "段评", systemImage: "bubble.left.and.bubble.right") {
                     openReviewsPanel()
+                }
+                toolbarActionButton(
+                    title: showsInlineReviewBubbles ? "隐藏段评气泡" : "显示段评气泡",
+                    systemImage: showsInlineReviewBubbles ? "eye.slash" : "eye"
+                ) {
+                    showsInlineReviewBubbles.toggle()
+                    closeActivePanel()
+                    Task { _ = await viewModel.reload() }
                 }
                 toolbarActionButton(title: "朗读", systemImage: "speaker.wave.2") {
                     chooseListeningMode { startReadAloudDefault(); openPanel(.speech) }

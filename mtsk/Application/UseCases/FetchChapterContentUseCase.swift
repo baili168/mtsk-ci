@@ -409,7 +409,10 @@ struct FetchChapterContentUseCase {
     /// Keep source/cache text intact so a later change to the catalog title is reversible.
     static func displayBody(_ content: ChapterContentModel, chapterTitle: String?) -> String {
         let titles = [content.title, chapterTitle].compactMap { $0 }.map { ReaderInlineMedia.plainTitle($0) }
-        let text = ReaderInlineMedia.restoringParagraphBubbles(in: prepareReadableText(content.cleanContent), from: content.rawContent)
+        let prepared = prepareReadableText(content.cleanContent)
+        let text = ReaderInlineReviewPreference.isEnabled
+            ? ReaderInlineMedia.restoringParagraphBubbles(in: prepared, from: content.rawContent)
+            : prepared
         return ContentCleaner.removingRepeatedChapterTitle(from: text, titles: titles)
     }
 

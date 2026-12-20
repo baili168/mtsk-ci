@@ -1,4 +1,11 @@
 import Foundation
+
+enum ReaderInlineReviewPreference {
+    static let showKey = "reader.showInlineReviewBubbles"
+    static var isEnabled: Bool {
+        (UserDefaults.standard.object(forKey: showKey) as? Bool) ?? true
+    }
+}
 #if canImport(UIKit)
 import UIKit
 import CoreText
