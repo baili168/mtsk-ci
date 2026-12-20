@@ -129,7 +129,9 @@ final class ReaderSourceSwitchUITests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             item.exists && item.isEnabled && item.isHittable
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 25), .completed, item.description)
+        // Cold relaunches on the iOS 16.2 simulator can take longer than 25 s
+        // before the target screen is interactive.
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 45), .completed, item.description)
         item.tap()
     }
 

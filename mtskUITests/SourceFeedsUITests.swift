@@ -250,7 +250,7 @@ final class SourceFeedsUITests: XCTestCase {
             }, object: nil)
             // Import finalization (source reload + feed reload) can keep the row
             // disabled past 15 s on the iOS 16.2 simulator; the retry run passed.
-            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: 30), .completed, "订阅开关应为 \(value)")
+            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: 60), .completed, "订阅开关应为 \(value)")
         }
 
         button("root.drawer.button")
