@@ -41,6 +41,14 @@ final class FeedUpdateTests: XCTestCase {
             subscriptionDownload: { url in try await fixture.download(url) })
     }
 
+    @MainActor private func confirmAllReviewedUpdates(_ vm: SourceLibraryViewModel) async {
+        let selections = Dictionary(uniqueKeysWithValues: vm.subscriptionReview.map { group in
+            (group.id, Set(group.preview.items.filter { $0.status == .update }.map(\.selectionAlias)))
+        })
+        guard !selections.isEmpty else { return }
+        _ = await vm.confirmSubscriptionReview(selections)
+    }
+
     @MainActor func testAdditionsOnlyInsertSelectedNewMembersAndUseReviewedBytes() async throws {
         let fixture = Fixture()
         let vm = model(fixture)
@@ -107,8 +115,6 @@ final class FeedUpdateTests: XCTestCase {
         fixture.rows = [("新版甲", "a"), ("新版乙", "b")]
         await vm.checkAllSubscriptions()
         XCTAssertTrue(vm.notice?.message.contains("全部订阅均已关闭") == true)
-        await vm.updateAllSubscriptions()
-        XCTAssertTrue(vm.notice?.message.contains("全部订阅均已关闭") == true)
         XCTAssertEqual(fixture.requests, 1)
         XCTAssertEqual(vm.sources, original)
         XCTAssertFalse(vm.isUpdatingSubscriptions)
@@ -120,7 +126,8 @@ final class FeedUpdateTests: XCTestCase {
         let checked = try XCTUnwrap(vm.subscriptionFeeds.first)
         XCTAssertFalse(checked.isEnabled)
         await vm.setSubscriptionEnabled(checked, enabled: true)
-        await vm.updateAllSubscriptions()
+        await vm.checkAllSubscriptions()
+        await confirmAllReviewedUpdates(vm)
         XCTAssertEqual(fixture.requests, 3)
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
     }
@@ -137,7 +144,8 @@ final class FeedUpdateTests: XCTestCase {
         fixture.rows = [("新版甲", "a"), ("新版乙", "b")]
         fixture.requestedPaths = []
         await vm.checkAllSubscriptions()
-        await vm.updateAllSubscriptions()
+        await vm.checkAllSubscriptions()
+        await confirmAllReviewedUpdates(vm)
         XCTAssertEqual(fixture.requestedPaths, ["/two", "/two"])
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "新版乙"])
         XCTAssertNil(vm.subscriptionFeeds.first { $0.address == address }?.lastCheckedAt)

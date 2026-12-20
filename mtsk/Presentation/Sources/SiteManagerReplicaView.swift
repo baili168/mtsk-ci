@@ -25,7 +25,6 @@ struct SiteManagerReplicaView: View {
     @State private var subscriptionDeleteTarget: SourceSubscription?
     @State private var subscriptionRenameTarget: SourceSubscription?
     @State private var subscriptionRenameDraft = ""
-    @State private var confirmUpdateAll = false
     @State private var checkingSubscriptions: Task<Void, Never>?
     @State private var importDraft = SourceImportDraft()
     @State private var isEditingList = false
@@ -166,14 +165,6 @@ struct SiteManagerReplicaView: View {
             .onChangeCompat(of: viewModel.subscriptionReview.isEmpty) { isEmpty in
                 if !isEmpty { isSubscriptionReviewPresented = true }
             }
-            .alert("检查全部订阅更新？", isPresented: $confirmUpdateAll) {
-                Button("取消", role: .cancel) {}
-                Button("检查并预览") { Task { await viewModel.updateAllSubscriptions() } }
-                    .accessibilityIdentifier("source.feeds.applyAll")
-            } message: {
-                Text("先检查并打开预览；确认后只更新已关联书源，不自动添加新源。规则变化后，该源的目录和正文缓存需要重新加载。")
-            }
-
             overlays(snapshot)
         }
         .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: isEditingList)
@@ -501,10 +492,6 @@ struct SiteManagerReplicaView: View {
             .disabled(!canRunBatch)
             .accessibilityIdentifier("source.feeds.checkAll")
         }
-        Button { confirmUpdateAll = true } label: {
-            Label("检查全部订阅更新", systemImage: "arrow.down.circle")
-        }.disabled(!canRunBatch)
-        .accessibilityIdentifier("source.subscriptions.updateAll")
     }
 
     @ViewBuilder private var siteMoreMenuContent: some View {

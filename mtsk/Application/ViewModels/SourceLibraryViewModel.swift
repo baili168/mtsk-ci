@@ -1120,12 +1120,14 @@ final class SourceLibraryViewModel: ObservableObject {
         subscriptionReview = []
     }
 
-    func checkAllSubscriptions() async { await processAllSubscriptions(apply: false) }
-    func updateAllSubscriptions() async { await processAllSubscriptions(apply: true) }
+    func checkAllSubscriptions() async { await processAllSubscriptions() }
 
-    private func processAllSubscriptions(apply: Bool) async {
-        let title = apply ? "正在更新订阅" : "正在检查订阅"
-        do { try startSubscriptionOperation(title) } catch { return }
+    /// One entry for every enabled subscription: read the whole file, record
+    /// availability, and publish a grouped review. Nothing is written until the
+    /// user confirms in that sheet, so a separate "update all" path would only
+    /// duplicate this one.
+    private func processAllSubscriptions() async {
+        do { try startSubscriptionOperation("正在检查订阅") } catch { return }
         defer { subscriptionProgress = nil }
         clearFeedback()
         let all: [SourceSubscription]
@@ -1142,71 +1144,41 @@ final class SourceLibraryViewModel: ObservableObject {
         var reviewGroups: [SubscriptionReviewGroup] = []
         for (index, feed) in feeds.enumerated() {
             if Task.isCancelled { break }
-            subscriptionProgress = "\(title) \(index + 1)/\(feeds.count)"
+            subscriptionProgress = "正在检查订阅 \(index + 1)/\(feeds.count)"
             do {
                 guard try await sourceRepository.database.participatesInSubscriptionBatch(feed) else { continue }
-                if apply {
-                    // "更新全部" now goes through the same review as checking:
-                    // nothing is written before the user confirms. Only members
-                    // already installed are considered, so new sources are not
-                    // silently added by this entry.
-                    let batch = try await inspectSubscription(feed)
-                    let updates = batch.preview.updateCount
-                    guard updates > 0 else { continue }
-                    reviewGroups.append(SubscriptionReviewGroup(feed: feed, batch: batch))
-                    summary.updated += updates
-                    summary.unchanged += batch.preview.items.count - updates
-                    summary.failed += max(0, feed.members.count - batch.preview.items.count)
+                // Checking must see the whole file, including members that are
+                // not installed yet; a refresh-only batch would hide new sources.
+                let snapshot = try await inspectSubscriptionSnapshot(feed)
+                try Task.checkCancellation()
+                let additions = snapshot.preview.items.filter {
+                    $0.status == .new && feed.members[$0.alias] == nil
+                }.count
+                let updates = snapshot.preview.items.filter {
+                    feed.members[$0.alias] != nil && $0.status == .update
+                }.count
+                let matched = snapshot.preview.items.filter { feed.members[$0.alias] != nil }.count
+                summary.additions += additions
+                summary.updated += updates
+                summary.unchanged += snapshot.preview.items.count - additions - updates
+                summary.failed += max(0, feed.members.count - matched)
+                if additions > 0 || updates > 0 {
                     try? await sourceRepository.database.recordSubscriptionCheck(
-                        feed, available: updates, updated: false, error: nil
+                        feed, available: additions + updates, updated: false, error: nil
                     )
+                    reviewGroups.append(SubscriptionReviewGroup(feed: feed, batch: snapshot))
                 } else {
-                    // Check mode must see the whole file, including members that
-                    // are not installed yet. A refresh-only batch only reports
-                    // changed rules of existing members.
-                    let snapshot = try await inspectSubscriptionSnapshot(feed)
-                    try Task.checkCancellation()
-                    let additions = snapshot.preview.items.filter {
-                        $0.status == .new && feed.members[$0.alias] == nil
-                    }.count
-                    let updates = snapshot.preview.items.filter {
-                        feed.members[$0.alias] != nil && $0.status == .update
-                    }.count
-                    let matched = snapshot.preview.items.filter { feed.members[$0.alias] != nil }.count
-                    summary.additions += additions
-                    summary.updated += updates
-                    summary.unchanged += snapshot.preview.items.count - additions - updates
-                    summary.failed += max(0, feed.members.count - matched)
-                    if additions > 0 || updates > 0 {
-                        // Pull-to-check records availability only. Opening a
-                        // preview here would block the subsequent bulk update;
-                        // the row's swipe check owns the explicit review flow.
-                        try? await sourceRepository.database.recordSubscriptionCheck(
-                            feed, available: additions + updates, updated: false, error: nil
-                        )
-                        reviewGroups.append(SubscriptionReviewGroup(feed: feed, batch: snapshot))
-                    } else {
-                        // Pull-to-check must move an unchanged feed out of the
-                        // 待检查 bucket, exactly like the single-row check.
-                        try? await sourceRepository.database.recordSubscriptionCheck(
-                            feed, available: 0, updated: false, error: nil
-                        )
-                    }
+                    try? await sourceRepository.database.recordSubscriptionCheck(
+                        feed, available: 0, updated: false, error: nil
+                    )
                 }
             } catch is CancellationError { break }
             catch { summary.failed += feed.members.count }
         }
         subscriptionReview = reviewGroups
-        if apply, summary.updated > 0 || summary.failed > 0 { await loadSources() } else { await reloadSubscriptions() }
+        await reloadSubscriptions()
         guard !Task.isCancelled else { return }
-        let message: String
-        if apply {
-            message = summary.updated > 0
-                ? "发现 \(summary.updated) 个书源可更新，已打开预览；确认后才会写入。"
-                : "已关联书源均为最新版本。"
-        } else {
-            message = "可更新 \(summary.updated) 个，新书源 \(summary.additions) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
-        }
+        let message = "可更新 \(summary.updated) 个，新书源 \(summary.additions) 个，未变化 \(summary.unchanged) 个，检查失败 \(summary.failed) 个"
         if summary.failed > 0 { presentWarning(message) } else { presentSuccess(message) }
     }
 
