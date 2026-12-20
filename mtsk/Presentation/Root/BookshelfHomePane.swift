@@ -919,23 +919,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
 
     @ViewBuilder
     private func bookshelfContextMenu(for item: BookshelfItemViewData) -> some View {
-        Button {
-            selectedOnlineBookIDs = [item.bookID]
-            isEditing = true
-        } label: {
-            Label("多选书籍", systemImage: "checkmark.circle")
-        }
-        .accessibilityIdentifier("bookshelf.selection.context")
-        if let onToggleDisplayMode {
-            Button(action: onToggleDisplayMode) {
-                if displayMode == .cover {
-                    Label("切换为列表", systemImage: "list.bullet")
-                } else {
-                    Label("切换为书封", systemImage: "square.grid.2x2")
-                }
-            }
-            .accessibilityIdentifier("bookshelf.display.context")
-        }
         Button { whenEnriched(item, .edit) { editingBook = item } } label: { Label("编辑书籍", systemImage: "pencil") }
             .accessibilityIdentifier("bookshelf.edit.\(item.bookID)")
         Button { whenEnriched(item, .coverPicker) { coverPickerBook = item } } label: {

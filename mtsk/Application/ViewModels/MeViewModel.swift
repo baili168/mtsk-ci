@@ -1644,15 +1644,6 @@ final class MeViewModel: ObservableObject {
         return succeeded
     }
 
-    func validateICloudBackup(_ data: Data) throws {
-        _ = try decodeValidatedICloudBackup(from: data)
-    }
-
-    func restoreICloudBackup(from data: Data, localBooks: [LocalBook] = []) async throws {
-        let package = try decodeValidatedICloudBackup(from: data)
-        try await restoreICloudBackup(package: package, localBooks: localBooks)
-    }
-
     func restoreICloudBackup(package: BackupPackage, localBooks: [LocalBook] = [],
                              strategy: BackupRestoreMergeStrategy = .keepNewer,
                              recordDecisions: [String: WebDAVRestoreRecordDecision] = [:]) async throws {

@@ -1524,7 +1524,7 @@ private struct ReaderScreen: View {
                 openSourceChapterReviews()
             }, at: 1)
         }
-        items.insert(.init(id: "paragraphReviews", systemImage: "bubble.left.and.bubble.right", accessibilityLabel: String(localized: "段评来源")) {
+        items.insert(.init(id: "paragraphReviews", systemImage: "bubble.left.and.bubble.right", accessibilityLabel: String(localized: "段评")) {
             openReviewsPanel()
         }, at: 1)
         return items

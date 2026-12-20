@@ -26,7 +26,7 @@ enum ReaderPanel: String, Identifiable {
         case .tools: return "更多"
         case .speech: return "听书"
         case .cache: return "缓存"
-        case .reviews: return "书评"
+        case .reviews: return "段评"
         case .sourceSwitch: return "换源"
         case .catalog: return "目录"
         case .tutorial: return "阅读说明"
