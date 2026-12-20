@@ -39,6 +39,7 @@ final class LocalBackupController: ObservableObject {
 
     private let library: LocalBookLibrary
     private let makeViewModel: () -> MeViewModel
+    private lazy var snapshotBuilder = BackupSnapshotBuilder(makeViewModel: makeViewModel)
     let directory: URL
     private let defaults: UserDefaults
     private let annotationRepository: SQLiteBookAnnotationRepository?
@@ -72,7 +73,7 @@ final class LocalBackupController: ObservableObject {
             guard !included.contains(where: { $0.pendingArchiveRestore == true }) else {
                 throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先完成恢复后再备份。")
             }
-            let artifact = try await makeViewModel().exportBackupData(localBooks: books, forICloud: true)
+            let artifact = try await snapshotBuilder.build(localBooks: books, forICloud: true)
             let root = library.rootURL
             let directory = directory
             let record = try await run {

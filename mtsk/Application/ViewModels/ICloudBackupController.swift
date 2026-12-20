@@ -20,6 +20,7 @@ final class ICloudBackupController: ObservableObject {
     private let library: LocalBookLibrary
     private let gate: PremiumGate
     private let makeViewModel: () -> MeViewModel
+    private lazy var snapshotBuilder = BackupSnapshotBuilder(makeViewModel: makeViewModel)
     private let defaults: UserDefaults
 
     init(store: BackupStore? = nil, library: LocalBookLibrary, gate: PremiumGate,
@@ -122,7 +123,7 @@ final class ICloudBackupController: ObservableObject {
             throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先重试恢复后再备份。")
         }
         let viewModel = makeViewModel()
-        let artifact = try await viewModel.exportBackupData(localBooks: localBooks, forICloud: true)
+        let artifact = try await snapshotBuilder.build(localBooks: localBooks, forICloud: true)
         if automatic, artifact.isEmptyForAutomaticICloudBackup, books.isEmpty {
             message = "本机没有书源、书架和待备份的本地书籍，已跳过自动备份。"
             return
