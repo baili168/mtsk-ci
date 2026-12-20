@@ -91,7 +91,7 @@ struct SubscriptionReviewSheet: View {
 
     private func sortedItems(_ group: SubscriptionReviewGroup) -> [SourceImportPreview.Item] {
         let rank: [SourceImportPreview.Item.Status: Int] = [.new: 0, .update: 1, .unchanged: 2]
-        return group.preview.items.enumerated()
+        return group.visibleItems.enumerated()
             .sorted { lhs, rhs in
                 let left = rank[lhs.element.status] ?? 3
                 let right = rank[rhs.element.status] ?? 3
@@ -101,10 +101,14 @@ struct SubscriptionReviewSheet: View {
     }
 
     private func countsText(_ group: SubscriptionReviewGroup) -> String {
+        let items = group.visibleItems
+        let added = items.filter { $0.status == .new }.count
+        let updated = items.filter { $0.status == .update }.count
+        let unchanged = items.filter { $0.status == .unchanged }.count
         var parts: [String] = []
-        if group.preview.newCount > 0 { parts.append("新增 \(group.preview.newCount)") }
-        if group.preview.updateCount > 0 { parts.append("更新 \(group.preview.updateCount)") }
-        if group.preview.unchangedCount > 0 { parts.append("未变化 \(group.preview.unchangedCount)") }
+        if added > 0 { parts.append("新增 \(added)") }
+        if updated > 0 { parts.append("更新 \(updated)") }
+        if unchanged > 0 { parts.append("未变化 \(unchanged)") }
         return parts.joined(separator: " · ")
     }
 
@@ -117,7 +121,7 @@ struct SubscriptionReviewSheet: View {
     private func defaultSelection(for group: SubscriptionReviewGroup) -> SourceImportPreview.Selection {
         var selection = SourceImportPreview.Selection()
         selection.selectAll(false)
-        for item in group.preview.items where item.status != .unchanged {
+        for item in group.visibleItems where item.status != .unchanged {
             selection.toggle(item)
         }
         return selection
@@ -137,7 +141,8 @@ struct SubscriptionReviewSheet: View {
 
     private var selectedCount: Int {
         groups.reduce(0) { total, group in
-            total + selection(for: group).count(in: group.preview)
+            let value = selection(for: group)
+            return total + group.visibleItems.filter { value.contains($0) }.count
         }
     }
 
@@ -145,7 +150,7 @@ struct SubscriptionReviewSheet: View {
         var result: [UUID: Set<String>] = [:]
         for group in groups {
             let value = selection(for: group)
-            let aliases = Set(group.preview.items.filter { value.contains($0) }.map(\.selectionAlias))
+            let aliases = Set(group.visibleItems.filter { value.contains($0) }.map(\.selectionAlias))
             if !aliases.isEmpty { result[group.id] = aliases }
         }
         return result

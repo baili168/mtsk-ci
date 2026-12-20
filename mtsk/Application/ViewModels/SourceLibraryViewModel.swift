@@ -1086,10 +1086,19 @@ final class SourceLibraryViewModel: ObservableObject {
             guard !Task.isCancelled else { break }
             let selected = selections[group.id] ?? []
             guard !selected.isEmpty else { continue }
-            let selectedItems = group.preview.items.filter { selected.contains($0.selectionAlias) }
+            // A feed's file can contain sources owned by another subscription.
+            // Only rows this feed already owns (updates) or can newly claim
+            // (additions) belong to this group's commit.
+            let selectedItems = group.preview.items.filter {
+                selected.contains($0.selectionAlias)
+                    && ($0.status == .new || group.feed.members[$0.alias] != nil)
+            }
+            guard !selectedItems.isEmpty else { continue }
             let newSelections = Set(selectedItems.filter { $0.status == .new }.map(\.selectionAlias))
             let updateSelections = Set(selectedItems.filter { $0.status == .update }.map(\.selectionAlias))
-            let conflicts = group.batch.subscriptionConflicts(for: selected, feeds: subscriptionFeeds)
+            let conflicts = group.batch.subscriptionConflicts(
+                for: newSelections.union(updateSelections), feeds: subscriptionFeeds
+            )
             if let message = conflicts.blocked {
                 blocked.append("\(group.feed.displayTitle)：\(message)")
                 failed += selected.count

@@ -46,7 +46,9 @@ final class FeedUpdateTests: XCTestCase {
         XCTAssertFalse(vm.isUpdatingSubscriptions, "feed operation before review confirm")
         XCTAssertNil(vm.importPreview, "preview left over before review confirm")
         let selections = Dictionary(uniqueKeysWithValues: vm.subscriptionReview.map { group in
-            (group.id, Set(group.preview.items.filter { $0.status == .update }.map(\.selectionAlias)))
+            (group.id, Set(group.preview.items.filter {
+                $0.status == .update && group.feed.members[$0.alias] != nil
+            }.map(\.selectionAlias)))
         })
         XCTAssertFalse(vm.subscriptionReview.isEmpty, "review groups before confirm")
         XCTAssertTrue(selections.values.contains { !$0.isEmpty }, "no update selections: \(selections)")

@@ -7,4 +7,9 @@ struct SubscriptionReviewGroup: Identifiable {
 
     var id: UUID { feed.id }
     var preview: SourceImportPreview { batch.preview }
+    /// Rows this feed owns or can newly claim. The file may also list sources
+    /// bound to another subscription; those are not this group's business.
+    var visibleItems: [SourceImportPreview.Item] {
+        preview.items.filter { $0.status == .new || feed.members[$0.alias] != nil }
+    }
 }
