@@ -38,13 +38,10 @@ final class ReaderListeningDismissalUITests: XCTestCase {
         let window = app.windows.firstMatch
         let bounds = window.frame
         let safe = bounds.insetBy(dx: 0, dy: 70)
-        let catalog = app.buttons["detail.catalog.button"].firstMatch
-        for _ in 0..<8 {
-            if catalog.isHittable && safe.contains(CGPoint(x: catalog.frame.midX, y: catalog.frame.midY)) { break }
-            app.swipeUp()
-        }
-        tap(catalog)
-        tap(app.descendants(matching: .any)["chapter.row.0"].firstMatch)
+        // This test owns listening dismissal, not catalog navigation. Start the
+        // chapter from the detail CTA (covered by other catalog tests) so a
+        // cover/navigation race cannot hide the reader state being asserted.
+        tap(startReading)
         func expectPage(_ page: Int, containing text: String) {
             let canvases = app.descendants(matching: .any).matching(identifier: "reader.canvas.left")
             let footers = app.descendants(matching: .any).matching(identifier: "reader.progress")
