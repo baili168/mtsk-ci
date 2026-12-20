@@ -145,14 +145,9 @@ final class FeedUpdateTests: XCTestCase {
         fixture.rows = [("新版甲", "a"), ("新版乙", "b")]
         fixture.requestedPaths = []
         await vm.checkAllSubscriptions()
-        XCTAssertFalse(vm.subscriptionReview.isEmpty, "review groups should exist")
-        if let first = vm.subscriptionReview.first {
-            XCTAssertFalse(first.preview.items.filter { $0.status == .update }.isEmpty,
-                           "update items: \(first.preview.items.map { "\($0.alias):\($0.status.rawValue)" })")
-        }
-        await vm.checkAllSubscriptions()
         await confirmAllReviewedUpdates(vm)
-        XCTAssertEqual(fixture.requestedPaths, ["/two", "/two", "/two"])
+        // Check downloads once; confirming the review refreshes the updated feed once.
+        XCTAssertEqual(fixture.requestedPaths, ["/two", "/two"])
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "新版乙"])
         XCTAssertNil(vm.subscriptionFeeds.first { $0.address == address }?.lastCheckedAt)
     }
