@@ -223,7 +223,7 @@ struct SpeechListeningSetupView: View {
             .navigationTitle("听书")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { closeWithSwipeAnimation() }
                         .foregroundStyle(InkPaper.secondaryText)
                         .disabled(editing != nil)
