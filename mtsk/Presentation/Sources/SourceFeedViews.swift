@@ -408,7 +408,7 @@ private struct FeedSelectionPage: View {
     @State private var editingName = false
     @State private var nameDraft = ""
     @FocusState private var nameFocused: Bool
-    @State private var editingAddress = false
+    @State private var showingAddressSheet = false
     @State private var address = ""
     @State private var bindingPreview: [String: String]?
     private struct AdditionsProposal: Identifiable {
@@ -481,7 +481,7 @@ private struct FeedSelectionPage: View {
                 if let failure { Text(failure).foregroundStyle(.orange).accessibilityIdentifier("source.feed.error") }
                 if let progress = library.subscriptionProgress { ProgressView(progress) }
                 if editingName, let feed { nameEditor(feed) }
-                else if editingAddress || feed == nil { addressEditor }
+                else if feed == nil { addressEditor }
                 else if let feed { updateActions(feed) }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -516,6 +516,16 @@ private struct FeedSelectionPage: View {
         }
         .sheet(isPresented: $showScanner) {
             SourceQRScanner(onResult: { text in showScanner = false; useLink(text) }, onCancel: { showScanner = false })
+        }
+        .sheet(isPresented: $showingAddressSheet) {
+            if let feed {
+                SourceFeedAddressSheet(library: library, feed: feed) { address in
+                    if let refreshed = library.subscriptionFeeds.first(where: { $0.address == address }) {
+                        reboundFeed = refreshed
+                    }
+                    message = "更新地址已保存。"
+                }
+            }
         }
         .sheet(item: $additionsProposal) { proposal in
             SourceImportPreviewSheet(preview: proposal.batch.preview, isImporting: isAddingSources,
@@ -552,7 +562,7 @@ private struct FeedSelectionPage: View {
         HStack {
             Text(feed.displayTitle).font(.headline).accessibilityIdentifier("source.feed.name.title")
             Spacer()
-            if !editingName && !editingAddress {
+            if !editingName {
                 Button {
                     nameDraft = feed.customName ?? ""
                     editingName = true
@@ -607,7 +617,7 @@ private struct FeedSelectionPage: View {
                 }
             }
         }))
-        .disabled(busy || editingAddress)
+        .disabled(busy)
         .accessibilityIdentifier("source.feed.member.enabled")
     }
 
@@ -615,7 +625,7 @@ private struct FeedSelectionPage: View {
         Section {
             Button { check(feed) } label: { Label("检查更新", systemImage: "arrow.clockwise") }
                 .accessibilityIdentifier("source.feed.check")
-            Button { editingAddress = true; update = nil; message = nil; failure = nil } label: {
+            Button { showingAddressSheet = true; update = nil; message = nil; failure = nil } label: {
                 Label(single ? "修改更新地址" : "修改整组更新地址", systemImage: "link")
             }.accessibilityIdentifier(single ? "source.feed.edit" : "source.feed.group.edit")
             Button { UIPasteboard.general.string = feed.address; message = "已复制完整更新地址，请勿公开分享私人链接。" } label: {
@@ -677,7 +687,6 @@ private struct FeedSelectionPage: View {
                     let original = feed
                     perform(write: true) {
                         try await library.bindSubscription(original, address: target, members: preview)
-                        editingAddress = false
                         bindingPreview = nil
                         address = ""
                         guard !single,
@@ -709,7 +718,6 @@ private struct FeedSelectionPage: View {
                     }
                 }.accessibilityIdentifier("source.feed.validate")
             }
-            if feed != nil { Button("返回更新来源") { editingAddress = false; address = ""; failure = nil } }
         } header: { Text(feed == nil ? "绑定更新地址" : "更换更新地址") }
         footer: { Text("请输入规则文件的下载链接，不是小说网站地址。保存只改变更新来源，不替换规则或清空缓存。") }
         .disabled(busy)
