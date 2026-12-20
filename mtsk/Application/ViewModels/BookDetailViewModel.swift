@@ -1217,16 +1217,11 @@ final class BookDetailViewModel: ObservableObject {
     }
 
     private func isBookWorldPlaceholderURL(_ url: String) -> Bool {
-        if URLComponents(string: url)?.fragment?.hasPrefix("bookWorld-") == true { return true }
-        // Aggregated book-world sources may store the category node as a data:
-        // URL whose JSON has an empty `url`; there is no detail page to fetch.
-        let lower = url.lowercased()
-        guard lower.hasPrefix("data:;base64,"),
-              let data = Data(base64Encoded: String(url.dropFirst("data:;base64,".count))),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["book_id"] != nil || object["bookId"] != nil else { return false }
-        let detail = (object["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return detail.isEmpty
+        // Keep data: URLs flowing into the Legado runner: aggregated sources
+        // encode their book-world node as `data:;base64,<JSON>,{...}` and their
+        // own `bookDetail.init` knows how to resolve it. Treating it as a
+        // placeholder here blocks discover and leaves the catalog empty.
+        URLComponents(string: url)?.fragment?.hasPrefix("bookWorld-") == true
     }
 
     /// Explicit reader-entry seed.
