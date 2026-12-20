@@ -1382,6 +1382,37 @@ final class ReaderStore: ObservableObject {
         NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
     }
 
+    /// Remove from the shelf while keeping the reading position, bookmarks and
+    /// notes. Only the shelf flag changes; the reader's current page is kept.
+    func removeFromBookshelf() async throws {
+        guard !isAddingToBookshelf, !isSwitchingSource,
+              !progressSavesSuspended, sourceSwitchConflict == nil else {
+            throw ReaderError.storageFailure("正在保存或换源，请稍后再试。")
+        }
+        guard isPersistedBookshelfEntry else { return }
+        let expectedBookID = bookID
+        isAddingToBookshelf = true
+        suspendProgressSaves()
+        defer {
+            resumeProgressSaves()
+            isAddingToBookshelf = false
+        }
+        try await progressSaveGate.waitUntilDrained()
+        try Task.checkCancellation()
+        guard bookID == expectedBookID else { throw CancellationError() }
+        let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
+        try await progressService.save(
+            bookID: snapshot.bookID, bookTitle: snapshot.bookTitle,
+            bookAuthor: snapshot.bookAuthor, coverURL: snapshot.bookCoverURL,
+            chapterURL: snapshot.chapterURL, chapterTitle: snapshot.chapterTitle,
+            offset: snapshot.offset, locator: snapshot.locator,
+            isInBookshelf: false, updatedAt: snapshot.updatedAt
+        )
+        guard bookID == expectedBookID else { throw CancellationError() }
+        isPersistedBookshelfEntry = false
+        NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+    }
+
     func persist(offset: Double) async {
         await persist(snapshot: makeProgressSaveSnapshot(offset: offset, update: lastProgressUpdate))
     }

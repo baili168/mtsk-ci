@@ -1575,10 +1575,10 @@ private struct ReaderScreen: View {
                 Spacer(minLength: 0)
                 inkTopIconButton(
                     systemImage: viewModel.isPersistedBookshelfEntry ? "checkmark" : "plus",
-                    accessibilityLabel: viewModel.isPersistedBookshelfEntry ? "已加入书架" : "加入书架",
-                    action: saveToBookshelf
+                    accessibilityLabel: viewModel.isPersistedBookshelfEntry ? "移出书架" : "加入书架",
+                    action: toggleBookshelfMembership
                 )
-                .disabled(viewModel.isPersistedBookshelfEntry || viewModel.isAddingToBookshelf || viewModel.isSwitchingSource)
+                .disabled(viewModel.isAddingToBookshelf || viewModel.isSwitchingSource)
                 .accessibilityIdentifier("reader.addToBookshelf.top")
                 inkTopIconButton(
                     systemImage: isBookmarked ? "bookmark.fill" : "bookmark",
@@ -1641,7 +1641,7 @@ private struct ReaderScreen: View {
 
             Button {
                 AppHaptics.light()
-                saveToBookshelf()
+                toggleBookshelfMembership()
             } label: {
                 Image(systemName: viewModel.isPersistedBookshelfEntry ? "checkmark" : "plus")
                     .appChromeFont(size: 17, weight: .semibold)
@@ -1650,8 +1650,8 @@ private struct ReaderScreen: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(viewModel.isPersistedBookshelfEntry || viewModel.isAddingToBookshelf || viewModel.isSwitchingSource)
-            .accessibilityLabel(viewModel.isPersistedBookshelfEntry ? "已加入书架" : "加入书架")
+            .disabled(viewModel.isAddingToBookshelf || viewModel.isSwitchingSource)
+            .accessibilityLabel(viewModel.isPersistedBookshelfEntry ? "移出书架" : "加入书架")
             .accessibilityIdentifier("reader.addToBookshelf.top")
 
             readerChromeIconButton(
@@ -1682,18 +1682,25 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func saveToBookshelf() {
+    private func toggleBookshelfMembership() {
         guard !viewModel.isAddingToBookshelf else { return }
         Task { @MainActor in
-            guard !viewModel.isPersistedBookshelfEntry else { return }
             let source = legadoContentSource
             let book = viewModel.readerBookReviewMetadata
             do {
-                try await viewModel.addToBookshelf()
-                if let source {
-                    container.legadoAccessActionService.enqueueBookshelfEvent(.addBookShelf, source: source, book: book)
+                if viewModel.isPersistedBookshelfEntry {
+                    try await viewModel.removeFromBookshelf()
+                    if let source {
+                        container.legadoAccessActionService.enqueueBookshelfEvent(.delBookShelf, source: source, book: book)
+                    }
+                    await showToast("已移出书架")
+                } else {
+                    try await viewModel.addToBookshelf()
+                    if let source {
+                        container.legadoAccessActionService.enqueueBookshelfEvent(.addBookShelf, source: source, book: book)
+                    }
+                    await showToast("已加入书架")
                 }
-                await showToast("已加入书架")
             } catch {
                 bookshelfSaveError = error.localizedDescription
             }
