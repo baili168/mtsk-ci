@@ -2501,35 +2501,53 @@ private struct ReaderScreen: View {
     }
 
     private var readerSettingsPanel: some View {
-        ReaderQuickSettingsPanel(
-            fontSize: preferenceBinding(\.fontSize),
-            fontWeight: preferenceBinding(\.fontWeight),
-            horizontalPadding: preferenceBinding(\.horizontalPadding),
-            lineSpacing: preferenceBinding(\.lineSpacing),
-            brightness: $uiStore.readerBrightness,
-            selectedTheme: readerTheme,
-            themeChoices: readerQuickThemeChoices,
-            onThemeSelect: { choice in
-                if choice.opensThemePanel {
-                    openPanel(.theme)
-                } else {
-                    selectReaderTheme(choice.theme)
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                ReaderQuickSettingsPanel(
+                    fontSize: preferenceBinding(\.fontSize),
+                    fontWeight: preferenceBinding(\.fontWeight),
+                    horizontalPadding: preferenceBinding(\.horizontalPadding),
+                    lineSpacing: preferenceBinding(\.lineSpacing),
+                    brightness: $uiStore.readerBrightness,
+                    selectedTheme: readerTheme,
+                    themeChoices: readerQuickThemeChoices,
+                    onThemeSelect: { choice in
+                        if choice.opensThemePanel {
+                            openPanel(.theme)
+                        } else {
+                            selectReaderTheme(choice.theme)
+                        }
+                    },
+                    onOpenPageSettings: { openPanel(.paging) },
+                    onOpenLayoutSettings: { openPanel(.typography) },
+                    onOpenFontSettings: { openPanel(.fonts) },
+                    onOpenMoreSettings: { openPanel(.tools) },
+                    onBrightnessChange: applyReaderBrightness(_:)
+                )
+
+                panelSection("阅读偏好") {
+                    Toggle("阅读时屏幕常亮", isOn: preferenceBinding(\.keepScreenOn))
+                        .toggleStyle(.switch).tint(.orange)
+                    Toggle("阅读时自动深色模式", isOn: preferenceBinding(\.autoDarkMode))
+                        .toggleStyle(.switch).tint(.orange)
+                    Toggle("阅读时自动隐藏小横条", isOn: preferenceBinding(\.autoHideHomeIndicator))
+                        .toggleStyle(.switch).tint(.orange)
+                    Toggle("阅读时震动反馈", isOn: preferenceBinding(\.hapticsEnabled))
+                        .toggleStyle(.switch).tint(.orange)
                 }
-            },
-            onOpenPageSettings: {
-                openPanel(.paging)
-            },
-            onOpenLayoutSettings: {
-                openPanel(.typography)
-            },
-            onOpenFontSettings: {
-                openPanel(.fonts)
-            },
-            onOpenMoreSettings: {
-                openPanel(.tools)
-            },
-            onBrightnessChange: applyReaderBrightness(_:)
-        )
+
+                panelSection("诊断与恢复") {
+                    panelLinkRow(
+                        title: "复制诊断信息",
+                        subtitle: "包含书籍、章节、目录和最近一次错误信息。"
+                    ) {
+                        copyDiagnosticsToPasteboard()
+                    }
+                }
+            }
+            .padding(.bottom, 4 + readerSafeAreaBottomInset)
+        }
+        .frame(maxHeight: 520)
     }
 
     private var pagingPanel: some View {
