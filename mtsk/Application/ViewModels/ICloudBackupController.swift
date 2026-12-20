@@ -3,17 +3,17 @@ import Foundation
 @MainActor
 final class ICloudBackupController: ObservableObject {
     #if SELF_SIGNED_FULL_ACCESS
-    typealias BackupStore = FolderBackupStore
+    typealias BackupDestinationStore = FolderBackupStore
     static let automaticKey = "folder.backup.automatic"
     static let includeBooksKey = "folder.backup.includeLocalBooks"
     static let intervalKey = "folder.backup.intervalHours"
     #else
-    typealias BackupStore = ICloudBackupStore
+    typealias BackupDestinationStore = ICloudBackupStore
     static let automaticKey = "icloud.backup.automatic"
     static let includeBooksKey = "icloud.backup.includeLocalBooks"
     static let intervalKey = "icloud.backup.intervalHours"
     #endif
-    let store: BackupStore
+    let store: BackupDestinationStore
     @Published private(set) var isWorking = false
     @Published var message: String?
     @Published private(set) var lastPreparedAt: Date?
@@ -23,7 +23,7 @@ final class ICloudBackupController: ObservableObject {
     private lazy var snapshotBuilder = BackupSnapshotBuilder(makeViewModel: makeViewModel)
     private let defaults: UserDefaults
 
-    init(store: BackupStore? = nil, library: LocalBookLibrary, gate: PremiumGate,
+    init(store: BackupDestinationStore? = nil, library: LocalBookLibrary, gate: PremiumGate,
          defaults: UserDefaults = .standard, makeViewModel: @escaping () -> MeViewModel) {
         #if SELF_SIGNED_FULL_ACCESS
         self.store = store ?? FolderBackupStore(defaults: defaults)

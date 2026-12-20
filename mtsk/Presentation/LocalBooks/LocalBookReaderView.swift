@@ -1200,7 +1200,7 @@ struct LocalBookReaderView: View {
                 .accessibilityIdentifier("local.catalog.edit")
                 ReaderSettingsDivider()
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 2), spacing: 0) {
                 if book.format != .pdf && !usesOriginalEPUB {
                     ReaderToolbarActionButton(title: String(localized: "自动阅读"), systemImage: "play.circle", action: startAutoRead)
                         .accessibilityIdentifier("reader.autoRead.start")
@@ -1225,11 +1225,15 @@ struct LocalBookReaderView: View {
                     ReaderSettingsVerticalDivider()
                 }
                 ReaderToolbarTextButton(title: "主题", isSelected: false) { open(.theme) }
-                ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: "常亮", isSelected: preferences.keepScreenOn) { preferences.keepScreenOn.toggle() }
-                ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: "隐藏小横条", isSelected: preferences.autoHideHomeIndicator) { preferences.autoHideHomeIndicator.toggle() }
             }.padding(.horizontal, 18).padding(.vertical, 10)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
+                ReaderToolbarToggleButton(title: "常亮", systemImage: "sun.max",
+                                          isOn: preferences.keepScreenOn) { preferences.keepScreenOn.toggle() }
+                ReaderToolbarToggleButton(title: "隐藏小横条", systemImage: "rectangle.compress.vertical",
+                                          isOn: preferences.autoHideHomeIndicator) { preferences.autoHideHomeIndicator.toggle() }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
             ReaderSettingsDivider()
             HStack(spacing: 0) {
                 ReaderToolbarTextButton(title: "章名", isSelected: preferences.showChapterTitle) { preferences.showChapterTitle.toggle() }
