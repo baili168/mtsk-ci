@@ -1690,9 +1690,6 @@ private struct ReaderScreen: View {
             do {
                 if viewModel.isPersistedBookshelfEntry {
                     try await viewModel.removeFromBookshelf()
-                    if let source {
-                        container.legadoAccessActionService.enqueueBookshelfEvent(.delBookShelf, source: source, book: book)
-                    }
                     await showToast("已移出书架")
                 } else {
                     try await viewModel.addToBookshelf()
