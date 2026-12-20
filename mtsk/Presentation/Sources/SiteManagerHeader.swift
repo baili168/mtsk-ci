@@ -17,6 +17,11 @@ struct SiteManagerHeader<MenuContent: View>: View {
     var subscriptionCount = 0
     var linkedCount = 0
     let onImport: () -> Void
+    /// Subscriptions have a single batch action; a menu with one item is noise.
+    var onCheckSubscriptions: (() -> Void)? = nil
+    var onCancelSubscriptionCheck: (() -> Void)? = nil
+    var isCheckingSubscriptions = false
+    var canCheckSubscriptions = true
     @ViewBuilder let moreMenu: () -> MenuContent
 
     var body: some View {
@@ -52,21 +57,49 @@ struct SiteManagerHeader<MenuContent: View>: View {
                         action: onImport
                     )
 
-                    Menu {
-                        moreMenu()
-                    } label: {
-                        // 新版顶栏的图标都是无衬线描边图标，带圈的 ellipsis 在旁边显得是另一套。
-                        Image(systemName: AppSkinLayout.active.siteManager.isInk ? "ellipsis" : "ellipsis.circle")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(AppPalette.navigationTint)
+                    if showingSubscriptions, let onCheckSubscriptions {
+                        Button {
+                            if isCheckingSubscriptions {
+                                onCancelSubscriptionCheck?()
+                            } else {
+                                onCheckSubscriptions()
+                            }
+                        } label: {
+                            Group {
+                                if isCheckingSubscriptions {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 17, weight: .medium))
+                                        .foregroundStyle(AppPalette.navigationTint)
+                                }
+                            }
                             .frame(
                                 width: AppControlMetrics.minimumTouchTarget,
                                 height: AppControlMetrics.minimumTouchTarget
                             )
                             .contentShape(Rectangle())
+                        }
+                        .disabled(!isCheckingSubscriptions && !canCheckSubscriptions)
+                        .accessibilityLabel(isCheckingSubscriptions ? "停止检查订阅" : "检查订阅更新")
+                        .accessibilityIdentifier(isCheckingSubscriptions ? "source.feeds.stopCheck" : "source.feeds.checkAll")
+                    } else {
+                        Menu {
+                            moreMenu()
+                        } label: {
+                            // 新版顶栏的图标都是无衬线描边图标，带圈的 ellipsis 在旁边显得是另一套。
+                            Image(systemName: AppSkinLayout.active.siteManager.isInk ? "ellipsis" : "ellipsis.circle")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(AppPalette.navigationTint)
+                                .frame(
+                                    width: AppControlMetrics.minimumTouchTarget,
+                                    height: AppControlMetrics.minimumTouchTarget
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("更多")
+                        .accessibilityIdentifier("source.more.button")
                     }
-                    .accessibilityLabel("更多")
-                    .accessibilityIdentifier("source.more.button")
                 }
             }
         )

@@ -63,7 +63,12 @@ struct SiteManagerReplicaView: View {
                     showingSubscriptions: showingSubscriptions,
                     subscriptionCount: viewModel.subscriptionFeeds.count, linkedCount: linked.count,
                     onImport: { if canStartSourceOperation { isImportPresented = true } },
-                    moreMenu: { if showingSubscriptions { subscriptionMenu } else { siteMoreMenuContent } }
+                    onCheckSubscriptions: { _ = startSubscriptionCheck() },
+                    onCancelSubscriptionCheck: { checkingSubscriptions?.cancel() },
+                    isCheckingSubscriptions: checkingSubscriptions != nil,
+                    canCheckSubscriptions: canStartSourceOperation
+                        && viewModel.subscriptionFeeds.contains(where: \.isEnabled),
+                    moreMenu: { siteMoreMenuContent }
                 )
 
                 if !isEditingList {
@@ -476,22 +481,6 @@ struct SiteManagerReplicaView: View {
         }
         checkingSubscriptions = task
         return task
-    }
-
-    @ViewBuilder
-    private var subscriptionMenu: some View {
-        let canRunBatch = canStartSourceOperation && viewModel.subscriptionFeeds.contains(where: \.isEnabled)
-        if checkingSubscriptions != nil {
-            Button { checkingSubscriptions?.cancel() } label: {
-                Label("停止检查", systemImage: "stop.circle")
-            }.accessibilityIdentifier("source.feeds.stopCheck")
-        } else {
-            Button { startSubscriptionCheck() } label: {
-                Label("检查全部订阅", systemImage: "arrow.clockwise")
-            }
-            .disabled(!canRunBatch)
-            .accessibilityIdentifier("source.feeds.checkAll")
-        }
     }
 
     @ViewBuilder private var siteMoreMenuContent: some View {
