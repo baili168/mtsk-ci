@@ -40,6 +40,7 @@ struct SiteManagerReplicaView: View {
     @State private var deleteConfirmation: SiteDeleteConfirmation?
     @State private var selectedDetailSource: SourceSummary?
     @State private var isCheckSheetPresented = false
+    @State private var isSubscriptionReviewPresented = false
     @State private var isDisableSearchFailingConfirmPresented = false
     @State private var isDisableRedundantMirrorsConfirmPresented = false
     @State private var pinnedTopIDs: Set<String> = {
@@ -151,6 +152,19 @@ struct SiteManagerReplicaView: View {
             .sourceDetailPresentation(item: $selectedDetailSource, library: viewModel)
             .sheet(isPresented: $isCheckSheetPresented) {
                 SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
+            }
+            .sheet(isPresented: $isSubscriptionReviewPresented) {
+                SubscriptionReviewSheet(
+                    groups: viewModel.subscriptionReview,
+                    isImporting: viewModel.isImporting,
+                    onCancel: { viewModel.dismissSubscriptionReview() },
+                    onImport: { selections in
+                        Task { await viewModel.confirmSubscriptionReview(selections) }
+                    }
+                )
+            }
+            .onChangeCompat(of: viewModel.subscriptionReview.isEmpty) { isEmpty in
+                if !isEmpty { isSubscriptionReviewPresented = true }
             }
             .alert("更新全部订阅？", isPresented: $confirmUpdateAll) {
                 Button("取消", role: .cancel) {}

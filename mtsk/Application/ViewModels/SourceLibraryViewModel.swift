@@ -152,6 +152,8 @@ final class SourceLibraryViewModel: ObservableObject {
     private var pendingEnabled: [String: (id: UUID, enabled: Bool)] = [:]
     @Published private(set) var importReport: SourceImportReport?
     @Published private(set) var importPreview: SourceImportPreview?
+    /// 批量检查汇总：每个有变化的订阅一组，供统一预览页分组展示。
+    @Published private(set) var subscriptionReview: [SubscriptionReviewGroup] = []
     @Published private(set) var importWarnings: [String] = []
     @Published private(set) var importProgress: String?
     @Published private(set) var subscriptionFeeds: [SourceSubscription] = []
@@ -1061,6 +1063,59 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
+    /// Commit the combined review sheet. Each group commits independently so a
+    /// blocked/broken subscription cannot roll back the others.
+    @discardableResult
+    func confirmSubscriptionReview(_ selections: [UUID: Set<String>]) async -> Bool {
+        guard !isImporting, !isUpdatingSubscriptions, !subscriptionReview.isEmpty else { return false }
+        do { try startSubscriptionOperation("正在导入订阅更新…") }
+        catch {
+            presentFailure("有其他导入或订阅操作正在进行，请稍后重试。")
+            return false
+        }
+        defer { subscriptionProgress = nil }
+        clearFeedback()
+        let groups = subscriptionReview
+        var imported = 0, updated = 0, failed = 0
+        var blocked: [String] = []
+        for group in groups {
+            guard !Task.isCancelled else { break }
+            let selected = selections[group.id] ?? []
+            guard !selected.isEmpty else { continue }
+            let conflicts = group.batch.subscriptionConflicts(for: selected, feeds: subscriptionFeeds)
+            if let message = conflicts.blocked {
+                blocked.append("\(group.feed.displayTitle)：\(message)")
+                failed += selected.count
+                continue
+            }
+            do {
+                let report = try await group.batch.confirm(selected, using: importSourcesUseCase)
+                imported += report.importedCount
+                updated += report.updatedCount
+                failed += report.failedCount
+            } catch is CancellationError {
+                break
+            } catch {
+                failed += selected.count
+            }
+        }
+        subscriptionReview = []
+        await loadSources()
+        await reloadSubscriptions()
+        guard !Task.isCancelled else { return false }
+        if failed > 0 || !blocked.isEmpty {
+            let detail = blocked.isEmpty ? "" : "；" + blocked.joined(separator: "；")
+            presentWarning("导入完成：新增 \(imported) 个，更新 \(updated) 个，失败 \(failed) 个\(detail)")
+        } else {
+            presentSuccess("订阅更新完成：新增 \(imported) 个，更新 \(updated) 个")
+        }
+        return failed == 0 && blocked.isEmpty
+    }
+
+    func dismissSubscriptionReview() {
+        subscriptionReview = []
+    }
+
     func checkAllSubscriptions() async { await processAllSubscriptions(apply: false) }
     func updateAllSubscriptions() async { await processAllSubscriptions(apply: true) }
 
@@ -1080,6 +1135,7 @@ final class SourceLibraryViewModel: ObservableObject {
             return
         }
         var summary = SourceBatchImport.UpdateSummary()
+        var reviewGroups: [SubscriptionReviewGroup] = []
         for (index, feed) in feeds.enumerated() {
             if Task.isCancelled { break }
             subscriptionProgress = "\(title) \(index + 1)/\(feeds.count)"
@@ -1115,6 +1171,7 @@ final class SourceLibraryViewModel: ObservableObject {
                         try? await sourceRepository.database.recordSubscriptionCheck(
                             feed, available: additions + updates, updated: false, error: nil
                         )
+                        reviewGroups.append(SubscriptionReviewGroup(feed: feed, batch: snapshot))
                     } else {
                         // Pull-to-check must move an unchanged feed out of the
                         // 待检查 bucket, exactly like the single-row check.
@@ -1126,6 +1183,7 @@ final class SourceLibraryViewModel: ObservableObject {
             } catch is CancellationError { break }
             catch { summary.failed += feed.members.count }
         }
+        subscriptionReview = apply ? [] : reviewGroups
         if apply, summary.updated > 0 || summary.failed > 0 { await loadSources() } else { await reloadSubscriptions() }
         guard !Task.isCancelled else { return }
         let message = apply ? summary.message
