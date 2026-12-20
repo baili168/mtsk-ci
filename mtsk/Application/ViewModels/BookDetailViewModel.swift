@@ -781,6 +781,7 @@ final class BookDetailViewModel: ObservableObject {
         guard let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters),
               sourceSwitchOperationID == operationID else { return false }
         let previousBookID = bookID
+        let previousWasOnShelf = isInBookshelf
         self.item = conflict.prepared.searchItem(sourceType: targetSourceType)
         self.bookID = conflict.targetBookID
         self.detail = targetDetail
@@ -807,6 +808,10 @@ final class BookDetailViewModel: ObservableObject {
             extra: bookExtra
         )
         sourceSwitchCoordinator.publish(change)
+        if previousWasOnShelf, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        }
         return true
     }
 

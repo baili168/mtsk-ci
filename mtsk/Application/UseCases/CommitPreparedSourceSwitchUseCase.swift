@@ -45,6 +45,8 @@ extension PreparedSourceSwitch {
 
 protocol CommitPreparedSourceSwitchUseCaseProtocol: Sendable {
     func execute(request: SourceSwitchCommitRequest) async throws -> SourceSwitchCommitResult
+    /// 打开现有目标书籍后，清理原书源的书架记录，避免同一本书出现两条。
+    func discardReplacedShelfEntry(bookID: String) async throws
 }
 
 struct CommitPreparedSourceSwitchUseCase: CommitPreparedSourceSwitchUseCaseProtocol {
@@ -183,6 +185,12 @@ struct CommitPreparedSourceSwitchUseCase: CommitPreparedSourceSwitchUseCaseProto
             targetExtra: targetExtra,
             didReplaceBookshelfEntry: true
         )
+    }
+
+    func discardReplacedShelfEntry(bookID: String) async throws {
+        let trimmed = bookID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        try await migrationRepository.deleteReplacedShelfEntry(bookID: trimmed)
     }
 
     private func makeTargetProgress(

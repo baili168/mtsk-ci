@@ -2277,6 +2277,7 @@ final class ReaderStore: ObservableObject {
 
         // Only replace the visible book after the saved location and its body are ready.
         let previousBookID = bookID
+        let previousWasOnShelf = isPersistedBookshelfEntry
         _ = beginChapterLoad()
         isLoading = false
         debouncedProgressSaveTask?.cancel()
@@ -2341,6 +2342,10 @@ final class ReaderStore: ObservableObject {
             extra: targetExtra
         )
         sourceSwitchCoordinator.publish(change)
+        if previousWasOnShelf, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        }
         schedulePrefetchIfNeeded()
         return true
     }

@@ -472,6 +472,7 @@ final class ChapterListViewModel: ObservableObject {
               stateGeneration == newGeneration else { return false }
 
         let previousBookID = bookID
+        let previousWasOnShelf = isPersistedBookshelfEntry
         detail = conflict.prepared.targetDetail
         bookID = conflict.targetBookID
         updateBookExtra(targetExtra)
@@ -498,6 +499,10 @@ final class ChapterListViewModel: ObservableObject {
             extra: bookExtra
         )
         sourceSwitchCoordinator.publish(change)
+        if previousWasOnShelf, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        }
         return true
     }
 
