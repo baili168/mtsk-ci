@@ -13,6 +13,7 @@ struct SourceDetailView: View {
     @StateObject var viewModel: SourceDetailViewModel
     @ObservedObject var library: SourceLibraryViewModel
     @State private var feedRequest: SourceFeedRequest?
+    @State private var addressFeed: SourceSubscription?
     @State private var sharingSource: XBSSource?
     @State private var sharesScriptCache = false
     @State private var sharesReadingPreferences = false
@@ -87,6 +88,11 @@ struct SourceDetailView: View {
         .background(InkPaper.pageCanvas)
         .sheet(item: $feedRequest) { request in
             SourceFeedSheet(library: library, request: request)
+        }
+        .sheet(item: $addressFeed) { feed in
+            SourceFeedAddressSheet(library: library, feed: feed) { _ in
+                Task { await viewModel.reloadSelectedEntry() }
+            }
         }
         .task(id: viewModel.source.updatedAt) {
             // Building an entry can evaluate a URL rule and wait on source storage.
@@ -172,8 +178,12 @@ struct SourceDetailView: View {
             let source = SourceSummary(viewModel.source)
             let feed = library.subscriptionFeeds.first { $0.members[source.alias] != nil }
             Button {
-                guard !authCoordinator.isPrompting, feedRequest == nil else { return }
-                feedRequest = .init(source: source, feeds: library.subscriptionFeeds, quick: false)
+                guard !authCoordinator.isPrompting, feedRequest == nil, addressFeed == nil else { return }
+                if let feed {
+                    addressFeed = feed
+                } else {
+                    feedRequest = .init(source: source, feeds: library.subscriptionFeeds, quick: false)
+                }
             } label: {
                 HStack {
                     Label("更新来源", systemImage: "link")
