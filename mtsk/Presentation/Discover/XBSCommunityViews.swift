@@ -265,25 +265,27 @@ struct XBSReviewListView: View {
     }
 
     var body: some View {
-        List {
-            if filters.count > 1 {
-                Section {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if filters.count > 1 {
                     XBSChipRow(titles: filters.map(\.title), selected: selectedFilter?.title) { title in
                         guard let option = filters.first(where: { $0.title == title }) else { return }
                         Task { await load(filter: option) }
                     }
+                    .padding(.vertical, 8)
                 }
-            }
-            Section {
                 ForEach(pager.items) { review in
                     XBSReviewRow(sourceID: context.normalized.alias, review: review)
                         .task { if review.id == pager.items.last?.id { await pager.loadMore() } }
+                    Divider()
                 }
                 XBSPagerFooter(isLoading: pager.isLoading, errorMessage: pager.errorMessage,
                                isEmpty: pager.items.isEmpty && pager.reachedEnd, emptyText: String(localized: "暂无书评"))
+                    .padding(.vertical, 24)
             }
+            .padding(.horizontal, 16)
         }
-        .listStyle(.plain)
+        .background(Color(.systemBackground))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { if pager.items.isEmpty, !pager.isLoading { await load(filter: filters.first) } }

@@ -1525,7 +1525,7 @@ private struct ReaderScreen: View {
             }, at: 1)
         }
         items.insert(.init(id: "paragraphReviews", systemImage: "bubble.left.and.bubble.right", accessibilityLabel: String(localized: "段评来源")) {
-            showsReviewSources = true
+            openReviewsPanel()
         }, at: 1)
         return items
     }
@@ -3066,8 +3066,8 @@ private struct ReaderScreen: View {
                     closeActivePanel()
                     showsBookSearch = true
                 }
-                toolbarActionButton(title: "段评", systemImage: "bubble.left.and.bubble.right") {
-                    openReviewsPanel()
+                toolbarActionButton(title: "段评来源", systemImage: "bubble.left.and.bubble.right") {
+                    showsReviewSources = true
                 }
                 toolbarActionButton(
                     title: showsInlineReviewBubbles ? "隐藏段评气泡" : "显示段评气泡",
@@ -3113,51 +3113,6 @@ private struct ReaderScreen: View {
                 Button("取消", role: .cancel) {}
             }
 
-            ReaderSettingsDivider()
-
-            HStack(spacing: 0) {
-                toolbarTextButton("字体排版", isSelected: false) {
-                    openPanel(.typography)
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("主题", isSelected: false) {
-                    openPanel(.theme)
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("常亮", isSelected: keepScreenOn) {
-                    keepScreenOn.toggle()
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("诊断", isSelected: false) {
-                    copyDiagnosticsToPasteboard()
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-
-            ReaderSettingsDivider()
-
-            HStack(spacing: 0) {
-                toolbarTextButton("自动深色", isSelected: autoDarkMode) {
-                    autoDarkMode.toggle()
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("隐藏小横条", isSelected: autoHideHomeIndicator) {
-                    autoHideHomeIndicator.toggle()
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("震动反馈", isSelected: hapticsEnabled) {
-                    hapticsEnabled.toggle()
-                }
-                if viewModel.catalogNotice != nil {
-                    ReaderSettingsVerticalDivider()
-                    toolbarTextButton("重试目录", isSelected: false) {
-                        Task { _ = await viewModel.reloadCatalog() }
-                    }
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity)
         .background(ReaderSettingsStyle.panelBackground)
