@@ -310,6 +310,8 @@ private actor StubCommitUseCase: CommitPreparedSourceSwitchUseCaseProtocol {
         }
     }
 
+    func discardReplacedShelfEntry(bookID: String) async throws {}
+
     func recordedRequests() -> [SourceSwitchCommitRequest] { requests }
 }
 

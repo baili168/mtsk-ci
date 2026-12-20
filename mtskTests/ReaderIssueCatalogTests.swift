@@ -106,6 +106,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
 
 private struct NoSwitch: CommitPreparedSourceSwitchUseCaseProtocol {
     func execute(request: SourceSwitchCommitRequest) async throws -> SourceSwitchCommitResult { throw ReaderError.invalidRequestInfo }
+    func discardReplacedShelfEntry(bookID: String) async throws {}
 }
 
 private actor DeniedRunner: SourceActionRunning {
