@@ -1221,6 +1221,38 @@ struct ReaderToolbarActionButton: View {
     }
 }
 
+/// Icon + label toggle that matches `ReaderToolbarActionButton` geometry.
+struct ReaderToolbarToggleButton: View {
+    let title: String
+    let systemImage: String
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ReaderSettingsStyle.accent.opacity(isOn ? 0.14 : 0))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: systemImage)
+                        .appChromeFont(size: 20, weight: .regular)
+                }
+                .frame(width: 32, height: 32)
+
+                Text(title)
+                    .appChromeFont(size: 11.5, weight: isOn ? .medium : .regular)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(isOn ? ReaderSettingsStyle.accent : ReadingChromeStyle.onChrome(0.85))
+            .frame(maxWidth: .infinity, minHeight: 66)
+        }
+        .buttonStyle(ReaderToolbarButtonStyle())
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 struct ReaderToolbarTextButton: View {
     let title: String
     let isSelected: Bool

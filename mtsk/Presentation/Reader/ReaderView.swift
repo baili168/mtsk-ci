@@ -3124,22 +3124,15 @@ private struct ReaderScreen: View {
 
             ReaderSettingsDivider()
 
-            HStack(spacing: 0) {
-                toolbarTextButton("常亮", isSelected: keepScreenOn) {
-                    keepScreenOn.toggle()
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("自动深色", isSelected: autoDarkMode) {
-                    autoDarkMode.toggle()
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("隐藏小横条", isSelected: autoHideHomeIndicator) {
-                    autoHideHomeIndicator.toggle()
-                }
-                ReaderSettingsVerticalDivider()
-                toolbarTextButton("震动反馈", isSelected: hapticsEnabled) {
-                    hapticsEnabled.toggle()
-                }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
+                ReaderToolbarToggleButton(title: "常亮", systemImage: "sun.max",
+                                          isOn: keepScreenOn) { keepScreenOn.toggle() }
+                ReaderToolbarToggleButton(title: "自动深色", systemImage: "moon.stars",
+                                          isOn: autoDarkMode) { autoDarkMode.toggle() }
+                ReaderToolbarToggleButton(title: "隐藏小横条", systemImage: "rectangle.compress.vertical",
+                                          isOn: autoHideHomeIndicator) { autoHideHomeIndicator.toggle() }
+                ReaderToolbarToggleButton(title: "震动反馈", systemImage: "iphone.radiowaves.left.and.right",
+                                          isOn: hapticsEnabled) { hapticsEnabled.toggle() }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
