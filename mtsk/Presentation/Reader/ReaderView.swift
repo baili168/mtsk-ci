@@ -279,6 +279,7 @@ private struct ReaderScreen: View {
     @State private var isHandlingChapterTurn = false
     @AppStorage(SourceSwitchPreferences.relaxAuthorMatchKey) private var relaxSourceAuthorMatch = false
     @AppStorage(ReaderInlineReviewPreference.showKey) private var showsInlineReviewBubbles = true
+    @State private var showsReadingPreferences = false
     @State private var sourceSwitchTask: Task<Void, Never>?
     @State private var sourceSwitchingSourceID: String?
     @State private var sourceSwitchFailure: String?
@@ -2526,23 +2527,17 @@ private struct ReaderScreen: View {
                 )
 
                 panelSection("阅读偏好") {
-                    Toggle("阅读时屏幕常亮", isOn: preferenceBinding(\.keepScreenOn))
-                        .toggleStyle(.switch).tint(.orange)
-                    Toggle("阅读时自动深色模式", isOn: preferenceBinding(\.autoDarkMode))
-                        .toggleStyle(.switch).tint(.orange)
-                    Toggle("阅读时自动隐藏小横条", isOn: preferenceBinding(\.autoHideHomeIndicator))
-                        .toggleStyle(.switch).tint(.orange)
-                    Toggle("阅读时震动反馈", isOn: preferenceBinding(\.hapticsEnabled))
-                        .toggleStyle(.switch).tint(.orange)
-                }
-
-                panelSection("诊断与恢复") {
-                    panelLinkRow(
-                        title: "复制诊断信息",
-                        subtitle: "包含书籍、章节、目录和最近一次错误信息。"
-                    ) {
-                        copyDiagnosticsToPasteboard()
+                    DisclosureGroup("阅读偏好", isExpanded: $showsReadingPreferences) {
+                        Toggle("阅读时屏幕常亮", isOn: preferenceBinding(\.keepScreenOn))
+                            .toggleStyle(.switch).tint(.orange)
+                        Toggle("阅读时自动深色模式", isOn: preferenceBinding(\.autoDarkMode))
+                            .toggleStyle(.switch).tint(.orange)
+                        Toggle("阅读时自动隐藏小横条", isOn: preferenceBinding(\.autoHideHomeIndicator))
+                            .toggleStyle(.switch).tint(.orange)
+                        Toggle("阅读时震动反馈", isOn: preferenceBinding(\.hapticsEnabled))
+                            .toggleStyle(.switch).tint(.orange)
                     }
+                    .tint(.orange)
                 }
             }
             .padding(.bottom, 4 + readerSafeAreaBottomInset)
@@ -3075,21 +3070,22 @@ private struct ReaderScreen: View {
         // Outer overlay owns the only scroller; this content lays out flat.
         VStack(spacing: 0) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
-                toolbarActionButton(title: String(localized: "自动阅读"), systemImage: "play.circle", action: startAutoReadWithFeedback)
+                toolbarActionButton(title: String(localized: "自动"), systemImage: "play.circle", action: startAutoReadWithFeedback)
                     .accessibilityIdentifier("reader.autoRead.start")
                 toolbarActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                     closeActivePanel()
                     Task { _ = await viewModel.reload() }
                 }
-                toolbarActionButton(title: "原站验证", systemImage: "globe", action: presentSiteVerification)
+                toolbarActionButton(title: "验证", systemImage: "globe", action: presentSiteVerification)
                     .accessibilityIdentifier("reader.verifySite")
-                toolbarActionButton(title: "全文搜索", systemImage: "text.magnifyingglass") {
+                toolbarActionButton(title: "搜索", systemImage: "text.magnifyingglass") {
                     closeActivePanel()
                     showsBookSearch = true
                 }
-                toolbarActionButton(title: "段评来源", systemImage: "bubble.left.and.bubble.right") {
+                toolbarActionButton(title: "段评", systemImage: "bubble.left.and.bubble.right") {
                     showsReviewSources = true
                 }
+                .accessibilityLabel("段评来源")
                 toolbarActionButton(
                     title: showsInlineReviewBubbles ? "隐藏段评气泡" : "显示段评气泡",
                     systemImage: showsInlineReviewBubbles ? "eye.slash" : "eye"
@@ -3100,6 +3096,9 @@ private struct ReaderScreen: View {
                 }
                 toolbarActionButton(title: "朗读", systemImage: "speaker.wave.2") {
                     chooseListeningMode { startReadAloudDefault(); openPanel(.speech) }
+                }
+                toolbarActionButton(title: "诊断", systemImage: "doc.text.magnifyingglass") {
+                    copyDiagnosticsToPasteboard()
                 }
                 if readAloudResumeProgress != nil {
                     toolbarActionButton(title: "跳到听书进度", systemImage: "arrow.uturn.backward") {
