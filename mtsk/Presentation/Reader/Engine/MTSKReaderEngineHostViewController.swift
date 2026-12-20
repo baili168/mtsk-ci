@@ -1897,8 +1897,13 @@ extension MTSKReaderEngineHostViewController: ReaderAutoReadEngine {
     var autoReadMode: ReaderAutoReadMode { ReaderAutoReadMode(turnPageType: turnPageType) }
 
     var autoReadPage: MTSKPageViewModel? {
-        guard !hasUnpaginatedContent, !isTransitioningViewport else { return nil }
+        guard !isTransitioningViewport else { return nil }
+        // A page can be laid out but not yet marked as the "visible" VC while
+        // auto-read starts (chrome transition / first page). Falling back to
+        // the current chapter's first page keeps auto-read from silently
+        // running forever with no page to advance.
         return pageContainer?.currentVisiblePageVC?.pageModel
+            ?? pageContainer?.currentChapterPageModels.first
     }
 
     func advanceAutoReadPage() -> Bool {

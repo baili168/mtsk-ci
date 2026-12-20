@@ -147,6 +147,9 @@ final class ReaderAutoReadSession: ObservableObject {
             reachedBoundary(after: previousIndex, retry: true)
         } else {
             updatePlayback(in: engine)
+            if mode == .paged, engine.autoReadPage == nil {
+                phase = .paused
+            }
         }
     }
 
