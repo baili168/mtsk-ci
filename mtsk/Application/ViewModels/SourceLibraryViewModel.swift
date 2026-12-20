@@ -959,7 +959,11 @@ final class SourceLibraryViewModel: ObservableObject {
                 let batch = try await checkSubscription(feed)
                 guard !Task.isCancelled else { return }
                 if batch.preview.updateCount > 0 {
-                    presentSuccess("发现 \(batch.preview.updateCount) 个规则更新，请从订阅行左滑进入预览。")
+                    // A member-scoped check owns a one-source preview. Open it
+                    // directly: a toast without a visible row left the user with
+                    // no way to see which rule changed.
+                    try await publishSubscriptionReview(batch, feed: feed, additions: 0,
+                                                        updates: batch.preview.updateCount)
                 } else {
                     presentSuccess("该更新来源已是最新版本。")
                 }

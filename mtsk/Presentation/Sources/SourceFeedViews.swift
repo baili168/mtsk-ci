@@ -195,6 +195,7 @@ struct SourceFeedList: View {
             if expanded {
                 ForEach(feed.members.keys.sorted(), id: \.self) { alias in
                     let source = sources[alias]
+                    let memberNeedsUpdate = (feed.scoped(to: alias)?.availableUpdates ?? 0) > 0
                     HStack(spacing: 8) {
                         Image(systemName: "book.closed")
                             .font(.caption)
@@ -203,6 +204,11 @@ struct SourceFeedList: View {
                             .font(.subheadline)
                             .foregroundStyle(source?.isEnabled == false ? InkPaper.secondaryStyle : InkPaper.primaryStyle)
                             .lineLimit(1)
+                        if memberNeedsUpdate {
+                            Text("可更新")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(AppPalette.selectionAccent)
+                        }
                         Spacer()
                         if let source {
                             Toggle("\(source.name) 启用", isOn: Binding(get: { source.isEnabled }, set: { onToggleMember(source, $0) }))
