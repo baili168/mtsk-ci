@@ -570,9 +570,42 @@ private final class WebDAVPropfindParser: NSObject, XMLParserDelegate {
 enum WebDAVCredentialStore {
     private static let service = "mtsk.webdav.password"
 
+    /// Credentials are scoped by endpoint + username. The endpoint alone is not
+    /// unique: the same server can host several accounts, and switching users
+    /// must not silently reuse the previous password.
+    static func password(forEndpoint endpoint: String, username: String) -> String {
+        let key = credentialKey(endpoint: endpoint, username: username)
+        if let value = read(account: key) { return value }
+        // Legacy entries were stored under the endpoint only; read them once so
+        // existing installs keep working until the next save migrates the key.
+        return read(account: normalizedAccount(endpoint)) ?? ""
+    }
+
+    static func save(password: String, forEndpoint endpoint: String, username: String) {
+        let key = credentialKey(endpoint: endpoint, username: username)
+        write(password: password, account: key)
+        // The old endpoint-only entry can no longer be trusted once a scoped
+        // value exists: remove it so another account never reads it.
+        SecItemDelete(baseQuery(account: normalizedAccount(endpoint)) as CFDictionary)
+    }
+
     static func password(for account: String) -> String {
+        read(account: normalizedAccount(account)) ?? ""
+    }
+
+    static func save(password: String, for account: String) {
+        write(password: password, account: normalizedAccount(account))
+    }
+
+    private static func credentialKey(endpoint: String, username: String) -> String {
+        let server = normalizedAccount(endpoint)
+        let user = normalizedAccount(username)
+        return user.isEmpty ? server : "\(server)\u{1f}\(user)"
+    }
+
+    private static func read(account: String) -> String? {
         let key = normalizedAccount(account)
-        guard !key.isEmpty else { return "" }
+        guard !key.isEmpty else { return nil }
         var query = baseQuery(account: key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -582,12 +615,12 @@ enum WebDAVCredentialStore {
         guard status == errSecSuccess,
               let data = item as? Data,
               let password = String(data: data, encoding: .utf8) else {
-            return ""
+            return nil
         }
         return password
     }
 
-    static func save(password: String, for account: String) {
+    private static func write(password: String, account: String) {
         let key = normalizedAccount(account)
         guard !key.isEmpty else { return }
         let passwordData = Data(password.utf8)

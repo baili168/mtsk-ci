@@ -1347,8 +1347,9 @@ final class MeViewModel: ObservableObject {
         URL(string: configuration.endpoint)?.host ?? "unknown-host"
     }
 
-    func uploadBackupToWebDAV(configuration: WebDAVBackupConfiguration) async {
-        guard !isSyncingBackup else { return }
+    @discardableResult
+    func uploadBackupToWebDAV(configuration: WebDAVBackupConfiguration) async -> Bool {
+        guard !isSyncingBackup else { return false }
 
         do {
             let artifact = try await exportBackupData()
@@ -1365,10 +1366,12 @@ final class MeViewModel: ObservableObject {
             }
             recordWebDAVHistory(operation: .upload, success: true, message: actionMessage ?? String(localized: "上传完成"), fileName: result.finalURL.lastPathComponent)
             logBackup("backup upload ok: host=\(Self.backupHost(of: configuration)) file=\(result.finalURL.lastPathComponent) size=\(artifact.data.count) status=\(result.statusCode)")
+            return true
         } catch {
             actionMessage = String(localized: "WebDAV 上传失败：\(error.localizedDescription)")
             recordWebDAVHistory(operation: .upload, success: false, message: actionMessage ?? error.localizedDescription, retry: WebDAVRetryItem(kind: .upload, message: error.localizedDescription))
             logBackup("backup upload failed: host=\(Self.backupHost(of: configuration)) error=\(error.localizedDescription)", level: .error)
+            return false
         }
     }
 
@@ -1606,18 +1609,22 @@ final class MeViewModel: ObservableObject {
         }
     }
 
+    /// Returns whether the background task should be reported as completed.
+    /// Skipping (disabled, interval not reached, empty local data) counts as
+    /// success; only an actual upload failure reports `false`.
+    @discardableResult
     func performWebDAVAutoSyncIfNeeded(
         configuration: WebDAVBackupConfiguration,
         enabled: Bool,
         intervalHours: Int
-    ) async {
-        guard enabled, configuration.isUsable, !isSyncingBackup else { return }
+    ) async -> Bool {
+        guard enabled, configuration.isUsable, !isSyncingBackup else { return true }
         do { try await PremiumBackupAccess.requireExport(using: premiumGate) }
-        catch { actionMessage = String(localized: "WebDAV 自动备份未执行：\(error.localizedDescription)"); return }
+        catch { actionMessage = String(localized: "WebDAV 自动备份未执行：\(error.localizedDescription)"); return true }
         let interval = TimeInterval(max(intervalHours, 1) * 3600)
         let lastTimestamp = userDefaults.double(forKey: "webdav.lastAutoSyncAt")
         if lastTimestamp > 0, Date().timeIntervalSince1970 - lastTimestamp < interval {
-            return
+            return true
         }
         // 新装/重置后的空数据不能自动传上去：它会排在恢复列表第一位，
         // 再按保留份数清理几轮，云端原来的正常备份就被挤掉了。
@@ -1626,14 +1633,15 @@ final class MeViewModel: ObservableObject {
             if Self.shouldSkipAutoUploadOfEmptyData(remoteFiles: remoteFiles) {
                 actionMessage = String(localized: "本机还没有书源和阅读记录，已跳过自动备份，避免覆盖云端已有备份。可先从云端恢复。")
                 logBackup("backup auto upload skipped: local data empty, remote listing=\(remoteFiles.map { "\($0.count)" } ?? "unavailable")")
-                return
+                return true
             }
         }
         let previousBackupDate = lastBackupAt
-        await uploadBackupToWebDAV(configuration: configuration)
+        let succeeded = await uploadBackupToWebDAV(configuration: configuration)
         if lastBackupAt != previousBackupDate {
             userDefaults.set(Date().timeIntervalSince1970, forKey: "webdav.lastAutoSyncAt")
         }
+        return succeeded
     }
 
     func validateICloudBackup(_ data: Data) throws {

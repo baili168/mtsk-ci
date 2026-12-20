@@ -72,7 +72,7 @@ final class WebDAVBackgroundSyncScheduler {
         let defaults = UserDefaults.standard
         let endpoint = defaults.string(forKey: "webdav.endpoint") ?? ""
         let username = defaults.string(forKey: "webdav.username") ?? ""
-        let password = WebDAVCredentialStore.password(for: endpoint)
+        let password = WebDAVCredentialStore.password(forEndpoint: endpoint, username: username)
         let enabled = defaults.bool(forKey: "webdav.autoSync")
         let intervalHours = max(defaults.integer(forKey: "webdav.autoSyncIntervalHours"), 1)
         let configuration = WebDAVBackupConfiguration(
@@ -96,12 +96,12 @@ final class WebDAVBackgroundSyncScheduler {
                 bookDataStore: container.backupBookDataStore,
                 premiumGate: container.premiumGate
             )
-            await viewModel.performWebDAVAutoSyncIfNeeded(
+            let succeeded = await viewModel.performWebDAVAutoSyncIfNeeded(
                 configuration: configuration,
                 enabled: enabled,
                 intervalHours: intervalHours
             )
-            refreshTask.setTaskCompleted(success: true)
+            refreshTask.setTaskCompleted(success: succeeded)
         }
 
         refreshTask.expirationHandler = {

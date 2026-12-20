@@ -803,7 +803,7 @@ struct CloudBackupPage: View {
         .premiumPaywallSheet(feature: $exportPaywallFeature)
         .tint(XiangseStyle.accent)
         .onAppear {
-            webDAVPassword = WebDAVCredentialStore.password(for: webDAVEndpoint)
+            webDAVPassword = WebDAVCredentialStore.password(forEndpoint: webDAVEndpoint, username: webDAVUsername)
             Task {
                 await viewModel.loadSummary()
                 if !isAdvancedOnly { await viewModel.loadBookshelfExportItems() }
@@ -815,7 +815,7 @@ struct CloudBackupPage: View {
             }
         }
         .onChangeCompat(of: webDAVEndpoint) { endpoint in
-            webDAVPassword = WebDAVCredentialStore.password(for: endpoint)
+            webDAVPassword = WebDAVCredentialStore.password(forEndpoint: endpoint, username: webDAVUsername)
             WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
         }
         .onChangeCompat(of: webDAVAutoSync) { _ in
@@ -1005,7 +1005,7 @@ struct CloudBackupPage: View {
                     Task {
                         do {
                             try await PremiumBackupAccess.requireExport(using: container.premiumGate)
-                            WebDAVCredentialStore.save(password: webDAVPassword, for: webDAVEndpoint)
+                            WebDAVCredentialStore.save(password: webDAVPassword, forEndpoint: webDAVEndpoint, username: webDAVUsername)
                             await viewModel.uploadBackupToWebDAV(configuration: webDAVConfiguration)
                         } catch { handleExportError(error, prefix: String(localized: "WebDAV 备份未执行")) }
                     }
@@ -1015,7 +1015,7 @@ struct CloudBackupPage: View {
                 .disabled(viewModel.isSyncingBackup || !webDAVConfigurationIsUsable)
 
                 Button {
-                    WebDAVCredentialStore.save(password: webDAVPassword, for: webDAVEndpoint)
+                    WebDAVCredentialStore.save(password: webDAVPassword, forEndpoint: webDAVEndpoint, username: webDAVUsername)
                     Task {
                         await viewModel.refreshWebDAVBackups(configuration: webDAVConfiguration)
                     }

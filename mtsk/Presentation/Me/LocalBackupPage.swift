@@ -111,10 +111,16 @@ struct LocalBackupPage: View {
             .disabled(controller.isWorking || exporting)
 
             Section {
-                if controller.isWorking { ProgressView("正在处理备份，请稍候…") }
-                if let message = controller.message, restoreFailure == nil {
-                    Text(message).font(.footnote).accessibilityIdentifier("local.backup.message")
+        if let status = controller.statusText, restoreFailure == nil {
+            Group {
+                if controller.isWorking {
+                    ProgressView(status)
+                } else {
+                    Text(status).font(.footnote)
                 }
+            }
+            .accessibilityIdentifier("local.backup.message")
+        }
                 if controller.records.isEmpty && !controller.isWorking {
                     Text("暂无本机创建的备份，不影响从文件恢复。")
                         .foregroundStyle(.secondary)
