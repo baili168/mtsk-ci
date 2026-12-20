@@ -778,19 +778,17 @@ private struct VideoEpisodePanel: View {
                             .accessibilityLabel(showsEpisodeAsList ? "切换为网格选集" : "切换为列表选集")
                             .accessibilityIdentifier("video.episodes.layout")
                         }
-                        if showsEpisodeAsList {
-                            LazyVStack(spacing: 8) {
-                                ForEach(viewModel.episodes, id: \.id) { episode in
-                                    episodeRow(episode)
-                                }
-                            }
-                        } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
-                                ForEach(viewModel.episodes, id: \.id) { episode in
-                                    episodeCell(episode)
-                                }
-                            }
-                        }
+                        // currentTime publishes every periodic tick. Comparing
+                        // these inputs keeps the episode grid from being rebuilt
+                        // on every tick, which made the layout toggle feel laggy
+                        // while the player was buffering.
+                        VideoEpisodeListContent(
+                            episodes: viewModel.episodes,
+                            currentEpisodeID: viewModel.currentChapter.id,
+                            showsList: showsEpisodeAsList,
+                            onSelect: { viewModel.select($0) }
+                        )
+                        .equatable()
                     }
                 }
                 .padding(16)
@@ -799,15 +797,50 @@ private struct VideoEpisodePanel: View {
             .onChange(of: viewModel.episodes.count) { _ in reader.scrollTo(viewModel.currentChapter.id, anchor: .center) }
         }
     }
+}
 
-    private func episodeCell(_ episode: ChapterItem) -> some View {
-        let current = episode.id == viewModel.currentChapter.id
+private struct VideoEpisodeListContent: View, Equatable {
+    let episodes: [ChapterItem]
+    let currentEpisodeID: String
+    let showsList: Bool
+    let onSelect: (ChapterItem) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.episodes == rhs.episodes
+            && lhs.currentEpisodeID == rhs.currentEpisodeID
+            && lhs.showsList == rhs.showsList
+    }
+
+    var body: some View {
+        let prefix = VideoPlayerViewModel.sharedPrefix(episodes.map(\.title))
+        if showsList {
+            LazyVStack(spacing: 8) {
+                ForEach(episodes, id: \.id) { episode in
+                    episodeRow(episode, prefix: prefix)
+                }
+            }
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
+                ForEach(episodes, id: \.id) { episode in
+                    episodeCell(episode, prefix: prefix)
+                }
+            }
+        }
+    }
+
+    private func label(for episode: ChapterItem, prefix: String) -> String {
+        guard !prefix.isEmpty, episode.title.hasPrefix(prefix), episode.title.count > prefix.count else { return episode.title }
+        return String(episode.title.dropFirst(prefix.count))
+    }
+
+    private func episodeCell(_ episode: ChapterItem, prefix: String) -> some View {
+        let current = episode.id == currentEpisodeID
         return Button {
-            viewModel.select(episode)
+            onSelect(episode)
         } label: {
             HStack(spacing: 4) {
                 if current { Image(systemName: "waveform").font(.system(size: 10, weight: .bold)) }
-                Text(viewModel.episodeLabel(episode)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(label(for: episode, prefix: prefix)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .font(.system(size: 13, weight: current ? .semibold : .regular))
             .foregroundStyle(current ? Color.accentColor : .primary)
@@ -827,14 +860,14 @@ private struct VideoEpisodePanel: View {
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 
-    private func episodeRow(_ episode: ChapterItem) -> some View {
-        let current = episode.id == viewModel.currentChapter.id
+    private func episodeRow(_ episode: ChapterItem, prefix: String) -> some View {
+        let current = episode.id == currentEpisodeID
         return Button {
-            viewModel.select(episode)
+            onSelect(episode)
         } label: {
             HStack(spacing: 8) {
                 if current { Image(systemName: "waveform").font(.system(size: 11, weight: .bold)) }
-                Text(viewModel.episodeLabel(episode))
+                Text(label(for: episode, prefix: prefix))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
