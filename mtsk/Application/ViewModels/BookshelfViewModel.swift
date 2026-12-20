@@ -561,6 +561,22 @@ final class BookshelfViewModel: ObservableObject {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// Tapping a shelf book counts as "recently read" even if the user backs
+    /// out before a page turn, so the masthead hero follows the actual tap.
+    func markOpened(bookID: String) async {
+        guard let entry = try? await progressRepository.fetch(bookID: bookID),
+              entry.isInBookshelf else { return }
+        let touched = ReadingProgressEntry(
+            bookID: entry.bookID, bookTitle: entry.bookTitle, author: entry.author,
+            coverURL: entry.coverURL, coverLocalPath: entry.coverLocalPath,
+            chapterURL: entry.chapterURL, chapterTitle: entry.chapterTitle,
+            offset: entry.offset, createdAt: entry.createdAt, updatedAt: Date(),
+            locator: entry.locator, isInBookshelf: entry.isInBookshelf
+        )
+        try? await progressRepository.save(touched)
+        NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+    }
+
     func edit(bookID: String, title: String, coverData: Data?, removeCustomCover: Bool) async throws {
         guard let bookExtraRepository else { throw LocalBookImportError.invalid(String(localized: "书籍资料存储不可用。")) }
         try await EditBookshelfBookUseCase(repository: bookExtraRepository)

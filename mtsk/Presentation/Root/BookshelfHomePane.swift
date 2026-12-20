@@ -518,7 +518,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     /// 灯下书架页头：最近一本书的封面铺满做「继续阅读」大卡，下面是书架名 + 本数 + 切换。
     private var dengxiaShelfHeader: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !isEditing, let item = filteredBooks.first {
+            if !isEditing, let item = mastheadHeroBook {
                 Button { openReader(item) } label: {
                     DengxiaHeroCard(
                         sourceID: item.sourceID, coverURL: item.coverURL, localPath: item.localCoverPath,
@@ -867,6 +867,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
 
     private func openReader(_ item: BookshelfItemViewData) {
         guard readingItem == nil else { return }
+        Task { await viewModel.markOpened(bookID: item.bookID) }
         if viewModel.isShowingProvisionalBooks {
             deferredAction = DeferredShelfAction(bookID: item.bookID, kind: .open)
             return
