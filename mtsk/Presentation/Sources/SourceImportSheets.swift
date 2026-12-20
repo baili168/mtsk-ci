@@ -352,6 +352,19 @@ struct SourceImportPreviewSheet: View {
         Set(preview.items.lazy.filter { selection.contains($0) }.map(\.selectionAlias))
     }
 
+    /// Subscription refresh is easier to scan when changes come first:
+    /// 新增 → 更新 → 未变化. Stable inside each group.
+    private var displayItems: [SourceImportPreview.Item] {
+        let rank: [SourceImportPreview.Item.Status: Int] = [.new: 0, .update: 1, .unchanged: 2]
+        return preview.items.enumerated()
+            .sorted { lhs, rhs in
+                let left = rank[lhs.element.status] ?? 3
+                let right = rank[rhs.element.status] ?? 3
+                return left == right ? lhs.offset < rhs.offset : left < right
+            }
+            .map(\.element)
+    }
+
     /// 两种以上格式时才列：「香色 753 · 阅读 86」。
     private var formatSummary: String? {
         let parts = SourceFormat.allCases.compactMap { format -> String? in
@@ -419,7 +432,7 @@ struct SourceImportPreviewSheet: View {
                 .padding(.bottom, 10)
 
                 List {
-                    ForEach(preview.items) { item in
+                    ForEach(displayItems) { item in
                         SourceImportPreviewRow(
                             item: item,
                             isSelected: selection.contains(item)
