@@ -235,32 +235,15 @@ struct XBSBookReviewSheet: View {
     let book: [String: String]
     let title: String
     @Environment(\.dismiss) private var dismiss
-    @State private var isClosing = false
-    @State private var closeOffset: CGFloat = 0
 
     var body: some View {
         NavigationStack {
             XBSReviewListView(context: context, scope: .book(detailURL: detailURL, book: book, title: title))
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { closeWithSwipeAnimation() }
+                        Button("关闭") { dismiss() }
                     }
                 }
-        }
-        .offset(y: closeOffset)
-        .opacity(closeOffset == 0 ? 1 : 0.98)
-    }
-
-    /// Same tap-to-close transition as the listening setup sheet: move the
-    /// whole cover down first, then dismiss so the parent chrome does not flash.
-    private func closeWithSwipeAnimation() {
-        guard !isClosing else { return }
-        isClosing = true
-        withAnimation(.easeInOut(duration: 0.28)) {
-            closeOffset = 520
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            dismiss()
         }
     }
 }

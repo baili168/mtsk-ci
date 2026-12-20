@@ -103,6 +103,7 @@ private struct ListeningSetupSheet: ViewModifier {
     @State private var afterDismiss: (() -> Void)?
     func body(content: Content) -> some View {
         content.sheet(item: $request, onDismiss: {
+            request = nil
             let action = afterDismiss
             afterDismiss = nil
             action?()
@@ -120,9 +121,8 @@ private struct ListeningSetupSheet: ViewModifier {
 struct SpeechListeningSetupView: View {
     let request: SpeechListeningRequest
     let onFinish: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var isFinishing = false
-    @State private var isClosing = false
-    @State private var closeOffset: CGFloat = 0
     @ObservedObject private var profiles = TTSProfileStore.shared
     @ObservedObject private var officialQuota = OfficialListeningQuotaStore.shared
     @State private var requestedMode: SpeechListeningMode
@@ -224,7 +224,7 @@ struct SpeechListeningSetupView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { closeWithSwipeAnimation() }
+                    Button("关闭") { finish(start: false) }
                         .foregroundStyle(InkPaper.secondaryText)
                         .disabled(editing != nil)
                         .accessibilityIdentifier("listening.close")
@@ -272,8 +272,6 @@ struct SpeechListeningSetupView: View {
                 break
             }
         }
-        .offset(y: closeOffset)
-        .opacity(closeOffset == 0 ? 1 : 0.98)
         .onDisappear {
             if !isFinishing { cancelAnalysis(); audition.stop() }
         }
@@ -288,19 +286,7 @@ struct SpeechListeningSetupView: View {
         analysis?.cancel()
         audition.stop()
         onFinish(start)
-    }
-
-    /// Matches the native swipe-down feel: slide the setup view off-screen
-    /// first, then dismiss the sheet once it is already out of sight.
-    private func closeWithSwipeAnimation() {
-        guard !isClosing, !isFinishing else { return }
-        isClosing = true
-        withAnimation(.easeInOut(duration: 0.28)) {
-            closeOffset = 520
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            finish(start: false)
-        }
+        dismiss()
     }
 
     private var setupScroll: some View {
