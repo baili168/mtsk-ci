@@ -18,16 +18,9 @@ struct DiagnosticExportSection: View {
 
     var body: some View {
         Section {
-            Button {
-                logger.resetFeedbackLog()
-                resetMessage = String(localized: "已重置。请现在复现问题，然后导出诊断日志。")
-            } label: {
-                Label("重置日志并开始记录", systemImage: "arrow.counterclockwise")
-            }
-            .accessibilityIdentifier("settings.diagnostics.reset")
             Button(action: prepare) {
                 HStack {
-                    Label("导出诊断日志", systemImage: "doc.text.magnifyingglass")
+                    Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                     Spacer()
                     if preparing { ProgressView() }
                 }
@@ -36,7 +29,10 @@ struct DiagnosticExportSection: View {
             .disabled(preparing || preview != nil || pendingURL != nil || presenter.isBusy)
             .background(SystemShareAnchor(presenter: presenter).frame(width: 0, height: 0))
             .sheet(item: $preview, onDismiss: shareIfConfirmed) { snapshot in
-                DiagnosticPreviewSheet(preview: snapshot, logger: logger) { url in
+                DiagnosticPreviewSheet(preview: snapshot, logger: logger, onReset: {
+                    logger.resetFeedbackLog()
+                    resetMessage = String(localized: "已重置。请现在复现问题，然后重新打开诊断日志导出。")
+                }) { url in
                     pendingURL = url
                     preview = nil
                 }
@@ -89,6 +85,7 @@ private struct DiagnosticPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     let preview: AppLogger.DiagnosticExportPreview
     let logger: AppLogger
+    let onReset: () -> Void
     let onExport: (URL) -> Void
     @State private var excludedCategories: Set<LogCategory> = []
     @State private var excludingSensitive = true
@@ -212,13 +209,21 @@ private struct DiagnosticPreviewSheet: View {
             .listStyle(.insetGrouped)
 
             HStack(spacing: AppSpacing.compact) {
+                Button("重置") {
+                    onReset()
+                    dismiss()
+                }
+                .buttonStyle(AppSecondaryButtonStyle())
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("diagnostics.reset")
+
                 Button("取消") { dismiss() }
                     .buttonStyle(AppSecondaryButtonStyle())
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("diagnostics.cancel")
 
                 Button(action: export) {
-                    if exporting { ProgressView() } else { Label("导出并分享", systemImage: "square.and.arrow.up") }
+                    if exporting { ProgressView() } else { Label("导出", systemImage: "square.and.arrow.up") }
                 }
                 .buttonStyle(AppPrimaryButtonStyle())
                 .frame(maxWidth: .infinity)
