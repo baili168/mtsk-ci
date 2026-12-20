@@ -2458,6 +2458,9 @@ private struct ReaderScreen: View {
                     Toggle("阅读时自动隐藏小横条", isOn: preferenceBinding(\.autoHideHomeIndicator))
                         .toggleStyle(.switch)
                         .tint(.orange)
+                    Toggle("阅读时震动反馈", isOn: preferenceBinding(\.hapticsEnabled))
+                        .toggleStyle(.switch)
+                        .tint(.orange)
                     bookAppearanceEntryRow
                     panelLinkRow(
                         title: "选字工具栏",
