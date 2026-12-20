@@ -128,7 +128,8 @@ final class FeedUpdateTests: XCTestCase {
         await vm.setSubscriptionEnabled(checked, enabled: true)
         await vm.checkAllSubscriptions()
         await confirmAllReviewedUpdates(vm)
-        XCTAssertEqual(fixture.requests, 3)
+        // One extra download when confirming the reviewed update.
+        XCTAssertEqual(fixture.requests, 4)
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
     }
 
@@ -146,7 +147,7 @@ final class FeedUpdateTests: XCTestCase {
         await vm.checkAllSubscriptions()
         await vm.checkAllSubscriptions()
         await confirmAllReviewedUpdates(vm)
-        XCTAssertEqual(fixture.requestedPaths, ["/two", "/two"])
+        XCTAssertEqual(fixture.requestedPaths, ["/two", "/two", "/two"])
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "新版乙"])
         XCTAssertNil(vm.subscriptionFeeds.first { $0.address == address }?.lastCheckedAt)
     }

@@ -1086,6 +1086,9 @@ final class SourceLibraryViewModel: ObservableObject {
             guard !Task.isCancelled else { break }
             let selected = selections[group.id] ?? []
             guard !selected.isEmpty else { continue }
+            let selectedItems = group.preview.items.filter { selected.contains($0.selectionAlias) }
+            let newSelections = Set(selectedItems.filter { $0.status == .new }.map(\.selectionAlias))
+            let updateSelections = Set(selectedItems.filter { $0.status == .update }.map(\.selectionAlias))
             let conflicts = group.batch.subscriptionConflicts(for: selected, feeds: subscriptionFeeds)
             if let message = conflicts.blocked {
                 blocked.append("\(group.feed.displayTitle)：\(message)")
@@ -1093,10 +1096,22 @@ final class SourceLibraryViewModel: ObservableObject {
                 continue
             }
             do {
-                let report = try await group.batch.confirm(selected, using: importSourcesUseCase)
-                imported += report.importedCount
-                updated += report.updatedCount
-                failed += report.failedCount
+                // Updates must go through the proven refresh path; the snapshot
+                // batch only owns first-time additions. Mixing them in one
+                // confirm silently skipped rule updates.
+                if !updateSelections.isEmpty {
+                    let refresh = try await inspectSubscription(group.feed)
+                    let result = try await applyCheckedSubscription(refresh, feed: group.feed)
+                    updated += result.updated
+                    failed += result.failed
+                    if result.updated == 0 { failed += updateSelections.count }
+                }
+                if !newSelections.isEmpty {
+                    let report = try await group.batch.confirm(newSelections, using: importSourcesUseCase)
+                    imported += report.importedCount
+                    failed += report.failedCount
+                }
+                if newSelections.isEmpty && updateSelections.isEmpty { failed += selected.count }
             } catch is CancellationError {
                 break
             } catch {
