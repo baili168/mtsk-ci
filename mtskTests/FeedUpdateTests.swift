@@ -42,11 +42,16 @@ final class FeedUpdateTests: XCTestCase {
     }
 
     @MainActor private func confirmAllReviewedUpdates(_ vm: SourceLibraryViewModel) async {
+        XCTAssertFalse(vm.isImporting, "importing before review confirm")
+        XCTAssertFalse(vm.isUpdatingSubscriptions, "feed operation before review confirm")
+        XCTAssertNil(vm.importPreview, "preview left over before review confirm")
         let selections = Dictionary(uniqueKeysWithValues: vm.subscriptionReview.map { group in
             (group.id, Set(group.preview.items.filter { $0.status == .update }.map(\.selectionAlias)))
         })
-        guard !selections.isEmpty else { return }
-        _ = await vm.confirmSubscriptionReview(selections)
+        XCTAssertFalse(vm.subscriptionReview.isEmpty, "review groups before confirm")
+        XCTAssertTrue(selections.values.contains { !$0.isEmpty }, "no update selections: \(selections)")
+        let confirmed = await vm.confirmSubscriptionReview(selections)
+        XCTAssertTrue(confirmed, "confirmSubscriptionReview returned false")
     }
 
     @MainActor func testAdditionsOnlyInsertSelectedNewMembersAndUseReviewedBytes() async throws {
