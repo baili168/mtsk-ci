@@ -248,7 +248,9 @@ final class SourceFeedsUITests: XCTestCase {
             let predicate = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 toggle.exists && toggle.isEnabled && (toggle.value as? String) == value
             }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: 15), .completed, "订阅开关应为 \(value)")
+            // Import finalization (source reload + feed reload) can keep the row
+            // disabled past 15 s on the iOS 16.2 simulator; the retry run passed.
+            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: 30), .completed, "订阅开关应为 \(value)")
         }
 
         button("root.drawer.button")
