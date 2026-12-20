@@ -152,7 +152,7 @@ actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProt
 
     func deleteReplacedShelfEntry(bookID: String) async throws {
         do {
-            try database.deleteReplacedShelfEntry(bookID: bookID)
+            try await database.deleteReplacedShelfEntry(bookID: bookID)
         } catch {
             throw SourceSwitchCommitError.storageFailure(error.localizedDescription)
         }
