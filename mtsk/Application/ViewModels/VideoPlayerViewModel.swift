@@ -157,6 +157,51 @@ final class VideoPlayerViewModel: ObservableObject {
 
     var episodes: [ChapterItem] { chapters }
 
+    struct EpisodeGroup: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let episodes: [ChapterItem]
+    }
+
+    /// Source rules that provide multiple playback lines usually prefix each
+    /// episode with the line name. Keep one group when the source exposes only
+    /// one flat list, so old rules stay unchanged.
+    var episodeGroups: [EpisodeGroup] {
+        Self.groupEpisodes(episodes)
+    }
+
+    static func groupEpisodes(_ episodes: [ChapterItem]) -> [EpisodeGroup] {
+        var order: [String] = []
+        var buckets: [String: [ChapterItem]] = [:]
+        for episode in episodes {
+            let title = groupTitle(for: episode)
+            if buckets[title] == nil { order.append(title) }
+            buckets[title, default: []].append(episode)
+        }
+        if order.count <= 1 {
+            return [EpisodeGroup(id: "all", title: "", episodes: episodes)]
+        }
+        return order.map { title in
+            EpisodeGroup(id: title, title: title, episodes: buckets[title] ?? [])
+        }
+    }
+
+    static func groupTitle(for episode: ChapterItem) -> String {
+        for key in ["group", "line", "线路", "sourceName", "播放线路"] {
+            if let value = episode.ruleVariables[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                return value
+            }
+        }
+        let separators = ["·", "｜", "|", "：", ":"]
+        for separator in separators {
+            guard let range = episode.title.range(of: separator) else { continue }
+            let prefix = episode.title[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty { return prefix }
+        }
+        return ""
+    }
+
     /// 选集格子里的短名：去掉所有集共有的前缀（线路名之类，如「超清2：」），只留区分各集的部分。
     func episodeLabel(_ episode: ChapterItem) -> String {
         let prefix = sharedEpisodePrefix

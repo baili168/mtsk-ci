@@ -754,6 +754,24 @@ private struct VideoEpisodePanel: View {
     /// 默认保持原来的横向网格；长综艺集名可切换为逐行列表。
     @State private var showsEpisodeAsList =
         UserDefaults.standard.bool(forKey: "video.episodeLayout")
+    @State private var searchText = ""
+    @State private var selectedGroupID: String?
+
+    private var groups: [VideoPlayerViewModel.EpisodeGroup] { viewModel.episodeGroups }
+
+    private var selectedGroup: VideoPlayerViewModel.EpisodeGroup? {
+        groups.first(where: { $0.id == selectedGroupID }) ?? groups.first
+    }
+
+    private var visibleEpisodes: [ChapterItem] {
+        guard let selectedGroup else { return [] }
+        let query = Self.normalizedSearchText(searchText)
+        guard !query.isEmpty else { return selectedGroup.episodes }
+        return selectedGroup.episodes.filter { episode in
+            let haystack = episode.title + " " + episode.ruleVariables.values.joined(separator: " ")
+            return Self.normalizedSearchText(haystack).contains(query)
+        }
+    }
 
     var body: some View {
         ScrollViewReader { reader in
@@ -776,10 +794,56 @@ private struct VideoEpisodePanel: View {
                         .foregroundStyle(.secondary)
                     }
                     if !viewModel.episodes.isEmpty {
-                        HStack {
+                        HStack(spacing: 8) {
                             Text("选集").font(.headline)
-                            Text("共 \(viewModel.episodes.count) 集").font(.footnote).foregroundStyle(.secondary)
+                            Text("共 \(visibleEpisodes.count) 集").font(.footnote).foregroundStyle(.secondary)
+                            if groups.count > 1 {
+                                Menu {
+                                    ForEach(groups) { group in
+                                        Button {
+                                            selectedGroupID = group.id
+                                        } label: {
+                                            if group.id == selectedGroup?.id {
+                                                Label(group.title, systemImage: "checkmark")
+                                            } else {
+                                                Text(group.title)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Text(selectedGroup?.title.isEmpty == false ? selectedGroup!.title : "来源")
+                                        .font(.footnote.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .accessibilityIdentifier("video.episodes.group")
+                            }
                             Spacer()
+                            HStack(spacing: 4) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                TextField("搜索选集", text: $searchText)
+                                    .font(.footnote)
+                                    .textFieldStyle(.plain)
+                                    .frame(width: 92)
+                                    .accessibilityIdentifier("video.episodes.search")
+                                if !searchText.isEmpty {
+                                    Button {
+                                        searchText = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 30)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color(uiColor: .secondarySystemBackground))
+                            )
                             Button {
                                 showsEpisodeAsList.toggle()
                                 UserDefaults.standard.set(showsEpisodeAsList, forKey: "video.episodeLayout")
@@ -798,19 +862,42 @@ private struct VideoEpisodePanel: View {
                         // on every tick, which made the layout toggle feel laggy
                         // while the player was buffering.
                         VideoEpisodeListContent(
-                            episodes: viewModel.episodes,
+                            episodes: visibleEpisodes,
                             currentEpisodeID: viewModel.currentChapter.id,
                             showsList: showsEpisodeAsList,
                             onSelect: { viewModel.select($0) }
                         )
                         .equatable()
+                        if visibleEpisodes.isEmpty {
+                            Text("没有匹配的选集")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 12)
+                        }
                     }
                 }
                 .padding(16)
             }
-            .onAppear { reader.scrollTo(viewModel.currentChapter.id, anchor: .center) }
+            .onAppear {
+                if selectedGroupID == nil { selectedGroupID = groups.first?.id }
+                reader.scrollTo(viewModel.currentChapter.id, anchor: .center)
+            }
             .onChange(of: viewModel.episodes.count) { _ in reader.scrollTo(viewModel.currentChapter.id, anchor: .center) }
         }
+    }
+
+    private static func normalizedSearchText(_ text: String) -> String {
+        let digitMap: [Character: Character] = [
+            "零": "0", "〇": "0", "一": "1", "二": "2", "三": "3", "四": "4",
+            "五": "5", "六": "6", "七": "7", "八": "8", "九": "9", "十": "10"
+        ]
+        var result = ""
+        for character in text.lowercased() {
+            if character.isWhitespace { continue }
+            result.append(digitMap[character] ?? character)
+        }
+        return result
     }
 }
 
@@ -834,7 +921,7 @@ private struct VideoEpisodeListContent: View, Equatable {
         let columns = showsList
             ? [GridItem(.flexible(), spacing: 0)]
             : [GridItem(.adaptive(minimum: 76), spacing: 10)]
-        LazyVGrid(columns: columns, spacing: showsList ? 8 : 10) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: showsList ? 8 : 10) {
             ForEach(episodes, id: \.id) { episode in
                 if showsList {
                     episodeRow(episode, prefix: prefix)
@@ -867,6 +954,7 @@ private struct VideoEpisodeListContent: View, Equatable {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(current ? Color.accentColor.opacity(0.12) : Color(uiColor: .secondarySystemBackground))
             )
+            .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(current ? Color.accentColor.opacity(0.6) : .clear, lineWidth: 1)
