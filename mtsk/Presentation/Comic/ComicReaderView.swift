@@ -271,6 +271,26 @@ import UIKit
         }
     }
 
+    private func copyPlaybackDiagnostic() {
+        #if canImport(UIKit)
+        let chapters = viewModel.chapterCount
+        let currentChapter = min(viewModel.currentChapterIndex + 1, max(chapters, 1))
+        let summary = [
+            "类型：漫画",
+            "书名：\(bookTitle)",
+            "章节数：\(chapters)",
+            "当前章节：\(currentChapter)/\(chapters)",
+            "当前页：\(viewModel.currentPageIndex + 1)",
+            "模式：\(viewModel.mode)",
+            "加载中：\(viewModel.isLoadingChapter)",
+            "错误：\(viewModel.chapterErrorMessage ?? "无")",
+            "访问失败：\(viewModel.accessFailure.map { "\($0.kind)" } ?? "无")"
+        ].joined(separator: "\n")
+        UIPasteboard.general.string = summary
+        showBookshelfToast("已复制播放诊断")
+        #endif
+    }
+
     private func refreshEngineContent() {
         // 模式切换由 id 重建引擎；章节内容由会话缓冲驱动。
     }
@@ -470,6 +490,23 @@ import UIKit
                 .accessibilityAddTraits(mode == settings.pageTurn ? .isSelected : [])
                 .accessibilityIdentifier("comic.pageTurn.mode.\(mode.rawValue)")
             }
+            Rectangle()
+                .fill(ReadingChromeStyle.onChrome(0.12))
+                .frame(height: 0.5)
+                .padding(.horizontal, AppSpacing.standard)
+            Button {
+                copyPlaybackDiagnostic()
+                dismissPageTurnMenu()
+            } label: {
+                Text("复制播放诊断")
+                    .appChromeFont(size: 15)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(1))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("comic.pageTurn.diagnostic")
         }
         .frame(width: 280)
         .background(

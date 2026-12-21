@@ -300,6 +300,31 @@ final class AudioBookPlayerViewModel: ObservableObject {
         currentChapter.title
     }
 
+    /// Clipboard report for playback failures; never includes the full URL.
+    var diagnosticSummary: String {
+        let host: String
+        if currentChapter.url.lowercased().hasPrefix("data:") {
+            host = "data URL"
+        } else {
+            host = URLComponents(string: currentChapter.url)?.host
+                ?? (currentChapter.url.isEmpty ? "空" : "未知主机")
+        }
+        return [
+            "类型：有声书",
+            "书名：\(bookTitle)",
+            "书籍ID：\(bookID)",
+            "来源：\(currentChapter.sourceID)",
+            "当前章节：\(currentChapter.title)（第 \(currentChapterOrdinal) 章）",
+            "章节地址：\(host)",
+            "状态：\(isPlaying ? "播放中" : "已暂停")",
+            "加载地址：\(isLoadingURL)  加载目录：\(isLoadingChapters)",
+            "进度：\(Int(currentTime))s / \(Int(duration))s",
+            "倍速：\(playbackRate)",
+            "错误：\(errorMessage ?? "无")",
+            "访问失败：\(accessFailure.map { "\($0.kind)" } ?? "无")"
+        ].joined(separator: "\n")
+    }
+
     var currentTimeText: String {
         Self.timeText(currentTime)
     }

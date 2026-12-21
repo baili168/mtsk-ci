@@ -17,6 +17,7 @@ struct AudioBookPlayerView: View {
     @State private var chapterListSearchText = ""
     @State private var bookshelfSaveError: String?
     @State private var authUnavailableMessage: String?
+    @State private var diagnosticCopied = false
     @State private var didRequestExit = false
     @State private var contentRuleSource: LegadoBookSource?
     @State private var showsTranscript = false
@@ -149,6 +150,9 @@ struct AudioBookPlayerView: View {
         )) {
             Button("知道了", role: .cancel) { authUnavailableMessage = nil }
         } message: { Text(authUnavailableMessage ?? "") }
+        .alert("已复制播放诊断", isPresented: $diagnosticCopied) {
+            Button("好", role: .cancel) {}
+        } message: { Text("可粘贴给开发者定位播放失败原因。") }
         .playerFollowsSystemAppearance()
     }
 
@@ -305,6 +309,17 @@ struct AudioBookPlayerView: View {
             }
             .accessibilityLabel("章节目录")
             .accessibilityIdentifier("audio.chapterList")
+
+            Menu {
+                Button { copyDiagnostic() } label: {
+                    Label("复制播放诊断", systemImage: "doc.on.doc")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("更多")
         }
         .frame(height: 50)
     }
@@ -332,6 +347,13 @@ struct AudioBookPlayerView: View {
         }
         .accessibilityLabel("跳过片头片尾")
         .accessibilityIdentifier("audio.skip")
+    }
+
+    private func copyDiagnostic() {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = viewModel.diagnosticSummary
+        diagnosticCopied = true
+        #endif
     }
 
     private func toolbarButton(symbol: String, title: String, active: Bool, action: @escaping () -> Void) -> some View {
