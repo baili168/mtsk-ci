@@ -47,6 +47,24 @@ struct XBSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
                 "[xbs.\(action.rawValue)] source=\(source.alias) failed \(elapsed())ms error=\(error.sourceRuleDiagnosticMessage)",
                 category: "engine", level: .warning
             )
+            // Keep one structured line in the pinned diagnostic category so a
+            // user export never loses the failing action, even after engine
+            // debug logs roll out of the tail window.
+            if let js = error as? XBSJavaScriptError {
+                logger?.logRuntime(
+                    "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) stage=js "
+                        + "jsName=\(js.jsName ?? "-") message=\(js.message) "
+                        + "line=\(js.line.map { String($0) } ?? "-") column=\(js.column.map { String($0) } ?? "-") "
+                        + "elapsed=\(elapsed())ms",
+                    category: "diagnostic", level: .warning
+                )
+            } else {
+                logger?.logRuntime(
+                    "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) stage=runtime "
+                        + "message=\(error.sourceRuleDiagnosticMessage) elapsed=\(elapsed())ms",
+                    category: "diagnostic", level: .warning
+                )
+            }
             throw error
         }
     }
