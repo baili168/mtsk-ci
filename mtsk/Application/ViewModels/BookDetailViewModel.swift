@@ -1231,7 +1231,8 @@ final class BookDetailViewModel: ObservableObject {
             status: item.status,
             lastChapterTitle: item.lastChapterTitle,
             updateTime: nil,
-            chapterListUrl: placeholderURL ? nil : item.detailUrl,
+            chapterListUrl: item.cachedChapterListURL?.nonEmpty
+                ?? (placeholderURL ? nil : item.detailUrl),
             url: item.url ?? (placeholderURL ? nil : item.detailUrl),
             infoHtml: nil
         )

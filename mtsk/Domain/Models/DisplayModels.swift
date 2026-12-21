@@ -33,6 +33,9 @@ struct SearchBookItem: Codable, Hashable, Identifiable {
     let wordCount: String?
     let origins: [String]
     let infoHtml: String?
+    /// Shelf summary can retain the last known TOC URL even when the detail
+    /// page cannot be rebuilt after a backup restore.
+    var cachedChapterListURL: String? = nil
 
     var originCount: Int {
         max(1, origins.count)
@@ -289,7 +292,8 @@ struct BookshelfItemViewData: Codable, Hashable, Identifiable {
             category: nil,
             status: nil,
             lastChapterTitle: latestCachedChapterTitle ?? cachedChapters?.last(where: { !$0.isVolume })?.title,
-            wordCount: nil
+            wordCount: nil,
+            cachedChapterListURL: cachedChapterListURL
         )
     }
 
