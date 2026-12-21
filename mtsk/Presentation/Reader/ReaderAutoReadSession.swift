@@ -148,8 +148,29 @@ final class ReaderAutoReadSession: ObservableObject {
         } else {
             updatePlayback(in: engine)
             if mode == .paged, engine.autoReadPage == nil {
-                phase = .paused
+                // The first page can still be laying out when the user taps
+                // 自动阅读. Keep the session alive briefly instead of silently
+                // dropping into paused before any page appears.
+                scheduleStartRetry()
             }
+        }
+    }
+
+    private func scheduleStartRetry() {
+        pageTask?.cancel()
+        pageTask = Task { [weak self] in
+            for _ in 0..<8 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled, self.phase == .running, let engine = self.engine else { return }
+                if let page = engine.autoReadPage {
+                    let units = ReaderAutoReadPace.readingUnits(in: page.attributedString.string)
+                        + ReaderAutoReadPace.readingUnits(in: page.secondaryAttributedString?.string ?? "")
+                    self.schedulePage(page, units: units, fractionRead: 0)
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.phase == .running else { return }
+            self.phase = .paused
         }
     }
 
