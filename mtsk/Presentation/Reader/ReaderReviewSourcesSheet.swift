@@ -58,6 +58,10 @@ struct ReaderReviewSourcesSheet: View {
                     }
                 }
             }
+            // Grouped list style reserves tall section headers/footers in a
+            // sheet, which showed up as large blank bands above and below the
+            // title rows.
+            .listStyle(.plain)
             .navigationTitle(selected?.sourceName ?? String(localized: "段评来源"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
