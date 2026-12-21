@@ -2388,7 +2388,8 @@ private struct ReaderScreen: View {
         case .cache:
             return 132
         case .reviews:
-            return 286
+            let rowCount = max(visibleChapterReviews.count, viewModel.inlineParagraphComments.count)
+            return min(286, max(150, 96 + CGFloat(min(rowCount, 3)) * 62))
         case .sourceSwitch:
             return viewModel.availableSources.isEmpty ? 206 : 360
         default:
@@ -2747,6 +2748,12 @@ private struct ReaderScreen: View {
                 }
                 Button("取消", role: .cancel) {}
             }
+
+            Text("自动阅读会按当前阅读速度自动翻页；开始后底部出现控制条，可调速度、暂停或结束。")
+                .appChromeFont(size: 11)
+                .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+                .padding(.horizontal, 18)
+                .padding(.top, 4)
 
             ReaderSettingsDivider()
 

@@ -794,7 +794,7 @@ if let onToggleDisplayMode {
                         }
                         .accessibilityElement(children: coverAction == nil ? .combine : .contain)
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityHint("轻点继续阅读，左滑置顶、管理或删除，长按编辑书籍、查看详情、换源")
+                        .accessibilityHint("轻点继续阅读，左滑置顶或删除，长按编辑书籍、查看详情、换源")
                         .accessibilityIdentifier("bookshelf.item.\(item.title)")
                 }
             }
