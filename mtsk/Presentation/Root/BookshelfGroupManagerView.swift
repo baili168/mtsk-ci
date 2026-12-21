@@ -90,15 +90,13 @@ struct BookshelfGroupManagerView: View {
                             .buttonStyle(AppRowHighlightButtonStyle())
                             .accessibilityIdentifier("bookshelf.groups.row.custom:\(group.id)")
                             .accessibilityValue(selectedShelf == .custom(group.id) ? String(localized: "已选中") : String(localized: "未选中"))
-                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button {
                                     namePrompt = .edit(group)
                                 } label: {
                                     Label("改名", systemImage: "pencil")
                                 }
                                 .tint(.blue)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     deleteGroup(group)
                                 } label: {
