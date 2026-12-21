@@ -1870,6 +1870,10 @@ final class ReaderStore: ObservableObject {
         chapterReviewsMessage = nil
         isLoadingChapterReviews = true
         chapterReviewsKey = key
+        fetchChapterListUseCase.logger?.log(
+            "reader.reviews start source=\(chapter.sourceID) chapter=\(chapter.title) inline=\(inlineParagraphComments.count)",
+            category: "reader", level: .debug
+        )
         chapterReviewsTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1882,6 +1886,10 @@ final class ReaderStore: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self.chapterReviews = reviews
                 self.chapterReviewsMessage = reviews.isEmpty ? Self.emptyReviewsMessage(inline: self.inlineParagraphComments) : nil
+                self.fetchChapterListUseCase.logger?.log(
+                    "reader.reviews finished count=\(reviews.count) inline=\(self.inlineParagraphComments.count) message=\(self.chapterReviewsMessage ?? "-")",
+                    category: "reader", level: .debug
+                )
             } catch is CancellationError {
             } catch {
                 guard !Task.isCancelled else { return }
@@ -1890,6 +1898,10 @@ final class ReaderStore: ObservableObject {
                 self.chapterReviewsMessage = self.inlineParagraphComments.isEmpty
                     ? Self.emptyReviewsMessage(inline: [], sourceError: error.localizedDescription)
                     : nil
+                self.fetchChapterListUseCase.logger?.log(
+                    "reader.reviews failed inline=\(self.inlineParagraphComments.count) error=\(error.localizedDescription)",
+                    category: "reader", level: .warning
+                )
             }
             if self.chapterReviewsKey == key {
                 self.isLoadingChapterReviews = false
