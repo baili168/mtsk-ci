@@ -94,7 +94,8 @@ struct SearchBookItem: Codable, Hashable, Identifiable {
         lastChapterTitle: String?,
         wordCount: String?,
         origins: [String]? = nil,
-        infoHtml: String? = nil
+        infoHtml: String? = nil,
+        cachedChapterListURL: String? = nil
     ) {
         self.sourceID = sourceID
         self.sourceName = sourceName
@@ -113,6 +114,7 @@ struct SearchBookItem: Codable, Hashable, Identifiable {
         self.wordCount = wordCount
         self.origins = Self.makeOrigins(origins, fallback: sourceID)
         self.infoHtml = infoHtml
+        self.cachedChapterListURL = cachedChapterListURL
     }
 
     func withOrigins(_ origins: [String]) -> SearchBookItem {
@@ -133,7 +135,8 @@ struct SearchBookItem: Codable, Hashable, Identifiable {
             lastChapterTitle: lastChapterTitle,
             wordCount: wordCount,
             origins: origins,
-            infoHtml: infoHtml
+            infoHtml: infoHtml,
+            cachedChapterListURL: cachedChapterListURL
         )
     }
 
