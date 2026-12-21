@@ -942,9 +942,8 @@ final class SourceLibraryViewModel: ObservableObject {
         guard let address = SourceSubscription.address(for: feed.address) else {
             throw ReaderError.invalidSource("订阅地址无效，请更换更新地址。")
         }
-        return try await SourceBatchImport.prepare(address, using: importSourcesUseCase,
-                                                   subscribeAll: true, download: subscriptionDownload,
-                                                   progress: { _ in })
+        return try await SourceBatchImport.prepareUpdate(feed, using: importSourcesUseCase,
+                                                         download: subscriptionDownload, progress: { _ in })
     }
 
     /// Manual check from the flat subscription row. A changed or extended file
