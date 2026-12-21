@@ -2995,7 +2995,8 @@ private struct ReaderScreen: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .frame(height: 44)
+            .fixedSize(horizontal: false, vertical: true)
 
             ReaderSettingsDivider()
 
@@ -3009,7 +3010,7 @@ private struct ReaderScreen: View {
                             .appChromeFont(size: 13, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.secondaryText)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 } else if !visibleChapterReviews.isEmpty {
                     // Outer overlay owns the only scroller; rows lay out flat.
                     VStack(alignment: .leading, spacing: 10) {
@@ -3042,12 +3043,13 @@ private struct ReaderScreen: View {
                             .padding(.horizontal, 18)
                             .padding(.top, 12)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
         .task { viewModel.loadChapterReviews() }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
         .background(ReaderSettingsStyle.panelBackground)
         .overlay(alignment: .top) {
             Rectangle()
