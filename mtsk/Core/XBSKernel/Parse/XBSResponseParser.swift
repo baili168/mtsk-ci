@@ -51,7 +51,7 @@ enum XBSResponseParser {
                 arguments: [context.config, context.params, parsed ?? response]
             )
         } catch let error as XBSJavaScriptError {
-            throw XBSJavaScriptError(message: "JSParser: \(error.message)")
+            throw error.tagged("jsParser")
         }
     }
 

@@ -97,7 +97,7 @@ enum XBSRequestBuilder {
                     legacyFunction: config.rule("requestFunction") ?? ""
                 )
             } catch let error as XBSJavaScriptError {
-                throw XBSJavaScriptError(message: "requestInfo(legacy): \(error.message)")
+                throw error.tagged("requestInfo(legacy)")
             }
             if let url = value as? String { return .url(url) }
             if let options = value as? [String: Any] { return .dictionary(options) }
@@ -122,7 +122,7 @@ enum XBSRequestBuilder {
                     arguments: [scriptConfig(config, source: source), params.dictionary] + (result.map { [$0] } ?? [])
                 )
             } catch let error as XBSJavaScriptError {
-                throw XBSJavaScriptError(message: "requestInfo: \(error.message)")
+                throw error.tagged("requestInfo")
             }
             return try requestInfo(fromScriptResult: value)
         }

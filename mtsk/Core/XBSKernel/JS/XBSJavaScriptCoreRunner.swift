@@ -20,6 +20,7 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
     let jsStack: String?
     let line: Int?
     let column: Int?
+    var stage: String? = nil
 
     init(message: String) {
         self.message = message
@@ -27,6 +28,7 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
         self.jsStack = nil
         self.line = nil
         self.column = nil
+        self.stage = nil
     }
 
     /// Extract the concrete JS failure instead of relying on JSC's generic
@@ -60,10 +62,17 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
         self.jsStack = stack
         self.line = line
         self.column = column
+        self.stage = nil
     }
 
     var description: String { message }
     var errorDescription: String? { message }
+
+    func tagged(_ stage: String) -> XBSJavaScriptError {
+        var copy = self
+        copy.stage = stage
+        return copy
+    }
 
     private static func string(_ value: JSValue?) -> String? {
         guard let value, !value.isUndefined, !value.isNull else { return nil }

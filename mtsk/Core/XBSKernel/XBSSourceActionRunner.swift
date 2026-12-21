@@ -52,8 +52,8 @@ struct XBSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
             // debug logs roll out of the tail window.
             if let js = error as? XBSJavaScriptError {
                 logger?.logRuntime(
-                    "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) stage=js "
-                        + "jsName=\(js.jsName ?? "-") message=\(js.message) "
+                    "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) "
+                        + "stage=\(js.stage ?? "js") jsName=\(js.jsName ?? "-") message=\(js.message) "
                         + "line=\(js.line.map { String($0) } ?? "-") column=\(js.column.map { String($0) } ?? "-") "
                         + "elapsed=\(elapsed())ms",
                     category: "diagnostic", level: .warning
