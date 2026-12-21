@@ -570,6 +570,8 @@ enum BackupConstants {
         "bookshelf.display.mode": .string,
         "bookshelf.customGroups": .string,
         "bookshelf.filter.finishedOnly": .bool,
+        "site_manager_pinned_top_ids": .stringArray,
+        "bs_pinnedBookIDs": .stringArray,
         "autoCloud": .bool,
         "incCloud": .bool,
         "webdav.endpoint": .string,
