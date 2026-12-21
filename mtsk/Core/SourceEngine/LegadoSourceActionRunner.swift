@@ -1070,6 +1070,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         text: tocHtml,
                         runtimeEngine: .http
                     )
+                } else if let inline = inlineBookWorldResponse(pageURL) {
+                    response = inline
                 } else {
                     let request = try tools.requestBuilder.build(
                         ruleURL: pageURL,
