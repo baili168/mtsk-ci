@@ -811,7 +811,7 @@ private struct VideoEpisodePanel: View {
                                         }
                                     }
                                 } label: {
-                                    Text(selectedGroup?.title.isEmpty == false ? selectedGroup!.title : "来源")
+                                    Text((selectedGroup?.title).flatMap { $0.isEmpty ? nil : $0 } ?? "来源")
                                         .font(.footnote.weight(.medium))
                                         .lineLimit(1)
                                 }
