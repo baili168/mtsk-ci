@@ -15,6 +15,7 @@ struct SiteManagerReplicaView: View {
 
     @State private var filterState: SiteReplicaStateFilter = .all
     @State private var filterFormat: SiteReplicaFormatFilter = .all
+    @State private var filterBarVisible = true
     @State private var searchText = ""
     @State private var appliedSearchText = ""
     @State private var projectionCache = SiteManagerProjectionCache()
@@ -226,7 +227,8 @@ struct SiteManagerReplicaView: View {
     private func sourceList(_ snapshot: ListSnapshot, linked: Set<String>) -> some View {
                 // 宽屏上过滤栏与列表一起限制宽度并居中；手机上无变化。
                 VStack(spacing: 0) {
-                    SiteManagerFilterPanel(
+                    if filterBarVisible {
+                        SiteManagerFilterPanel(
                         filterState: $filterState,
                         filterFormat: $filterFormat,
                         formatCounts: projectionCache.formatCounts(
@@ -242,7 +244,9 @@ struct SiteManagerReplicaView: View {
                                 selectedSourceIDs.removeAll()
                             }
                         }
-                    )
+                        )
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
 
                     if snapshot.displayedSiteCount == 0 && viewModel.sources.isEmpty {
                         emptySourceState
@@ -279,6 +283,11 @@ struct SiteManagerReplicaView: View {
                             onUpdate: { openFeed(for: $0, quick: true) },
                             onToggleSelection: { source in
                                 toggleSelection(for: source)
+                            },
+                            onScrollDirectionChange: { down in
+                                withAnimation(AppMotion.standard) {
+                                    filterBarVisible = !down
+                                }
                             }
                         )
                     }

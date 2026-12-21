@@ -220,8 +220,6 @@ struct LocalBookshelfSection: View {
                 card()
                     .contentShape(Rectangle())
                     .contextMenu {
-                Button { onBeginSelection(book.id) } label: { Label("多选书籍", systemImage: "checkmark.circle") }
-                    .accessibilityIdentifier("bookshelf.selection.context")
                 Button { editingBook = book } label: { Label("编辑书籍", systemImage: "pencil") }
                 Button { coverPickerBook = book } label: { Label("从其他源获取封面", systemImage: "photo.on.rectangle.angled") }
                 if book.format == .txt {

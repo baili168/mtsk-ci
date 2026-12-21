@@ -37,6 +37,8 @@ struct SiteManagerTableView: UIViewRepresentable {
     let onShare: (SourceSummary) -> Void
     let onUpdate: (SourceSummary) -> Void
     let onToggleSelection: (SourceSummary) -> Void
+    /// true = 向下滚（隐藏过滤栏），false = 向上滚（重新显示）。
+    var onScrollDirectionChange: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -140,10 +142,27 @@ struct SiteManagerTableView: UIViewRepresentable {
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
         var parent: SiteManagerTableView
         fileprivate var renderSnapshot: RenderSnapshot?
+        private var lastScrollOffset: CGFloat = 0
 
         init(_ parent: SiteManagerTableView) {
             self.parent = parent
             super.init()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            let offset = scrollView.contentOffset.y
+            guard offset > 0 else {
+                lastScrollOffset = offset
+                parent.onScrollDirectionChange?(false)
+                return
+            }
+            if offset > lastScrollOffset + 8 {
+                lastScrollOffset = offset
+                parent.onScrollDirectionChange?(true)
+            } else if offset < lastScrollOffset - 8 {
+                lastScrollOffset = offset
+                parent.onScrollDirectionChange?(false)
+            }
         }
 
         /// 索引字母与分组是按**位置**对应的：0=TOP，1=文本，2=图片，3=音频，4=视频。

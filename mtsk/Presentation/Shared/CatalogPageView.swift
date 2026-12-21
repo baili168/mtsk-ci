@@ -34,6 +34,12 @@ struct CatalogPageView: View {
     var onExportAnnotations: (() -> Void)? = nil
     /// 全屏目录允许从左边缘右滑返回，关闭目录但不改变阅读位置。
     var allowsEdgeSwipeBack = false
+    /// 阅读器内目录允许从顶部下拉关闭。
+    var allowsPullDownToClose = false
+    /// 额外工具（本地 TXT 的「重新识别目录」）。
+    var onExtraAction: (() -> Void)? = nil
+    var extraActionSystemImage = "list.bullet.rectangle"
+    var extraActionLabel = String(localized: "重新识别目录")
 
     private var showsCatalogList: Bool {
         selectedSegment == 0 || (selectedSegment == 1 && !showsBookmarks) || (selectedSegment == 2 && !showsAnnotations)
@@ -92,6 +98,16 @@ struct CatalogPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(pageBackground.ignoresSafeArea())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onEnded { value in
+                    guard allowsPullDownToClose,
+                          value.startLocation.y < 96,
+                          value.translation.height > 56,
+                          abs(value.translation.height) > abs(value.translation.width) else { return }
+                    onClose()
+                }
+        )
         #if DEBUG
         .preference(key: CatalogCurrentRowFrameKey.self, value: debugCurrentRowFrame)
         #endif
@@ -194,6 +210,15 @@ struct CatalogPageView: View {
             },
             trailing: {
                 HStack(spacing: AppSpacing.xSmall) {
+                    if let onExtraAction {
+                        AppTopBarIconButton(
+                            systemImage: extraActionSystemImage,
+                            accessibilityLabel: extraActionLabel,
+                            accessibilityIdentifier: "catalog.extra.button",
+                            iconSize: 15,
+                            action: onExtraAction
+                        )
+                    }
                     if showsRefreshButton, showsCatalogList, let onRefresh {
                         AppTopBarIconButton(
                             systemImage: "arrow.clockwise",

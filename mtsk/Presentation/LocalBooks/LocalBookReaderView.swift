@@ -1352,7 +1352,13 @@ struct LocalBookReaderView: View {
                 bookmarkDraft = ReaderBookmarkController.makeDraft(from: bookmark)
             },
             onExportAnnotations: exportAnnotations,
-            allowsEdgeSwipeBack: true)
+            allowsEdgeSwipeBack: true,
+            allowsPullDownToClose: true,
+            onExtraAction: book.format == .txt ? {
+                closePanel()
+                openChapterEditor()
+            } : nil,
+            extraActionLabel: "重新识别目录")
         }
     }
 
