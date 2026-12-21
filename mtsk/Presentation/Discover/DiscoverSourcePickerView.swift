@@ -114,7 +114,9 @@ struct DiscoverSourcePickerView: View {
 
     @ViewBuilder
     private func sectionIndex(_ groups: [Section], proxy: ScrollViewProxy) -> some View {
-        let indexed = groups.filter { $0.id != "pinned" }
+        // Keep the pinned section in the index: users expect the same "Top"
+        // shortcut they see in the source manager list.
+        let indexed = groups
         if indexed.count > 1 {
             VStack(spacing: 0) {
                 ForEach(indexed) { section in
@@ -128,7 +130,7 @@ struct DiscoverSourcePickerView: View {
                             proxy.scrollTo(Self.sectionAnchor(section.id), anchor: .top)
                         }
                     } label: {
-                        Text(section.title.prefix(1))
+                        Text(section.id == "pinned" ? "Top" : String(section.title.prefix(1)))
                             .appFont(size: 13, weight: .medium)
                             .foregroundStyle(accent)
                             .frame(width: 36, height: 44)
