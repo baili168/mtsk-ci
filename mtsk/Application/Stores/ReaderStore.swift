@@ -33,6 +33,7 @@ enum ReaderRecoveryAction: String, Identifiable {
     case openPayment = "打开购买"
     case dismiss = "继续阅读"
     case closeReader = "返回上一级"
+    case returnToShelf = "返回书架"
     case copyDiagnostics = "复制诊断"
 
     var id: String { rawValue }
@@ -3906,6 +3907,7 @@ final class ReaderStore: ObservableObject {
             actions.append(.recoverFirstChapter)
         }
         actions.append(.copyDiagnostics)
+        actions.append(.returnToShelf)
         actions.append(hasFallbackContent ? .dismiss : .closeReader)
         if category == .sourceMissing {
             actions.removeAll { [.skipFailedChapter, .reloadCatalog, .recoverFirstChapter].contains($0) }

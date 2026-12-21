@@ -2749,7 +2749,7 @@ private struct ReaderScreen: View {
                 Button("取消", role: .cancel) {}
             }
 
-            Text("自动阅读会按当前阅读速度自动翻页；开始后底部出现控制条，可调速度、暂停或结束。")
+            Text("自动阅读按当前正文字数计算每页停留时间（约 6–120 秒/页），到时间自动翻下一页；开始后底部出现控制条，可 50%–300% 调速、暂停或结束。")
                 .appChromeFont(size: 11)
                 .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
                 .padding(.horizontal, 18)
@@ -3034,7 +3034,7 @@ private struct ReaderScreen: View {
                     .padding(.vertical, AppSpacing.compact)
                 } else {
                     VStack(spacing: 6) {
-                        Text(viewModel.chapterReviewsMessage ?? "暂无段评")
+                        Text(nonEmptyReviewMessage)
                             .appChromeFont(size: 14, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.onChrome(0.66))
                             .multilineTextAlignment(.center)
@@ -3044,6 +3044,7 @@ private struct ReaderScreen: View {
                 }
             }
         }
+        .task { viewModel.loadChapterReviews() }
         .frame(maxWidth: .infinity)
         .background(ReaderSettingsStyle.panelBackground)
         .overlay(alignment: .top) {
@@ -3105,6 +3106,11 @@ private struct ReaderScreen: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(ReadingChromeStyle.hairline)
         )
+    }
+
+    private var nonEmptyReviewMessage: String {
+        let message = viewModel.chapterReviewsMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return message.isEmpty ? "暂无段评" : message
     }
 
     /// Some sources return review envelopes with only metadata; rendering those
@@ -4802,6 +4808,8 @@ private struct ReaderScreen: View {
             return "chevron.left"
         case .copyDiagnostics:
             return "doc.on.doc"
+        case .returnToShelf:
+            return "books.vertical"
         }
     }
 
@@ -4811,6 +4819,8 @@ private struct ReaderScreen: View {
             return .primary
         case .closeReader:
             return .plain
+        case .returnToShelf:
+            return .secondary
         default:
             return .secondary
         }
@@ -4866,6 +4876,10 @@ private struct ReaderScreen: View {
             exitReader(reason: "issueClose")
         case .copyDiagnostics:
             copyDiagnosticsToPasteboard()
+        case .returnToShelf:
+            if bookCloseAction?() != true {
+                exitReader(reason: "issueReturnToShelf")
+            }
         }
     }
 

@@ -114,7 +114,12 @@ struct SourceBatchImport {
                 try Task.checkCancellation()
                 if case .refresh(let feed) = input.subscription {
                     preview = try await importer.previewImport(decodedJSON: json, refreshing: feed)
-                    let eligible = preview.items.filter(feed.includes)
+                    // A full-feed check must also surface sources that exist
+                    // locally but are not yet members of this feed; otherwise
+                    // the refresh popup never shows them as additions.
+                    let eligible = preview.items.filter {
+                        feed.includes($0) || (!feed.isMemberScoped && $0.status == .new)
+                    }
                     // Two remote rows resolving to one local alias have no deterministic winner.
                     let counts = Dictionary(grouping: eligible, by: \.alias)
                     let owned = eligible.filter { counts[$0.alias]?.count == 1 }
