@@ -318,7 +318,9 @@ struct FetchChapterContentUseCase {
         let snapshot = ReaderContentFilterSnapshot.shared.snapshot
         let key = ReaderRichTextKey.make(sourceID: content.sourceID,
             chapterURL: content.finalURL ?? chapterURL, cleanContent: content.cleanContent)
-        let preparationKey = ReaderContentFingerprint.make(for: content.rawContent) + "|filter=\(snapshot.revision)|\(bookScope?.key ?? "")"
+        let preparationKey = ReaderContentFingerprint.make(for: content.rawContent)
+            + "|filter=\(snapshot.revision)|\(bookScope?.key ?? "")"
+            + "|bubbles=\(ReaderInlineReviewPreference.isEnabled)"
         if await RichTextCache.shared.get(key, preparationKey: preparationKey) != nil { return content }
         do {
             let prepared = try await ChapterContentInFlightStore.richText.value(for: key + "|" + preparationKey) {
