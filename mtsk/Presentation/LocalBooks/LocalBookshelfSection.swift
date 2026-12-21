@@ -312,7 +312,9 @@ struct LocalBookshelfSection: View {
 
     private func progressText(_ book: LocalBook) -> String {
         if book.format == .pdf { return "读到第 \(book.chapterIndex + 1) 页 · PDF" }
-        return "\(book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : "继续阅读") · \(Int(book.progression * 100))%"
+        let title = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : "继续阅读"
+        let percent = Int((book.storedWholeBookProgress * 100).rounded())
+        return "\(title) · \(percent)%"
     }
 
     private func move(_ book: LocalBook, to groupID: String?) {

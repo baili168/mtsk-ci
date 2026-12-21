@@ -41,6 +41,29 @@ struct LocalBook: Codable, Identifiable, Equatable, Sendable {
     /// Custom bookshelf group ID; nil or missing in legacy libraries means the default shelf.
     var groupID: String? = nil
 
+    /// Whole-book progress (0…1): chapter index + in-chapter progress, divided
+    /// by total chapters. Shelf and reader footer must use this one algorithm.
+    func wholeBookProgress(chapterCount: Int, chapterProgression: Double, chapter: Int? = nil) -> Double {
+        let progress = Self.clampUnit(chapterProgression)
+        guard chapterCount > 0 else { return progress }
+        let index = min(max(chapter ?? chapterIndex, 0), chapterCount - 1)
+        return min(max((Double(index) + progress) / Double(chapterCount), 0), 1)
+    }
+
+    var storedWholeBookProgress: Double {
+        if format == .pdf {
+            let pages = max(chapters.count, 0)
+            guard pages > 1 else { return 0 }
+            return min(max(Double(chapterIndex) / Double(pages - 1), 0), 1)
+        }
+        return wholeBookProgress(chapterCount: chapters.count, chapterProgression: progression)
+    }
+
+    static func clampUnit(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1)
+    }
+
     var catalogEntries: [Chapter] {
         guard !navigation.isEmpty else { return chapters }
         guard format == .epub else { return navigation }

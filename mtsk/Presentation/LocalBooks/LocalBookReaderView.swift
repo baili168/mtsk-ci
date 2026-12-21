@@ -164,8 +164,10 @@ struct LocalBookReaderView: View {
         usesPageControls ? "第 \(chapter + 1) 页" : (book.chapters[safeLocal: chapter]?.title ?? book.title)
     }
     private var bookProgress: Double {
-        usesPageControls ? Double(chapter) / Double(max(chapterCount - 1, 1)) :
-            (Double(chapter) + progression) / Double(max(chapterCount, 1))
+        if usesPageControls { return Double(chapter) / Double(max(chapterCount - 1, 1)) }
+        return book.wholeBookProgress(chapterCount: max(chapterCount, 0),
+                                      chapterProgression: progression,
+                                      chapter: chapter)
     }
     private var allowsReturn: Bool {
         let mode = ReaderPopGestureMode(rawValue: preferences.popGestureType) ?? .guarded

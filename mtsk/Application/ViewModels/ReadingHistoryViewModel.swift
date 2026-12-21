@@ -352,7 +352,7 @@ final class ReadingHistoryViewModel: ObservableObject {
             chapterTitle = String(localized: "第 \(max(book.chapterIndex + 1, 1)) 章")
         }
 
-        let prog = book.progression.isFinite ? min(max(book.progression, 0), 1) : 0
+        let prog = book.storedWholeBookProgress
         let pct = Int((prog * 100).rounded())
         if pct > 0 && pct < 100 {
             return String(localized: "看到：\(chapterTitle) · \(pct)%")

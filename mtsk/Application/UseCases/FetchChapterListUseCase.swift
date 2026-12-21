@@ -191,15 +191,36 @@ struct FetchChapterListUseCase {
             listRule: listRule,
             reverseToc: LegadoSourceActionRunner.isReverseToc(context)
         ) else { return [] }
-        let (chapters, _) = try await LegadoSourceActionRunner.$catalogHeadLimit.withValue(max(1, limit)) {
-            try await self.runner.runChapterList(
+        // iOS 16.0–16.3 TaskLocal.withValue crashes (see
+        // SourcePipelineAdmission.withPermit). On older systems skip the
+        // head-limit marker; the catalog falls back to a full parse.
+        let (chapters, _) = try await loadChapterListWithHeadLimit(
+            context: context, source: source, chapterListURL: chapterListURL, limit: limit
+        )
+        return filterPlausibleChapterList(ReaderCatalogOrder.normalize(chapters), chapterListURL: chapterListURL)
+    }
+
+    /// iOS 16.4+ passes the head limit; older iOS versions execute without it.
+    private func loadChapterListWithHeadLimit(
+        context: [String: String], source: StoredSource, chapterListURL: String, limit: Int
+    ) async throws -> ([ChapterItem], SourceRunReport) {
+        if #available(iOS 17.0, *) {
+            return try await LegadoSourceActionRunner.$catalogHeadLimit.withValue(max(1, limit)) {
+                try await self.runner.runChapterList(
+                    source: source.normalized,
+                    inputURL: chapterListURL,
+                    book: context,
+                    runPreUpdateJs: true
+                )
+            }
+        } else {
+            return try await runner.runChapterList(
                 source: source.normalized,
                 inputURL: chapterListURL,
                 book: context,
                 runPreUpdateJs: true
             )
         }
-        return filterPlausibleChapterList(ReaderCatalogOrder.normalize(chapters), chapterListURL: chapterListURL)
     }
 
     /// Returns a stable prefix as soon as the requested chapter and its next
@@ -239,9 +260,18 @@ struct FetchChapterListUseCase {
         openingTarget: ReaderCatalogSessionStore.Target? = nil
     ) async throws -> ([ChapterItem], SourceRunReport) {
         if forceRefresh {
-            return try await LegadoSourceActionRunner.$catalogProgress.withValue(nil) {
-                try await executeUnshared(sourceID: sourceID, chapterListURL: chapterListURL,
+            // iOS 16.0–16.3 TaskLocal.withValue crashes; older systems skip
+            // the progress marker but still refresh the catalog.
+            let run = {
+                try await self.executeUnshared(sourceID: sourceID, chapterListURL: chapterListURL,
                     forceRefresh: true, refreshContext: refreshContext, bookContext: bookContext)
+            }
+            if #available(iOS 17.0, *) {
+                return try await LegadoSourceActionRunner.$catalogProgress.withValue(nil) {
+                    try await run()
+                }
+            } else {
+                return try await run()
             }
         }
         guard let source = try await sourceRepository.resolveBookSource(alias: sourceID) else {
@@ -253,8 +283,15 @@ struct FetchChapterListUseCase {
         let targetScope = target.map { "\($0.url)::\($0.title)" } ?? ""
         let key = "\(sourceID)::\(normalizedChapterURLMatchText(chapterListURL))::rules=\(Self.ruleFingerprint(source))::ctx=\(scope)::target=\(targetScope)"
         let result = try await ChapterListInFlightStore.shared.value(for: key, target: openingTarget) { publish in
-            try await LegadoSourceActionRunner.$catalogProgress.withValue(publish) {
-                try await executeUnshared(sourceID: sourceID, chapterListURL: chapterListURL,
+            // iOS 16.0–16.3 TaskLocal.withValue crashes; older systems run
+            // without live catalog progress publishing.
+            if #available(iOS 17.0, *) {
+                return try await LegadoSourceActionRunner.$catalogProgress.withValue(publish) {
+                    try await self.executeUnshared(sourceID: sourceID, chapterListURL: chapterListURL,
+                        refreshContext: refreshContext, bookContext: bookContext)
+                }
+            } else {
+                return try await self.executeUnshared(sourceID: sourceID, chapterListURL: chapterListURL,
                     refreshContext: refreshContext, bookContext: bookContext)
             }
         }
