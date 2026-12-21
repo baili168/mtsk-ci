@@ -326,6 +326,23 @@ enum ReaderInlineMedia {
         return result as String
     }
 
+    /// Remove paragraph-comment markers so the reader text shows no bubbles.
+    /// Used when the visibility preference is off; the source/cache text stays
+    /// untouched so the preference can be toggled back without refetching.
+    static func removingParagraphBubbles(in html: String) -> String {
+        guard html.contains("MTSKSourceComment")
+            || html.range(of: "<comment", options: .caseInsensitive) != nil else { return html }
+        let result = NSMutableString(string: html)
+        for match in images.matches(in: html, range: NSRange(location: 0, length: result.length)).reversed() {
+            let tag = (html as NSString).substring(with: match.range)
+            if tag.localizedCaseInsensitiveContains("<comment")
+                || tag.contains("MTSKSourceComment") {
+                result.deleteCharacters(in: match.range)
+            }
+        }
+        return result as String
+    }
+
     private static func preservedNativeInteractiveImageTag(_ tag: String) -> String? {
         guard tag.range(of: "onpress", options: .caseInsensitive) != nil
                 || tag.range(of: "onclick", options: .caseInsensitive) != nil,

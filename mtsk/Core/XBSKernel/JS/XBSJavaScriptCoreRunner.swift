@@ -14,9 +14,58 @@
 import Foundation
 import JavaScriptCore
 
-struct XBSJavaScriptError: Error, CustomStringConvertible {
+struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
     let message: String
+    let jsName: String?
+    let jsStack: String?
+    let line: Int?
+    let column: Int?
+
+    init(message: String) {
+        self.message = message
+        self.jsName = nil
+        self.jsStack = nil
+        self.line = nil
+        self.column = nil
+    }
+
+    /// Extract the concrete JS failure instead of relying on JSC's generic
+    /// exception description. Missing fields stay empty so a thrown string
+    /// still reports its text.
+    init(exception: JSValue?) {
+        guard let exception, !exception.isUndefined, !exception.isNull else {
+            self.init(message: "未知脚本错误")
+            return
+        }
+        let name = Self.string(exception.objectForKeyedSubscript("name"))
+        let detail = Self.string(exception.objectForKeyedSubscript("message"))
+        let stack = Self.string(exception.objectForKeyedSubscript("stack"))
+        let line = exception.objectForKeyedSubscript("line")?.toNumber()?.intValue
+        let column = exception.objectForKeyedSubscript("column")?.toNumber()?.intValue
+        let text = Self.string(exception) ?? "未知脚本错误"
+        let message: String
+        if let name, let detail, !detail.isEmpty {
+            message = "\(name): \(detail)"
+        } else if let detail, !detail.isEmpty {
+            message = detail
+        } else {
+            message = text
+        }
+        self.message = message
+        self.jsName = name
+        self.jsStack = stack
+        self.line = line
+        self.column = column
+    }
+
     var description: String { message }
+    var errorDescription: String? { message }
+
+    private static func string(_ value: JSValue?) -> String? {
+        guard let value, !value.isUndefined, !value.isNull else { return nil }
+        let text = value.toString() ?? ""
+        return text.isEmpty ? nil : text
+    }
 }
 
 /// 虚拟机池。官方用 `useJSVMachineCache` 控制，默认开启。
@@ -65,7 +114,7 @@ final class XBSJSSession: XBSJSRunning {
     private weak var engine: XBSJSEngine?
     private var machine: JSVirtualMachine?
     private var context: JSContext?
-    private var thrown: String?
+    private var thrown: XBSJavaScriptError?
 
     fileprivate init(engine: XBSJSEngine, machine: JSVirtualMachine, context: JSContext, nativeTool: XBSNativeTool) {
         self.engine = engine
@@ -73,7 +122,7 @@ final class XBSJSSession: XBSJSRunning {
         self.context = context
         self.nativeTool = nativeTool
         context.exceptionHandler = { [weak self] _, exception in
-            self?.thrown = exception?.toString() ?? "未知脚本错误"
+            self?.thrown = XBSJavaScriptError(exception: exception)
         }
     }
 
@@ -93,15 +142,22 @@ final class XBSJSSession: XBSJSRunning {
             guard let isolated = JSContext(virtualMachine: context.virtualMachine) else {
                 throw XBSJavaScriptError(message: "无法创建 JSContext")
             }
+            var isolatedThrown: XBSJavaScriptError?
+            isolated.exceptionHandler = { _, exception in
+                isolatedThrown = XBSJavaScriptError(exception: exception)
+            }
             isolated.evaluateScript(script)
+            if let isolatedThrown { throw isolatedThrown }
             guard let function = isolated.objectForKeyedSubscript(name), !function.isUndefined, !function.isNull else {
                 throw XBSJavaScriptError(message: "找不到js函数:\(name)")
             }
-            return function.call(withArguments: withNativeTool(arguments))?.toObject()
+            let result = function.call(withArguments: withNativeTool(arguments))
+            if let isolatedThrown { throw isolatedThrown }
+            return result?.toObject()
         }
         thrown = nil
         context.evaluateScript(script)
-        if let thrown { throw XBSJavaScriptError(message: thrown) }
+        if let thrown { throw thrown }
         guard let function = context.objectForKeyedSubscript(XBSJSFunction.name),
               !function.isUndefined, !function.isNull else {
             throw XBSJavaScriptError(message: "找不到js函数:\(XBSJSFunction.name)")
@@ -111,14 +167,14 @@ final class XBSJSSession: XBSJSRunning {
         var remainingRetries = 4
         while let currentThrown = thrown,
               remainingRetries > 0,
-              let missingIdentifier = Self.extractUndeclaredNonASCIIIdentifier(from: currentThrown),
+              let missingIdentifier = Self.extractUndeclaredNonASCIIIdentifier(from: currentThrown.message),
               context.objectForKeyedSubscript(missingIdentifier)?.isUndefined != false {
             remainingRetries -= 1
             thrown = nil
             context.setObject(missingIdentifier, forKeyedSubscript: missingIdentifier as NSString)
             value = function.call(withArguments: callArguments)
         }
-        if let thrown { throw XBSJavaScriptError(message: thrown) }
+        if let thrown { throw thrown }
         guard let value, !value.isUndefined, !value.isNull else { return nil }
         return value.toObject()
     }

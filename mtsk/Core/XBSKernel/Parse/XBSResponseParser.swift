@@ -45,10 +45,14 @@ enum XBSResponseParser {
         }
         if script.hasPrefix("@js:") { script.removeFirst(4) }
         guard let js = context.js else { throw XBSRequestError.scriptUnavailable }
-        return try js.call(
-            script: XBSJSFunction.source(for: script),
-            arguments: [context.config, context.params, parsed ?? response]
-        )
+        do {
+            return try js.call(
+                script: XBSJSFunction.source(for: script),
+                arguments: [context.config, context.params, parsed ?? response]
+            )
+        } catch let error as XBSJavaScriptError {
+            throw XBSJavaScriptError(message: "JSParser: \(error.message)")
+        }
     }
 
     /// `moreKeys.removeHtmlKeys`：数组，或按换行分隔的字符串。

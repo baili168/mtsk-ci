@@ -92,3 +92,47 @@ final class ReaderSourceCompatibilityTests: XCTestCase {
         }
     }
 }
+
+final class XBSJavaScriptDiagnosticsTests: XCTestCase {
+    func testSyntaxErrorKeepsJavascriptMessage() throws {
+        let session = try XBSJSEngine().makeSession()
+        defer { session.close() }
+        do {
+            _ = try session.call(script: "function JSParser(){ ( }", arguments: [[:], [:]])
+            XCTFail("Expected a SyntaxError")
+        } catch let error as XBSJavaScriptError {
+            XCTAssertTrue(error.localizedDescription.contains("SyntaxError"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("XBSJavaScriptError"))
+        }
+    }
+
+    func testReferenceErrorKeepsJavascriptName() throws {
+        let session = try XBSJSEngine().makeSession()
+        defer { session.close() }
+        do {
+            _ = try session.call(script: "function JSParser(){ return missingIdentifierForDiagnostics; }",
+                                 arguments: [[:], [:]])
+            XCTFail("Expected a ReferenceError")
+        } catch let error as XBSJavaScriptError {
+            XCTAssertTrue(error.localizedDescription.contains("ReferenceError"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("missingIdentifierForDiagnostics"),
+                          error.localizedDescription)
+        }
+    }
+
+    func testLegacyFunctionReportsItsOwnException() throws {
+        let session = try XBSJSEngine().makeSession()
+        defer { session.close() }
+        do {
+            _ = try session.call(
+                script: "function legacyBoom(){ throw new Error('legacy boom'); }",
+                arguments: [],
+                legacyFunction: "legacyBoom"
+            )
+            XCTFail("Expected the legacy function to throw")
+        } catch let error as XBSJavaScriptError {
+            XCTAssertTrue(error.localizedDescription.contains("legacy boom"), error.localizedDescription)
+        }
+    }
+}
+

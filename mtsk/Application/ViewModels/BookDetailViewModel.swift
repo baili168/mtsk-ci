@@ -424,13 +424,29 @@ final class BookDetailViewModel: ObservableObject {
             if let detail {
                 prepareChapterListViewModel(for: detail, initialProgress: currentProgress)
             }
-            accessFailure = SourceAccessFailure.from(error)
-            errorMessage = error.localizedDescription
-            appLogger?.log(
-                "book detail load failed: bookID=\(bookID) sourceID=\(item.sourceID) error=\(error.localizedDescription)",
-                category: .source,
-                level: .error
-            )
+            let aggregateDataURL = item.detailUrl.lowercased().hasPrefix("data:;base64,")
+            if aggregateDataURL {
+                // Aggregated sources store the shelf row as a data: URL. Their
+                // detail rule can fail after a restore (missing login/variables)
+                // while the catalog is still loadable from that same payload.
+                // Keep the shelf metadata visible and let the catalog retry
+                // instead of blocking the page with a script error.
+                accessFailure = nil
+                errorMessage = nil
+                appLogger?.log(
+                    "book detail fell back to shelf metadata for data URL: bookID=\(bookID) sourceID=\(item.sourceID) error=\(error.localizedDescription)",
+                    category: .source,
+                    level: .warning
+                )
+            } else {
+                accessFailure = SourceAccessFailure.from(error)
+                errorMessage = error.localizedDescription
+                appLogger?.log(
+                    "book detail load failed: bookID=\(bookID) sourceID=\(item.sourceID) error=\(error.localizedDescription)",
+                    category: .source,
+                    level: .error
+                )
+            }
         }
     }
 

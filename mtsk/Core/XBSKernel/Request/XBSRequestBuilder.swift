@@ -89,11 +89,16 @@ enum XBSRequestBuilder {
             var context = params.dictionary
             if context["pageIndex"] == nil { context["pageIndex"] = 1 }
             if context["requestUrls"] == nil { context["requestUrls"] = [String]() }
-            let value = try js.call(
-                script: config.rule("requestJavascript") ?? "",
-                arguments: [scriptConfig(config, source: source), context],
-                legacyFunction: config.rule("requestFunction") ?? ""
-            )
+            let value: Any?
+            do {
+                value = try js.call(
+                    script: config.rule("requestJavascript") ?? "",
+                    arguments: [scriptConfig(config, source: source), context],
+                    legacyFunction: config.rule("requestFunction") ?? ""
+                )
+            } catch let error as XBSJavaScriptError {
+                throw XBSJavaScriptError(message: "requestInfo(legacy): \(error.message)")
+            }
             if let url = value as? String { return .url(url) }
             if let options = value as? [String: Any] { return .dictionary(options) }
             throw XBSRequestError.legacyURLNotFound(requestInfoPresent: false, requestURLs: context["requestUrls"] as? [String] ?? [])
@@ -108,12 +113,17 @@ enum XBSRequestBuilder {
         if let marker = template.range(of: "@js:") {
             guard let js else { throw XBSRequestError.scriptUnavailable }
             let body = String(template[marker.upperBound...])
-            let value = try js.call(
-                script: XBSJSFunction.source(for: body),
-                // `getRequestInfoForConfig:parserParams:error:`（0x1000c920c）只在有上游结果时才传第 3 个参数：
-                // 首次请求时脚本里的 `result` 是 undefined，不是 null。
-                arguments: [scriptConfig(config, source: source), params.dictionary] + (result.map { [$0] } ?? [])
-            )
+            let value: Any?
+            do {
+                value = try js.call(
+                    script: XBSJSFunction.source(for: body),
+                    // `getRequestInfoForConfig:parserParams:error:`（0x1000c920c）只在有上游结果时才传第 3 个参数：
+                    // 首次请求时脚本里的 `result` 是 undefined，不是 null。
+                    arguments: [scriptConfig(config, source: source), params.dictionary] + (result.map { [$0] } ?? [])
+                )
+            } catch let error as XBSJavaScriptError {
+                throw XBSJavaScriptError(message: "requestInfo: \(error.message)")
+            }
             return try requestInfo(fromScriptResult: value)
         }
 

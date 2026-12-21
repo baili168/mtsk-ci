@@ -739,7 +739,8 @@ private struct VideoScrubber: View {
 private struct VideoEpisodePanel: View {
     @ObservedObject var viewModel: VideoPlayerViewModel
     /// 默认保持原来的横向网格；长综艺集名可切换为逐行列表。
-    @AppStorage("video.episodeLayout") private var showsEpisodeAsList = false
+    @State private var showsEpisodeAsList =
+        UserDefaults.standard.bool(forKey: "video.episodeLayout")
 
     var body: some View {
         ScrollViewReader { reader in
@@ -768,6 +769,7 @@ private struct VideoEpisodePanel: View {
                             Spacer()
                             Button {
                                 showsEpisodeAsList.toggle()
+                                UserDefaults.standard.set(showsEpisodeAsList, forKey: "video.episodeLayout")
                             } label: {
                                 Image(systemName: showsEpisodeAsList ? "square.grid.2x2" : "list.bullet")
                                     .font(.system(size: 14, weight: .medium))
@@ -813,15 +815,17 @@ private struct VideoEpisodeListContent: View, Equatable {
 
     var body: some View {
         let prefix = VideoPlayerViewModel.sharedPrefix(episodes.map(\.title))
-        if showsList {
-            LazyVStack(spacing: 8) {
-                ForEach(episodes, id: \.id) { episode in
+        // One container for both layouts: switching only changes the column
+        // template, so hundreds of episode rows keep their identity instead of
+        // being torn down and rebuilt.
+        let columns = showsList
+            ? [GridItem(.flexible(), spacing: 0)]
+            : [GridItem(.adaptive(minimum: 76), spacing: 10)]
+        LazyVGrid(columns: columns, spacing: showsList ? 8 : 10) {
+            ForEach(episodes, id: \.id) { episode in
+                if showsList {
                     episodeRow(episode, prefix: prefix)
-                }
-            }
-        } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 10)], spacing: 10) {
-                ForEach(episodes, id: \.id) { episode in
+                } else {
                     episodeCell(episode, prefix: prefix)
                 }
             }

@@ -412,7 +412,7 @@ struct FetchChapterContentUseCase {
         let prepared = prepareReadableText(content.cleanContent)
         let text = ReaderInlineReviewPreference.isEnabled
             ? ReaderInlineMedia.restoringParagraphBubbles(in: prepared, from: content.rawContent)
-            : prepared
+            : ReaderInlineMedia.removingParagraphBubbles(in: prepared)
         return ContentCleaner.removingRepeatedChapterTitle(from: text, titles: titles)
     }
 
