@@ -912,7 +912,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         } else {
             encoded = body
         }
-        guard let data = Data(base64Encoded: String(encoded)) else { return nil }
+        guard let data = Data(base64Encoded: String(encoded), options: .ignoreUnknownCharacters) else { return nil }
         let hex = data.map { String(format: "%02x", $0) }.joined()
         return LoadedResponse(finalURL: rawURL, statusCode: nil, headers: [:],
                               rawData: Data(hex.utf8), text: hex, runtimeEngine: .http)
