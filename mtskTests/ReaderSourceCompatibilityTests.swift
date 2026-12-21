@@ -110,7 +110,7 @@ final class XBSJavaScriptDiagnosticsTests: XCTestCase {
         let session = try XBSJSEngine().makeSession()
         defer { session.close() }
         do {
-            _ = try session.call(script: "function JSParser(){ return missingIdentifierForDiagnostics; }",
+            _ = try session.call(script: "function functionName(){ return missingIdentifierForDiagnostics; }",
                                  arguments: [[:], [:]])
             XCTFail("Expected a ReferenceError")
         } catch let error as XBSJavaScriptError {
@@ -135,4 +135,3 @@ final class XBSJavaScriptDiagnosticsTests: XCTestCase {
         }
     }
 }
-
