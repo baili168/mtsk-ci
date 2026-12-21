@@ -560,17 +560,6 @@ struct SearchView<Detail: View>: View {
                 .padding(.top, AppSpacing.standard)
             }
 
-            if showSearchRel, viewModel.histories.isEmpty, !viewModel.hotKeywords.isEmpty {
-                VStack(alignment: .leading, spacing: AppSpacing.compact) {
-                    Text("搜索推荐")
-                        .appFont(size: 17, weight: .semibold)
-
-                    FlexibleTagLayout(tags: viewModel.hotKeywords) { keyword in
-                        keywordChip(keyword)
-                    }
-                }
-                .padding(.horizontal, AppSpacing.standard)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

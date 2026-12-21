@@ -500,7 +500,7 @@ private struct SearchSettingsPage: View {
         Form {
             Section("展示内容") {
                 Toggle("显示搜索历史", isOn: $showSearchHistory)
-                Toggle("显示搜索热词", isOn: $showSearchRel)
+                Toggle("显示搜索联想", isOn: $showSearchRel)
                 Toggle("过滤提示", isOn: $showFilterTip)
             }
 

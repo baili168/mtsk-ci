@@ -795,21 +795,6 @@ final class SearchViewModel: ObservableObject {
         return String(localized: "输入书名或作者")
     }
 
-    var hotKeywords: [String] {
-        var seen = Set<String>()
-        var values: [String] = []
-        for item in histories {
-            let trimmed = item.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
-            seen.insert(trimmed)
-            values.append(trimmed)
-            if values.count >= 8 {
-                break
-            }
-        }
-        return values
-    }
-
     // MARK: - Bookshelf Status（对标安卓 SearchViewModel.isInBookShelf / bookshelf set）
 
     /// Match merged rows by title and author; when the author is missing,
