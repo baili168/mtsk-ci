@@ -138,8 +138,16 @@ actor LocalBookLibraryWorker {
             book = LocalBook(id: id, title: publication.title, author: publication.author, format: .epub,
                              chapters: publication.chapters, navigation: publication.navigation, coverPath: publication.cover.map { "contents/" + $0 }, importedAt: Date())
         case .txt:
-            let catalog = try LocalTXTChapterCatalog.build(from: original, writingTo: staging)
+            let defaultRule = forBackupRestore ? nil : LocalTXTChapterDefaults.current
+            let catalog = try LocalTXTChapterCatalog.build(
+                from: original,
+                writingTo: staging,
+                pattern: defaultRule?.pattern ?? Self.defaultTXTChapterPattern,
+                replacement: defaultRule?.replacement ?? ""
+            )
             book = LocalBook(id: id, title: title, author: "", format: .txt, chapters: catalog.chapters, navigation: [], coverPath: nil, importedAt: Date())
+            book.txtChapterPattern = defaultRule?.pattern
+            book.txtChapterTitleReplacement = defaultRule?.replacement
         }
         try Task.checkCancellation()
         let destination = directory(id)
@@ -379,6 +387,20 @@ actor LocalBookLibraryWorker {
             throw error
         }
     }
+
+    /// Rebuild every TXT book with the global default rule. Each rebuild keeps
+    /// its own safest-effort reading anchor; a failure stops the batch so a
+    /// bad rule cannot churn through the whole library.
+    func rebuildAllTXTChapters(pattern: String, replacement: String) async throws -> Int {
+        let ids = try load().filter { $0.format == .txt }.map(\.id)
+        var count = 0
+        for id in ids {
+            try Task.checkCancellation()
+            _ = try await rebuildTXTChapters(id: id, pattern: pattern, replacement: replacement)
+            count += 1
+        }
+        return count
+    }
 }
 
 @MainActor
@@ -461,6 +483,12 @@ final class LocalBookLibrary: ObservableObject {
     }
     func rebuildTXTChapters(id: String, pattern: String, replacement: String = "") async throws {
         books = try await worker.rebuildTXTChapters(id: id, pattern: pattern, replacement: replacement)
+    }
+
+    func rebuildAllTXTChapters(pattern: String, replacement: String = "") async throws -> Int {
+        let count = try await worker.rebuildAllTXTChapters(pattern: pattern, replacement: replacement)
+        books = try await worker.load()
+        return count
     }
     @discardableResult func remove(_ book: LocalBook) async -> Bool {
         do { books = try await worker.remove(id: book.id); return true }

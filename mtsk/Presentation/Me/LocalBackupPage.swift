@@ -12,6 +12,7 @@ struct LocalBackupPage: View {
     @State private var externalResult: String?
     @AppStorage("local.backup.includeBooks") private var includeBooks = true
     @State private var choosingBackup = false
+    @State private var choosingLocalLibrary = false
     @State private var exportRecord: LocalBackupRecord?
     @State private var preparation: Task<Void, Never>?
     @State private var restoreFailure: String?
@@ -56,6 +57,19 @@ struct LocalBackupPage: View {
                     choosingBackup = false
                     pickedBackup(result)
                 }, onCancel: { choosingBackup = false })
+        }
+        .sheet(isPresented: $choosingLocalLibrary) {
+            LocalDocumentImportPicker(allowedContentTypes: [.zip], allowsMultipleSelection: false,
+                asCopy: true, onPick: { result in
+                    choosingLocalLibrary = false
+                    guard case let .success(urls) = result, let url = urls.first else { return }
+                    Task {
+                        await LocalLibraryBackupSection.restore(
+                            from: url, into: container.localBookLibrary,
+                            report: { controller.message = $0 }
+                        )
+                    }
+                }, onCancel: { choosingLocalLibrary = false })
         }
         .sheet(item: $exportRecord) { record in
             LocalBackupExportPicker(url: record.url) { finishExport(saved: $0) }
@@ -152,6 +166,12 @@ struct LocalBackupPage: View {
             } footer: {
                 Text("完整备份含书源及订阅地址、在线书架、进度、书签、笔记和阅读设置，可选包含本地书籍；订阅地址可能含私人链接，请勿公开分享。不含正文缓存、语音模型和密码。未入书架的足迹需单独导出。卸载会删除本机副本，请先导出到文件。")
             }
+
+            LocalLibraryBackupSection(
+                library: container.localBookLibrary,
+                chooseArchive: { choosingLocalLibrary = true },
+                report: { controller.message = $0 }
+            )
 
             Section {
                 NavigationLink("分类备份与 WebDAV") {

@@ -32,3 +32,27 @@ struct LocalTXTChapterRuleImport: Identifiable {
         return Self(rules: rules, skippedCount: items.count - rules.count)
     }
 }
+
+struct LocalTXTChapterDefaultRule: Codable, Equatable {
+    var name: String
+    var pattern: String
+    var replacement: String
+}
+
+enum LocalTXTChapterDefaults {
+    private static let key = "local.txt.defaultChapterRule"
+
+    static var current: LocalTXTChapterDefaultRule? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(LocalTXTChapterDefaultRule.self, from: data)
+    }
+
+    static func save(_ rule: LocalTXTChapterDefaultRule) {
+        guard let data = try? JSONEncoder().encode(rule) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}

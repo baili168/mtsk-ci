@@ -27,7 +27,6 @@ struct MeTabView: View {
     @AppStorage("autoRead") private var autoRead = false
     @AppStorage("bs_tapCoverOpensDetail") private var tapCoverOpensDetail = false
     @AppStorage("bs_showUpdateBadge") private var showsUpdateBadge = true
-    @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
 
@@ -57,7 +56,6 @@ struct MeTabView: View {
             Section("阅读") {
                 Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
-                Toggle("文本阅读界面长按选择文字", isOn: $longPressSelectText)
                 settingsRow(title: String(localized: "阅读统计"), destination: .readingStats)
             }
 
@@ -79,6 +77,20 @@ struct MeTabView: View {
                 Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
                     .accessibilityIdentifier("settings.bookshelf.updateBadge")
                 settingsRow(title: String(localized: "书本搜索界面设置"), destination: .searchSettings)
+            }
+
+            Section {
+                if let localLibrary {
+                    NavigationLink {
+                        LocalBookSettingsView(library: localLibrary)
+                    } label: {
+                        Label("本地书设置", systemImage: "books.vertical")
+                    }
+                }
+            } header: {
+                Text("本地书")
+            } footer: {
+                Text("TXT 目录规则、本地书库与导入设置单独管理，不和在线书架设置混在一起。")
             }
 
             Section {
@@ -259,103 +271,6 @@ private struct ReaderSettingsPage: View {
                     }
                 }
 
-                Picker("朗读模式", selection: $speakType) {
-                    Text("按段落无缝朗读").tag(0)
-                    Text("按全章朗读").tag(1)
-                }
-                Picker("朗读引擎", selection: $speechEngine) {
-                    Text("系统 TTS").tag(0)
-                    Text("自定义 HTTP").tag(1)
-                }
-                #if canImport(AVFoundation)
-                if speechEngine == 0 {
-                    SystemSpeechVoicePicker(identifier: Binding(
-                        get: { ttsProfiles.systemVoiceIdentifier },
-                        set: { ttsProfiles.updateSystemVoice($0) }
-                    ), defaultIdentifier: "")
-                    .accessibilityIdentifier("reader.settings.systemVoice")
-                }
-                #endif
-                if speechEngine == 1 {
-                    Picker("HTTP 预设", selection: $speechHTTPPreset) {
-                        ForEach(CustomTTSEnginePreset.allCases) { preset in
-                            Text(preset.title).tag(preset)
-                        }
-                    }
-                    Button {
-                        applySpeechHTTPPreset(speechHTTPPreset)
-                    } label: {
-                        Label("套用预设模板", systemImage: "wand.and.stars")
-                    }
-                    TextField("自定义 TTS 接口", text: $speechHTTPEndpoint)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .keyboardType(.URL)
-                    Picker("请求方法", selection: $speechHTTPMethod) {
-                        ForEach(CustomTTSHTTPMethod.allCases) { method in
-                            Text(method.rawValue).tag(method.rawValue)
-                        }
-                    }
-                    TextField("Content-Type", text: $speechHTTPContentType)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    TextField("Header 模板，如 Authorization: Bearer {{token}}", text: $speechHTTPAuthTemplate)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    SecureField("鉴权 Token（不进入备份）", text: $speechHTTPAuthToken)
-                        .textContentType(.password)
-                    TextField("语音 ID", text: $speechHTTPVoice)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    if !speechHTTPVoices.isEmpty {
-                        Picker("远端语音", selection: $speechHTTPVoice) {
-                            Text("不指定").tag("")
-                            ForEach(speechHTTPVoices) { voice in
-                                Text(voice.title).tag(voice.id)
-                            }
-                        }
-                    }
-                    TextField("语音列表接口", text: $speechHTTPVoiceListURL)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .keyboardType(.URL)
-                    Button {
-                        Task { await loadSpeechHTTPVoices() }
-                    } label: {
-                        if isLoadingSpeechVoices {
-                            HStack(spacing: AppSpacing.small) {
-                                ProgressView()
-                                Text("正在拉取语音列表…")
-                            }
-                        } else {
-                            Label("拉取远端语音列表", systemImage: "waveform")
-                        }
-                    }
-                    .disabled(isLoadingSpeechVoices || speechHTTPVoiceListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    TextField("Body 模板", text: $speechHTTPBodyTemplate)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .font(.system(.caption, design: .monospaced))
-                    if let speechVoiceMessage {
-                        Text(speechVoiceMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    Text("朗读语速")
-                    Slider(value: $speechRate, in: 0.25...0.65, step: 0.01)
-                    Text(String(format: "%.2f", speechRate))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("朗读音调")
-                    Slider(value: $speechPitch, in: 0.5...2.0, step: 0.1)
-                    Text(String(format: "%.1f", speechPitch))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
                 Picker("繁简转换", selection: $fanjianMode) {
                     ForEach(ReaderChineseConversionMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)

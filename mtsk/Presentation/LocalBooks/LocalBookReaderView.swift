@@ -652,10 +652,6 @@ struct LocalBookReaderView: View {
                 }
                 .accessibilityIdentifier(book.format == .pdf ? "local.reader.pdf.open" : "local.reader.image.open")
             }
-            Button { open(.more) } label: {
-                Image("target_more").resizable().scaledToFit().frame(width: 30, height: 30).frame(width: 44, height: 44)
-            }.accessibilityLabel("更多")
-                .accessibilityIdentifier("local.reader.more")
         }
         .padding(.horizontal, 6).foregroundStyle(ReadingChromeStyle.iconTint)
         .buttonStyle(ReaderToolbarButtonStyle())

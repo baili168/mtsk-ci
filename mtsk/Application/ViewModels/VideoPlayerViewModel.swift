@@ -193,11 +193,16 @@ final class VideoPlayerViewModel: ObservableObject {
                 return value
             }
         }
-        let separators = ["·", "｜", "|", "：", ":"]
+        // Colon is commonly part of an episode title ("第1集：..."); only
+        // treat a prefix as a playback line when it looks like one.
+        let separators = ["·", "｜", "|"]
         for separator in separators {
             guard let range = episode.title.range(of: separator) else { continue }
             let prefix = episode.title[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prefix.isEmpty { return prefix }
+            if !prefix.isEmpty,
+               ["线路", "来源", "播放", "高清", "超清", "蓝光", "标清", "备用"].contains(where: prefix.contains) {
+                return prefix
+            }
         }
         return ""
     }

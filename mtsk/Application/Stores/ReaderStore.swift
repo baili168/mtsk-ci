@@ -3919,7 +3919,11 @@ final class ReaderStore: ObservableObject {
             actions.append(.recoverFirstChapter)
         }
         actions.append(.copyDiagnostics)
-        actions.append(.returnToShelf)
+        // 返回书架 is for the retained-content banner (next/previous chapter
+        // failed); blocking pages already have their own return action.
+        if presentation == .banner, context == .nextChapter || context == .previousChapter {
+            actions.append(.returnToShelf)
+        }
         actions.append(hasFallbackContent ? .dismiss : .closeReader)
         if category == .sourceMissing {
             actions.removeAll { [.skipFailedChapter, .reloadCatalog, .recoverFirstChapter].contains($0) }

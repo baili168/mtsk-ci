@@ -559,37 +559,10 @@ struct VideoPlayerView: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { showsEpisodeDrawer = false }
-            VStack(alignment: .leading, spacing: 0) {
-                Text("选集").font(.headline).foregroundStyle(.white).padding(.horizontal, 20).padding(.vertical, 16)
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            ForEach(viewModel.episodes, id: \.id) { episode in
-                                let current = episode.id == viewModel.currentChapter.id
-                                Button {
-                                    viewModel.select(episode)
-                                    showsEpisodeDrawer = false
-                                } label: {
-                                    HStack {
-                                        Text(viewModel.episodeLabel(episode)).lineLimit(1)
-                                        Spacer()
-                                        if current { Image(systemName: "waveform").font(.caption) }
-                                    }
-                                    .font(.system(size: 14, weight: current ? .semibold : .regular))
-                                    .foregroundStyle(current ? Color.accentColor : .white)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 40)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(current ? 0.14 : 0.06)))
-                                }
-                                .id(episode.id)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 20)
-                    }
-                    .onAppear { reader.scrollTo(viewModel.currentChapter.id, anchor: .center) }
-                }
-            }
+            VideoEpisodePanel(viewModel: viewModel, onSelect: { episode in
+                viewModel.select(episode)
+                showsEpisodeDrawer = false
+            })
             .frame(width: width)
             .frame(maxHeight: .infinity)
             .background(Color.black.opacity(0.86).ignoresSafeArea())
@@ -751,6 +724,7 @@ private struct VideoScrubber: View {
 
 private struct VideoEpisodePanel: View {
     @ObservedObject var viewModel: VideoPlayerViewModel
+    var onSelect: ((ChapterItem) -> Void)? = nil
     /// 默认保持原来的横向网格；长综艺集名可切换为逐行列表。
     @State private var showsEpisodeAsList =
         UserDefaults.standard.bool(forKey: "video.episodeLayout")
@@ -865,7 +839,7 @@ private struct VideoEpisodePanel: View {
                             episodes: visibleEpisodes,
                             currentEpisodeID: viewModel.currentChapter.id,
                             showsList: showsEpisodeAsList,
-                            onSelect: { viewModel.select($0) }
+                            onSelect: onSelect ?? { viewModel.select($0) }
                         )
                         .equatable()
                         if visibleEpisodes.isEmpty {

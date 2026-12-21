@@ -3047,7 +3047,6 @@ private struct ReaderScreen: View {
                 }
             }
         }
-        .task { viewModel.loadChapterReviews() }
         .frame(maxWidth: .infinity, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .background(ReaderSettingsStyle.panelBackground)

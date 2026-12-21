@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Foundation
 
 /// Rebuilds from the retained original; a preview never modifies the library.
 struct LocalTXTChapterEditor: View {
@@ -151,5 +152,176 @@ struct LocalTXTChapterEditor: View {
         } catch { library.errorMessage = "目录已更新，旧听书进度清理失败：\(error.localizedDescription)" }
         onApplied()
         dismiss()
+    }
+}
+
+/// Global TXT import defaults. Import a Legado rule file once, choose one rule,
+/// and every newly imported TXT uses it automatically.
+struct LocalBookSettingsView: View {
+    @ObservedObject var library: LocalBookLibrary
+    @State private var rules: [LocalTXTChapterRuleImport.Rule] = []
+    @State private var defaultRule = LocalTXTChapterDefaults.current
+    @State private var showingImporter = false
+    @State private var ruleURL = ""
+    @State private var busy = false
+    @State private var message: String?
+    @State private var showApplyAll = false
+
+    var body: some View {
+        Form {
+            Section {
+                if let defaultRule {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(defaultRule.name)
+                        Text(defaultRule.pattern)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                    }
+                } else {
+                    Text("未设置，使用内置章节规则")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("默认目录规则")
+            } footer: {
+                Text("新导入的 TXT 会自动使用这套规则；单本书仍可在「重新识别目录」里临时覆盖。")
+            }
+
+            Section {
+                Button {
+                    showingImporter = true
+                } label: {
+                    Label("从本地文件导入规则", systemImage: "doc.badge.plus")
+                }
+                TextField("https://example.com/目录规则.json", text: $ruleURL)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .keyboardType(.URL)
+                Button {
+                    importFromURL()
+                } label: {
+                    Label(busy ? "正在导入…" : "从链接导入规则", systemImage: "link")
+                }
+                .disabled(busy || ruleURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let message {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("导入目录规则")
+            } footer: {
+                Text("支持 Legado 目录规则 JSON；文件内可包含多条规则，启用且正则有效的规则会列出。")
+            }
+
+            if !rules.isEmpty {
+                Section("选择默认规则") {
+                    ForEach(rules) { rule in
+                        Button {
+                            setDefault(rule)
+                        } label: {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(rule.name)
+                                    Text(rule.pattern)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                if defaultRule?.pattern == rule.pattern {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.tint)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    showApplyAll = true
+                } label: {
+                    Label("按默认规则重新识别所有 TXT", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(defaultRule == nil || busy || library.books.filter { $0.format == .txt }.isEmpty)
+            } footer: {
+                Text("会重建所有 TXT 的目录，尽量按原文保留阅读位置；旧听书章节进度会重置。")
+            }
+        }
+        .disabled(busy)
+        .navigationTitle("本地书设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .plainText]) { result in
+            do {
+                let url = try result.get()
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let data = try Data(contentsOf: url)
+                try loadRules(data)
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+        .alert("重新识别所有 TXT？", isPresented: $showApplyAll) {
+            Button("取消", role: .cancel) {}
+            Button("开始", role: .destructive) { applyAll() }
+        } message: {
+            Text("会重建所有 TXT 的目录，并重置这些书的听书章节进度。阅读位置会尽量保留。")
+        }
+    }
+
+    private func importFromURL() {
+        guard let url = URL(string: ruleURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            message = "链接格式不正确"
+            return
+        }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                try loadRules(data)
+            } catch {
+                message = "导入失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func loadRules(_ data: Data) throws {
+        guard data.count <= ReaderFilterURLImporter.maxPayloadBytes else {
+            throw LocalBookImportError.invalid("规则文件过大。")
+        }
+        let imported = try LocalTXTChapterRuleImport.decode(data)
+        rules = imported.rules
+        message = imported.skippedCount > 0
+            ? "已读取 \(imported.rules.count) 条规则，跳过 \(imported.skippedCount) 条停用或无效规则。"
+            : "已读取 \(imported.rules.count) 条规则。"
+    }
+
+    private func setDefault(_ rule: LocalTXTChapterRuleImport.Rule) {
+        let value = LocalTXTChapterDefaultRule(name: rule.name, pattern: rule.pattern, replacement: rule.replacement)
+        LocalTXTChapterDefaults.save(value)
+        defaultRule = value
+        message = "已设为默认规则：\(rule.name)"
+    }
+
+    private func applyAll() {
+        guard let defaultRule else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { busy = false }
+            do {
+                let count = try await library.rebuildAllTXTChapters(
+                    pattern: defaultRule.pattern,
+                    replacement: defaultRule.replacement
+                )
+                message = "已重新识别 \(count) 本 TXT。"
+            } catch {
+                message = "重新识别失败：\(error.localizedDescription)"
+            }
+        }
     }
 }
