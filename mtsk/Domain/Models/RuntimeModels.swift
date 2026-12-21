@@ -1299,6 +1299,10 @@ struct SourceImportPreview: Hashable, Sendable {
         /// The file decides only for a new identity. Re-imports keep the database
         /// switch (which may no longer match the stored rule's original JSON).
         var effectiveEnabled: Bool = true
+        /// Whether the identity already exists in the local library. A new
+        /// subscription member can be an existing local source; unrelated new
+        /// rows must stay out of a refresh preview.
+        var existingLocally: Bool = false
         var selectionAlias: String { inputAlias ?? alias }
     }
 

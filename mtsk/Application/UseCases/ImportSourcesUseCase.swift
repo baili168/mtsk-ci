@@ -459,7 +459,8 @@ private struct SourceImportWorker: Sendable {
                     sourceName: source.sourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? identity.alias : source.sourceName,
                     sourceUrl: source.sourceUrl, status: status, inputAlias: candidate.alias,
                     format: candidate.native ? .xiangse : SourceFormat(ruleEngine: nil, mainJs: source.legadoSource?.mainJs),
-                    effectiveEnabled: (identity.existing?.source.enable ?? source.enable) != 0))
+                    effectiveEnabled: (identity.existing?.source.enable ?? source.enable) != 0,
+                    existingLocally: identity.existing != nil))
             } catch is CancellationError { throw CancellationError() }
             catch { skipped.append(.init(alias: candidate.alias, reason: importFailureMessage(error))) }
         }

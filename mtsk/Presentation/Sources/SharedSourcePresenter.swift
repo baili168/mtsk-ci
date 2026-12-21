@@ -164,6 +164,12 @@ final class SharedSourcePresenter: NSObject, ObservableObject {
                         let source = try await document.sourceURL { [weak self] url, kind in
                             if kind == .appTheme { await self?.container.skinStore.readImport(from: url) }
                             else if kind == .voicePack { await VoicePackImportCoordinator.shared.importFromFileURL(url) }
+                            else if kind == .chapterRules {
+                                NotificationCenter.default.post(
+                                    name: LocalTXTChapterDefaults.receivedSharedFileNotification,
+                                    object: url
+                                )
+                            }
                         }
                         if let source { sources.append(source) }
                     } catch { failures += 1 }

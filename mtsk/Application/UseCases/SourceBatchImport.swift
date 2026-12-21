@@ -115,10 +115,10 @@ struct SourceBatchImport {
                 if case .refresh(let feed) = input.subscription {
                     preview = try await importer.previewImport(decodedJSON: json, refreshing: feed)
                     // A full-feed check must also surface sources that exist
-                    // locally but are not yet members of this feed; otherwise
-                    // the refresh popup never shows them as additions.
+                    // locally but are not yet members of this feed. Brand-new
+                    // remote rows stay excluded from a refresh preview.
                     let eligible = preview.items.filter {
-                        feed.includes($0) || (!feed.isMemberScoped && $0.status == .new)
+                        feed.includes($0) || (!feed.isMemberScoped && $0.status == .new && $0.existingLocally)
                     }
                     // Two remote rows resolving to one local alias have no deterministic winner.
                     let counts = Dictionary(grouping: eligible, by: \.alias)
@@ -160,7 +160,7 @@ struct SourceBatchImport {
                     if inputs.count == 1 { continue }
                     items.append(.init(id: prefix + item.id, alias: item.alias, sourceName: item.sourceName,
                                        sourceUrl: item.sourceUrl, status: item.status, inputAlias: key, format: item.format,
-                                       effectiveEnabled: item.effectiveEnabled))
+                                       effectiveEnabled: item.effectiveEnabled, existingLocally: item.existingLocally))
                 }
                 batch.documents.append(Document(label: input.label, json: json,
                                                  inputAddress: url.isFileURL ? nil : url.absoluteString,

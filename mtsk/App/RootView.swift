@@ -1030,6 +1030,10 @@ struct RootView: View {
         .background(SharedSourceWindowAnchor(presenter: sharedSources).frame(width: 1, height: 1).allowsHitTesting(false))
         .onAppear { sharedSources.configure(library: sourceLibraryViewModel) }
         .onOpenURL { handleOpenURL($0) }
+        .onReceive(NotificationCenter.default.publisher(for: LocalTXTChapterDefaults.receivedSharedFileNotification)) { note in
+            guard let url = note.object as? URL else { return }
+            presentChapterRuleImport(from: url)
+        }
     }
 
     private func homeRootPage(screenSize: CGSize, menuWidth: CGFloat, bottomSafeAreaInset: CGFloat) -> some View {
@@ -1648,12 +1652,8 @@ struct RootView: View {
             guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
             let access = url.startAccessingSecurityScopedResource()
             if ExternalFileImportKind(fileURL: url) == .chapterRules {
-                let temp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("chapter-rules-\(UUID().uuidString).json")
-                try? FileManager.default.copyItem(at: url, to: temp)
+                presentChapterRuleImport(from: url)
                 if access { url.stopAccessingSecurityScopedResource() }
-                chapterRuleURL = temp
-                showsChapterRuleImport = true
                 return
             }
             if SharedSourceDocument.accepts(url) {
@@ -1972,6 +1972,14 @@ struct RootView: View {
                 externalSourceFiles.removeFirst()
             }
         }
+    }
+
+    private func presentChapterRuleImport(from url: URL) {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chapter-rules-\(UUID().uuidString).json")
+        try? FileManager.default.copyItem(at: url, to: temp)
+        chapterRuleURL = temp
+        showsChapterRuleImport = true
     }
 
     private func syncDrawerState(menuWidth: CGFloat) {
