@@ -182,6 +182,8 @@ struct MeTabView: View {
                 CacheManagementPage(viewModel: viewModel)
             case .cloudBackup:
                 LocalBackupPage(controller: container.localBackupController)
+            case .iCloudSync:
+                ICloudSyncSettingsPage()
             case .about:
                 AboutPage()
             case .readingStats:
@@ -899,6 +901,14 @@ struct CloudBackupPage: View {
 
     private var backupList: some View {
         List {
+            if !isAdvancedOnly {
+                #if !SELF_SIGNED_FULL_ACCESS
+                ICloudBackupSection(controller: container.iCloudBackupController)
+                    .disabled(viewModel.isSyncingBackup)
+                CloudReadingSyncSection()
+                    .disabled(viewModel.isSyncingBackup)
+                #endif
+            }
             Section {
                 NavigationLink {
                     CloudBackupCategoryPage(
