@@ -92,8 +92,8 @@ final class ReaderIssueCatalogUITests: XCTestCase {
         tapInReaderCatalog("chapter.list.back.button", in: app)
         XCTAssertTrue(retried.waitForExistence(timeout: 8))
 
-        tap(app.buttons["复制信息"].firstMatch)
-        XCTAssertTrue(app.staticTexts["已复制诊断信息"].firstMatch.waitForExistence(timeout: 5))
+        tap(app.buttons["复制诊断"].firstMatch)
+        XCTAssertTrue(app.staticTexts["已复制诊断"].firstMatch.waitForExistence(timeout: 5))
         tap(app.buttons["reader.error.back"].firstMatch)
         XCTAssertTrue(issue.waitForNonExistence(timeout: 10))
         XCTAssertTrue(last.waitForExistence(timeout: 12))

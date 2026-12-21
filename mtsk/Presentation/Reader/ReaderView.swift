@@ -6216,7 +6216,7 @@ private struct ReaderScreen: View {
         UIPasteboard.general.string = viewModel.diagnosticSummary
         #endif
         Task {
-            await showToast("已复制诊断信息")
+            await showToast("已复制诊断")
         }
     }
 
