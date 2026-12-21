@@ -34,7 +34,11 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
     /// still reports its text.
     init(exception: JSValue?) {
         guard let exception, !exception.isUndefined, !exception.isNull else {
-            self.init(message: "未知脚本错误")
+            message = "未知脚本错误"
+            jsName = nil
+            jsStack = nil
+            line = nil
+            column = nil
             return
         }
         let name = Self.string(exception.objectForKeyedSubscript("name"))
