@@ -3033,19 +3033,21 @@ private struct ReaderScreen: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, AppSpacing.compact)
                 } else {
-                    VStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(nonEmptyReviewMessage)
                             .appChromeFont(size: 14, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.onChrome(0.66))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 12)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
         .task { viewModel.loadChapterReviews() }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(ReaderSettingsStyle.panelBackground)
         .overlay(alignment: .top) {
             Rectangle()
