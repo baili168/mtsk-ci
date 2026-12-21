@@ -907,7 +907,9 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         // Detail URLs append `,{options}` after the base64 payload; catalog
         // URLs often contain only the payload. Accept both forms.
         let encoded: Substring
-        if let comma = body.firstIndex(of: ",") {
+        if let encodedComma = body.range(of: "%2C", options: .caseInsensitive) {
+            encoded = body[..<encodedComma.lowerBound]
+        } else if let comma = body.firstIndex(of: ",") {
             encoded = body[..<comma]
         } else {
             encoded = body
