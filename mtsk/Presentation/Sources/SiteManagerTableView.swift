@@ -61,7 +61,7 @@ struct SiteManagerTableView: UIViewRepresentable {
         tableView.sectionIndexColor = ink ? InkPaper.uiInkSecondary : .secondaryLabel
         tableView.sectionIndexBackgroundColor = .clear
         tableView.sectionIndexTrackingBackgroundColor = .clear
-        tableView.showsVerticalScrollIndicator = true
+        tableView.showsVerticalScrollIndicator = false
         tableView.keyboardDismissMode = .onDrag
 
         tableView.register(SiteSourceCell.self, forCellReuseIdentifier: SiteSourceCell.reuseID)

@@ -16,6 +16,13 @@ struct mtskApp: App {
 
     @MainActor
     init() {
+        // The app is gesture-driven; persistent scroll indicators add visual
+        // noise on every list and reader panel.
+        UIScrollView.appearance().showsVerticalScrollIndicator = false
+        UIScrollView.appearance().showsHorizontalScrollIndicator = false
+        UITableView.appearance().showsVerticalScrollIndicator = false
+        UITableView.appearance().showsHorizontalScrollIndicator = false
+
         let processInfo = ProcessInfo.processInfo
         #if DEBUG
         let isUITesting = processInfo.arguments.contains("-ui-testing")

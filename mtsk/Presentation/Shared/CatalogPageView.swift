@@ -374,7 +374,7 @@ struct CatalogPageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(rowBackground)
         } else {
-            ScrollView(showsIndicators: true) {
+            ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 0) {
                     ForEach(bookmarks) { bookmark in
                         Button {
@@ -455,7 +455,7 @@ struct CatalogPageView: View {
             VStack(spacing: 0) {
                 annotationExportBar
                 Divider().opacity(0.6)
-                ScrollView(showsIndicators: true) {
+                ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 0) {
                         ForEach(annotations) { entry in
                             HStack(alignment: .top, spacing: AppSpacing.compact) {

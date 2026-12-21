@@ -2172,7 +2172,7 @@ private struct ReaderScreen: View {
                 toolbarHeight: readerBottomChromeHeight
             )
             bottomMovingPanel(height: allocation.outerHeight) {
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     ReaderTutorialCard(
                         step: tutorialStep,
                         totalSteps: tutorialSteps.count,
@@ -2205,7 +2205,7 @@ private struct ReaderScreen: View {
                         closeTutorialPanel()
                     }
 
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     ReaderTutorialCard(
                         step: tutorialStep,
                         totalSteps: tutorialSteps.count,
@@ -2259,7 +2259,7 @@ private struct ReaderScreen: View {
                         onBack: panelNavigation.parent.map { parent in { openPanel(parent, returningToParent: true) } },
                         onClose: closeActivePanel
                     )
-                    ScrollView(.vertical, showsIndicators: true) {
+                    ScrollView(.vertical, showsIndicators: false) {
                         toolbarExtensionPanelContent(for: panel)
                             .frame(maxWidth: .infinity, alignment: .top)
                             .id(panel.id)

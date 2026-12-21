@@ -124,7 +124,7 @@ struct CatalogChapterTableView: UIViewRepresentable {
         tableView.separatorStyle = .none
         tableView.cellLayoutMarginsFollowReadableWidth = false
         tableView.keyboardDismissMode = .onDrag
-        tableView.showsVerticalScrollIndicator = true
+        tableView.showsVerticalScrollIndicator = false
         tableView.register(CatalogClassicChapterCell.self, forCellReuseIdentifier: CatalogClassicChapterCell.reuseIdentifier)
         tableView.register(CatalogInkChapterCell.self, forCellReuseIdentifier: CatalogInkChapterCell.reuseIdentifier)
         tableView.register(CatalogDengxiaChapterCell.self, forCellReuseIdentifier: CatalogDengxiaChapterCell.reuseIdentifier)
