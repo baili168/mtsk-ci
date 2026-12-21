@@ -31,6 +31,19 @@ struct LocalTXTChapterRuleImport: Identifiable {
         guard !rules.isEmpty else { throw LocalBookImportError.invalid("文件中没有可用的 Legado TXT 目录规则。") }
         return Self(rules: rules, skippedCount: items.count - rules.count)
     }
+
+    /// Distinguish a Legado TXT chapter-rule document from a book-source JSON.
+    /// Rule files contain one or more objects with a non-empty `rule` string.
+    static func looksLikeRuleFile(at url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url), data.count <= ReaderFilterURLImporter.maxPayloadBytes,
+              let json = try? JSONSerialization.jsonObject(with: data) else { return false }
+        let items = (json as? [Any]) ?? [json]
+        return items.contains { item in
+            guard let entry = item as? [String: Any],
+                  let rule = entry["rule"] as? String else { return false }
+            return !rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
 }
 
 struct LocalTXTChapterDefaultRule: Codable, Equatable {

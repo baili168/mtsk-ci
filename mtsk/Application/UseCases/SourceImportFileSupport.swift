@@ -20,6 +20,7 @@ enum ExternalFileImportKind: Equatable, Sendable {
     case appTheme
     /// 朗读语音包 JSON（Legado HttpTTS 或 `mtsk-voicepack`）。
     case voicePack
+    case chapterRules
 
     init?(fileURL: URL) {
         guard fileURL.isFileURL else { return nil }
@@ -31,6 +32,8 @@ enum ExternalFileImportKind: Equatable, Sendable {
                 self = .appTheme
             } else if VoicePackImportParser.looksLikeVoicePackJSON(at: fileURL) {
                 self = .voicePack
+            } else if LocalTXTChapterRuleImport.looksLikeRuleFile(at: fileURL) {
+                self = .chapterRules
             } else {
                 self = .source
             }

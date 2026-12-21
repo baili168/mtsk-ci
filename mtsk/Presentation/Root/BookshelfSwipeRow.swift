@@ -262,9 +262,13 @@ enum BookshelfPinStore {
 
     /// 置顶的书按置顶顺序排在前面，其余保持原有排序。
     static func applying(_ pinned: [String], to items: [BookshelfItemViewData]) -> [BookshelfItemViewData] {
+        applying(pinned, to: items, id: \.bookID)
+    }
+
+    static func applying<T>(_ pinned: [String], to items: [T], id: (T) -> String) -> [T] {
         guard !pinned.isEmpty else { return items }
         let rank = Dictionary(pinned.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        let top = items.filter { rank[$0.bookID] != nil }.sorted { rank[$0.bookID]! < rank[$1.bookID]! }
-        return top + items.filter { rank[$0.bookID] == nil }
+        let top = items.filter { rank[id($0)] != nil }.sorted { rank[id($0)]! < rank[id($1)]! }
+        return top + items.filter { rank[id($0)] == nil }
     }
 }

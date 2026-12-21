@@ -228,6 +228,8 @@ struct RootView: View {
     @State private var pickedDocuments: [URL] = []
     @State private var showsWiFiTransfer = false
     @State private var externalSourceFiles: [(url: URL, didAccess: Bool, kind: ExternalFileImportKind)] = []
+    @State private var chapterRuleURL: URL?
+    @State private var showsChapterRuleImport = false
     @State private var externalSourceImportTask: Task<Void, Never>?
     @StateObject private var sharedSources: SharedSourcePresenter
     @Environment(\.scenePhase) private var scenePhase
@@ -698,6 +700,11 @@ struct RootView: View {
                     }
                     showsDocumentImport = false
                 }, onCancel: { showsDocumentImport = false })
+        }
+        .sheet(isPresented: $showsChapterRuleImport) {
+            if let chapterRuleURL {
+                LocalBookSettingsView(library: container.localBookLibrary, initialRuleURL: chapterRuleURL)
+            }
         }
         .sheet(isPresented: $showsWiFiTransfer) {
             LocalWiFiTransferSheet(
@@ -1640,6 +1647,15 @@ struct RootView: View {
         if url.isFileURL {
             guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
             let access = url.startAccessingSecurityScopedResource()
+            if ExternalFileImportKind(fileURL: url) == .chapterRules {
+                let temp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("chapter-rules-\(UUID().uuidString).json")
+                try? FileManager.default.copyItem(at: url, to: temp)
+                if access { url.stopAccessingSecurityScopedResource() }
+                chapterRuleURL = temp
+                showsChapterRuleImport = true
+                return
+            }
             if SharedSourceDocument.accepts(url) {
                 sharedSources.configure(library: sourceLibraryViewModel)
                 sharedSources.acceptDocument(SharedSourceDocument(url, didAccess: access))
@@ -1911,7 +1927,13 @@ struct RootView: View {
             while let file = externalSourceFiles.first {
                 closeDrawer(animated: false)
                 let kind = file.kind
-                if kind == .appTheme {
+                if kind == .chapterRules {
+                    let temp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("chapter-rules-\(UUID().uuidString).json")
+                    try? FileManager.default.copyItem(at: file.url, to: temp)
+                    chapterRuleURL = temp
+                    showsChapterRuleImport = true
+                } else if kind == .appTheme {
                     // 先确认再安装：确认页会列出主题信息，或把校验问题列出来供复制给 AI。
                     // 读取在后台进行；外部文件的安全访问在本循环末尾才结束，读完前一直有效。
                     await skinStore.readImport(from: file.url)

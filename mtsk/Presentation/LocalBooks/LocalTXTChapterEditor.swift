@@ -159,6 +159,7 @@ struct LocalTXTChapterEditor: View {
 /// and every newly imported TXT uses it automatically.
 struct LocalBookSettingsView: View {
     @ObservedObject var library: LocalBookLibrary
+    var initialRuleURL: URL? = nil
     @State private var rules: [LocalTXTChapterRuleImport.Rule] = []
     @State private var defaultRule = LocalTXTChapterDefaults.current
     @State private var showingImporter = false
@@ -166,6 +167,7 @@ struct LocalBookSettingsView: View {
     @State private var busy = false
     @State private var message: String?
     @State private var showApplyAll = false
+    @State private var didLoadInitialRule = false
 
     var body: some View {
         Form {
@@ -268,6 +270,12 @@ struct LocalBookSettingsView: View {
             Button("开始", role: .destructive) { applyAll() }
         } message: {
             Text("会重建所有 TXT 的目录，并重置这些书的听书章节进度。阅读位置会尽量保留。")
+        }
+        .task {
+            guard !didLoadInitialRule, let initialRuleURL else { return }
+            didLoadInitialRule = true
+            do { try loadRules(Data(contentsOf: initialRuleURL)) }
+            catch { message = "读取规则失败：\(error.localizedDescription)" }
         }
     }
 

@@ -24,6 +24,8 @@ struct LocalBookshelfSection: View {
     @State private var epubSpineLayout = EPUBPublicationParser.SpineLayout.unknown
     @State private var recognizingBook: LocalBook?
     @State private var preloadedPaging: (bookID: String, store: LocalBookPagingStore)?
+    @State private var pinnedBookIDs = BookshelfPinStore.load()
+    @State private var revealedSwipeID: String?
 
     private func open(_ book: LocalBook) {
         guard readingBook == nil else { return }
@@ -75,7 +77,8 @@ struct LocalBookshelfSection: View {
 
     private var displayedBooks: [LocalBook] {
         let validGroupIDs = Set(customGroups.map(\.id))
-        return library.books.filter { $0.matchesShelf(selectedShelf, validGroupIDs: validGroupIDs) }
+        let books = library.books.filter { $0.matchesShelf(selectedShelf, validGroupIDs: validGroupIDs) }
+        return BookshelfPinStore.applying(pinnedBookIDs, to: books) { "local:\($0.id)" }
     }
 
     private var presentsOverlay: Bool {
@@ -205,10 +208,18 @@ struct LocalBookshelfSection: View {
                 action: { onSelectBook(book.id) }, label: card)
                 .disabled(!canChangeSelection)
         } else {
-            Button { open(book) } label: { card() }
-            .buttonStyle(AppRowHighlightButtonStyle())
-            .accessibilityIdentifier(identifier)
-            .contextMenu {
+            BookshelfSwipeRow(
+                id: "local:\(book.id)",
+                isPinned: pinnedBookIDs.contains("local:\(book.id)"),
+                revealedID: $revealedSwipeID,
+                onPin: { togglePin(book) },
+                onDelete: { deletingBook = book },
+                onTap: { open(book) },
+                onTapCover: nil
+            ) { _ in
+                card()
+                    .contentShape(Rectangle())
+                    .contextMenu {
                 Button { onBeginSelection(book.id) } label: { Label("多选书籍", systemImage: "checkmark.circle") }
                     .accessibilityIdentifier("bookshelf.selection.context")
                 Button { editingBook = book } label: { Label("编辑书籍", systemImage: "pencil") }
@@ -224,9 +235,17 @@ struct LocalBookshelfSection: View {
                     onCreateAndMove: onCreateGroupAndMove.map { handler in { handler(book.id) } }
                 )
                 Button(role: .destructive) { deletingBook = book } label: { Label("删除本地书籍", systemImage: "trash") }
+                    }
             }
-
+            .accessibilityIdentifier(identifier)
         }
+    }
+
+    private func togglePin(_ book: LocalBook) {
+        let key = "local:\(book.id)"
+        pinnedBookIDs = BookshelfPinStore.toggle(key, in: pinnedBookIDs)
+        UserDefaults.standard.set(pinnedBookIDs, forKey: BookshelfPinStore.key)
+        onToast?(pinnedBookIDs.contains(key) ? "已置顶" : "已取消置顶")
     }
 
     private func localListRow(_ book: LocalBook) -> some View {
