@@ -67,7 +67,8 @@ final class XBSWebViewLoader: XBSWebViewLoading {
                                category: "webview", level: .info)
             return response
         } catch {
-            logger?.logRuntime("[xbs.webview] failed mode=\(mode) url=\(request.url) \(elapsed())ms error=\(error.localizedDescription)",
+            let host = URLComponents(string: request.url)?.host ?? "-"
+            logger?.logRuntime("[xbs.webview] failed mode=\(mode) host=\(host) \(elapsed())ms error=\(error.localizedDescription)",
                                category: "webview", level: .warning)
             throw error
         }

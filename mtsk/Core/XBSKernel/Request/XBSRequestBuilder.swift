@@ -98,6 +98,7 @@ enum XBSRequestBuilder {
                 )
             } catch let error as XBSJavaScriptError {
                 throw error.tagged("requestInfo(legacy)")
+                    .withRequestHost(URLComponents(string: source.sourceUrl)?.host)
             }
             if let url = value as? String { return .url(url) }
             if let options = value as? [String: Any] { return .dictionary(options) }
@@ -123,6 +124,7 @@ enum XBSRequestBuilder {
                 )
             } catch let error as XBSJavaScriptError {
                 throw error.tagged("requestInfo")
+                    .withRequestHost(URLComponents(string: source.sourceUrl)?.host)
             }
             return try requestInfo(fromScriptResult: value)
         }

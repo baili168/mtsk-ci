@@ -21,6 +21,9 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
     let line: Int?
     let column: Int?
     var stage: String? = nil
+    var requestHost: String? = nil
+    var httpStatus: Int? = nil
+    var fallbackApplied: Bool? = nil
 
     init(message: String) {
         self.message = message
@@ -29,6 +32,9 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
         self.line = nil
         self.column = nil
         self.stage = nil
+        self.requestHost = nil
+        self.httpStatus = nil
+        self.fallbackApplied = nil
     }
 
     /// Extract the concrete JS failure instead of relying on JSC's generic
@@ -41,6 +47,9 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
             jsStack = nil
             line = nil
             column = nil
+            requestHost = nil
+            httpStatus = nil
+            fallbackApplied = nil
             return
         }
         let name = Self.string(exception.objectForKeyedSubscript("name"))
@@ -63,6 +72,9 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
         self.line = line
         self.column = column
         self.stage = nil
+        self.requestHost = nil
+        self.httpStatus = nil
+        self.fallbackApplied = nil
     }
 
     var description: String { message }
@@ -71,6 +83,13 @@ struct XBSJavaScriptError: Error, LocalizedError, CustomStringConvertible {
     func tagged(_ stage: String) -> XBSJavaScriptError {
         var copy = self
         copy.stage = stage
+        return copy
+    }
+
+    func withRequestHost(_ host: String?) -> XBSJavaScriptError {
+        guard let host, !host.isEmpty else { return self }
+        var copy = self
+        copy.requestHost = host
         return copy
     }
 

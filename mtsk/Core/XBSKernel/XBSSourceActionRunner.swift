@@ -55,12 +55,20 @@ struct XBSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
                     "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) "
                         + "stage=\(js.stage ?? "js") jsName=\(js.jsName ?? "-") message=\(js.message) "
                         + "line=\(js.line.map { String($0) } ?? "-") column=\(js.column.map { String($0) } ?? "-") "
+                        + "host=\(js.requestHost ?? "-") status=\(js.httpStatus.map { String($0) } ?? "-") "
+                        + "fallback=\(js.fallbackApplied.map { $0 ? "true" : "false" } ?? "unknown") "
                         + "elapsed=\(elapsed())ms",
                     category: "diagnostic", level: .warning
                 )
             } else {
+                let stage: String
+                if case XBSKernelError.mediaResolverFailed = error {
+                    stage = "mediaResolver"
+                } else {
+                    stage = "runtime"
+                }
                 logger?.logRuntime(
-                    "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) stage=runtime "
+                    "[xbs.diagnostic] action=\(action.rawValue) source=\(source.alias) stage=\(stage) "
                         + "message=\(error.sourceRuleDiagnosticMessage) elapsed=\(elapsed())ms",
                     category: "diagnostic", level: .warning
                 )
