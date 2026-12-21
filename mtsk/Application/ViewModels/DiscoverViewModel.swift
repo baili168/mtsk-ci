@@ -122,6 +122,22 @@ final class DiscoverViewModel: ObservableObject {
 
     func loadIfNeeded() async {
         if selectedSource != nil {
+            // A source whose menu resolved to zero entries should not re-run
+            // its JS resolver every time the page reappears; an explicit
+            // refresh/login flow calls load/refreshCurrentSource instead.
+            if hasLoadedSourceCatalog,
+               resolvedMenuSourceAlias == selectedSource?.alias,
+               categoryEntries.isEmpty,
+               rankingEntries.isEmpty,
+               sourceActionTabs.isEmpty,
+               selectedEntry == nil,
+               items.isEmpty,
+               !isLoading,
+               !isLoadingMore,
+               loadingEntryKey == nil,
+               loadedEntryKey == nil {
+                return
+            }
             guard items.isEmpty,
                   !isLoading,
                   !isLoadingMore,
