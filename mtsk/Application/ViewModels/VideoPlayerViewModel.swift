@@ -196,6 +196,41 @@ final class VideoPlayerViewModel: ObservableObject {
 
     var effectiveRate: Float { isBoosting ? max(2.0, rate * 2) : rate }
 
+    /// Clipboard report for playback failures. Shows the stage and request host,
+    /// never the full signed URL.
+    var diagnosticSummary: String {
+        let phaseText: String
+        switch phase {
+        case .idle: phaseText = "空闲"
+        case .resolving: phaseText = "正在获取播放地址"
+        case .buffering: phaseText = "缓冲中"
+        case .playing: phaseText = "播放中"
+        case .paused: phaseText = "已暂停"
+        case .ended: phaseText = "已结束"
+        case .failed(let message): phaseText = "失败：\(message)"
+        }
+        let rawURL = currentChapter.url
+        let host: String
+        if rawURL.lowercased().hasPrefix("data:") {
+            host = "data URL"
+        } else {
+            host = URLComponents(string: rawURL)?.host ?? (rawURL.isEmpty ? "空" : "未知主机")
+        }
+        return [
+            "类型：视频",
+            "书名：\(bookTitle)",
+            "书籍ID：\(bookID)",
+            "来源：\(sourceName ?? currentChapter.sourceID)",
+            "当前选集：\(currentChapter.title)（第 \(currentChapter.index + 1) 集）",
+            "选集地址：\(host)",
+            "阶段：\(phaseText)",
+            "进度：\(Int(currentTime))s / \(Int(duration))s",
+            "已缓冲：\(Int(bufferedTime))s",
+            "视频尺寸：\(Int(videoSize.width))x\(Int(videoSize.height))",
+            "倍速：\(effectiveRate)"
+        ].joined(separator: "\n")
+    }
+
     // MARK: - 生命周期
 
     func start() async {

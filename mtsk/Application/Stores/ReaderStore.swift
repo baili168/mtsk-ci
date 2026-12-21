@@ -33,7 +33,7 @@ enum ReaderRecoveryAction: String, Identifiable {
     case openPayment = "打开购买"
     case dismiss = "继续阅读"
     case closeReader = "返回上一级"
-    case copyDiagnostics = "复制信息"
+    case copyDiagnostics = "复制诊断信息"
 
     var id: String { rawValue }
 }
@@ -3808,7 +3808,7 @@ final class ReaderStore: ObservableObject {
             case .networkFailure: suggestion = "网络请求未完成，请稍后重试。"
             case .parserFailure: suggestion = "未能解析出正文，请重试或刷新目录。"
             case .invalidChapter: suggestion = "章节地址无效，请刷新目录。"
-            case .unknown: suggestion = "可点「复制信息」查看具体错误。"
+            case .unknown: suggestion = "可点「复制诊断信息」查看具体错误。"
             default: break
             }
         }

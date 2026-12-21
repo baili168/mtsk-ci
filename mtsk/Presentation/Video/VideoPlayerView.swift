@@ -25,6 +25,7 @@ struct VideoPlayerView: View {
     @State private var gestureBaseline: CGFloat = 0
     @State private var webRoute: VideoReaderRoute?
     @State private var bookshelfSaveError: String?
+    @State private var diagnosticCopied = false
     @State private var authUnavailableMessage: String?
     @State private var didRequestExit = false
     @State private var isPortraitFullscreen = false
@@ -84,6 +85,9 @@ struct VideoPlayerView: View {
         )) {
             Button("知道了", role: .cancel) { authUnavailableMessage = nil }
         } message: { Text(authUnavailableMessage ?? "") }
+        .alert("已复制播放诊断", isPresented: $diagnosticCopied) {
+            Button("好", role: .cancel) {}
+        } message: { Text("可粘贴给开发者定位播放失败原因。") }
         .task { await viewModel.start() }
         .onAppear { revealControls() }
         .onDisappear {
@@ -306,6 +310,8 @@ struct VideoPlayerView: View {
                 if viewModel.webFallback != nil {
                     Button { openWeb() } label: { Label("网页播放", systemImage: "safari") }
                 }
+                Divider()
+                Button { copyDiagnostic() } label: { Label("复制播放诊断", systemImage: "doc.on.doc") }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).frame(width: 30, height: 30)
             }
@@ -340,6 +346,13 @@ struct VideoPlayerView: View {
                 bookshelfSaveError = error.localizedDescription
             }
         }
+    }
+
+    private func copyDiagnostic() {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = viewModel.diagnosticSummary
+        diagnosticCopied = true
+        #endif
     }
 
     private var rateMenu: some View {
