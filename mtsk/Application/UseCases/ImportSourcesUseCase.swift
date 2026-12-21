@@ -436,12 +436,15 @@ private struct SourceImportWorker: Sendable {
                 let identity = try await resolveImportIdentity(preferredAlias: candidate.alias, sourceURL: source.sourceUrl,
                     xbsIdentity: candidate.native ? candidate.alias : nil, lookup: lookup)
                 try Task.checkCancellation()
-                if let refreshing {
-                    guard identity.existing != nil,
-                          refreshing.members[identity.alias] == (candidate.native ? candidate.alias : "") else { continue }
-                }
+                if let refreshing, refreshing.isMemberScoped,
+                   refreshing.members[identity.alias] == nil { continue }
                 let status: SourceImportPreview.Item.Status
-                if let existing = identity.existing {
+                if let refreshing, refreshing.members[identity.alias] == nil {
+                    // A source installed locally before it was added to the
+                    // subscription is still a new member for this feed. The old
+                    // guard dropped it entirely, so refreshing never showed it.
+                    status = .new
+                } else if let existing = identity.existing {
                     let preserveGroup = refreshing != nil && (existing.source.sourceGroup ?? "") != (source.sourceGroup ?? "")
                     var raw = candidate.native || preserveGroup ? JSONSafeValue.data(from: candidate.object, options: [.prettyPrinted, .sortedKeys])
                         .map { String(decoding: $0, as: UTF8.self) } ?? "" : ""

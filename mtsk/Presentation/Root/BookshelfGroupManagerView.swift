@@ -22,7 +22,6 @@ struct BookshelfGroupManagerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(BookshelfCustomGroups.storageKey) private var customGroupsJSON = ""
-    @State private var isEditing = false
     @State private var namePrompt: NamePrompt?
 
     let selectedShelf: BookshelfShelfSelection
@@ -41,21 +40,17 @@ struct BookshelfGroupManagerView: View {
                         .accessibilityIdentifier("bookshelf.groups.back.button")
                 },
                 trailing: {
-                    HStack {
-                        Button(isEditing ? String(localized: "完成") : String(localized: "编辑")) { isEditing.toggle() }
-                            .accessibilityIdentifier("bookshelf.groups.edit.button")
-                        Button {
-                            namePrompt = .add
-                        } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("添加分组")
-                        .accessibilityIdentifier("bookshelf.groups.add.button")
-                    }
+                    Button {
+                        namePrompt = .add
+                    } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("添加分组")
+                    .accessibilityIdentifier("bookshelf.groups.add.button")
                 }
             )
 
             List {
                 Section {
-                    Text("点击右上角添加书架，或长按书籍选择「移动到分组」手动整理；默认书架显示尚未归入任何分组（以及从分组移回）的书籍。删除自定义分组不会删除书籍，组内书籍会回到默认书架。")
+                    Text("点右上角「+」新建分组；左滑分组可改名或删除。默认书架显示尚未归入任何分组的书籍。删除分组不会删除书籍，组内书籍会回到默认书架。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)
@@ -74,21 +69,14 @@ struct BookshelfGroupManagerView: View {
                     } else {
                         ForEach(customGroups) { group in
                             Button {
-                                if isEditing {
-                                    namePrompt = .edit(group)
-                                } else {
-                                    onSelectShelf(.custom(group.id))
-                                    dismiss()
-                                }
+                                onSelectShelf(.custom(group.id))
+                                dismiss()
                             } label: {
                                 HStack {
                                     Text("\(group.name)(\(customShelfCounts[group.id, default: 0])本)")
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    if isEditing {
-                                        Image(systemName: "pencil")
-                                            .foregroundStyle(.secondary)
-                                    } else if selectedShelf == .custom(group.id) {
+                                    if selectedShelf == .custom(group.id) {
                                         AppSelectionCheckmark(isSelected: true, style: .circle)
                                     } else {
                                         Image(systemName: "chevron.right")
@@ -102,6 +90,21 @@ struct BookshelfGroupManagerView: View {
                             .buttonStyle(AppRowHighlightButtonStyle())
                             .accessibilityIdentifier("bookshelf.groups.row.custom:\(group.id)")
                             .accessibilityValue(selectedShelf == .custom(group.id) ? String(localized: "已选中") : String(localized: "未选中"))
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                Button {
+                                    namePrompt = .edit(group)
+                                } label: {
+                                    Label("改名", systemImage: "pencil")
+                                }
+                                .tint(.blue)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    deleteGroup(group)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
                         }
                     }
                 }
@@ -166,6 +169,15 @@ struct BookshelfGroupManagerView: View {
         var groups = try BookshelfCustomGroups(json: customGroupsJSON)
         try update(&groups)
         customGroupsJSON = try groups.encoded()
+    }
+
+    private func deleteGroup(_ group: BookshelfCustomGroup) {
+        do {
+            try updateGroups { $0.remove(id: group.id) }
+        } catch {
+            return
+        }
+        Task { await onDeleteGroup?(group.id) }
     }
 }
 

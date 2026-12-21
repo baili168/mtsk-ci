@@ -1185,6 +1185,23 @@ final class ReaderStore: ObservableObject {
         )
     }
 
+    /// Rebuild the current chapter's display text after the inline-review
+    /// visibility preference changes. This avoids a network/chapter reload and
+    /// keeps the visible page in place instead of flashing a blank reader.
+    func refreshInlineReviewPresentation() {
+        guard let content else { return }
+        let display = FetchChapterContentUseCase.displayBody(content, chapterTitle: currentChapter.title)
+        guard display != content.cleanContent else { return }
+        applyContent(ChapterContentModel(
+            sourceID: content.sourceID,
+            title: content.title,
+            rawContent: content.rawContent,
+            cleanContent: display,
+            nextPageUrl: content.nextPageUrl,
+            finalURL: content.finalURL
+        ))
+    }
+
     @discardableResult
     func goToPreviousChapter() async -> Bool {
         await goToPreviousChapter(from: chapterIndex)

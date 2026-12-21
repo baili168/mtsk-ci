@@ -2707,7 +2707,7 @@ private struct ReaderScreen: View {
                 ) {
                     showsInlineReviewBubbles.toggle()
                     closeActivePanel()
-                    Task { _ = await viewModel.reload() }
+                    viewModel.refreshInlineReviewPresentation()
                 }
                 toolbarActionButton(title: "朗读", systemImage: "speaker.wave.2") {
                     chooseListeningMode { startReadAloudDefault(); openPanel(.speech) }
@@ -3003,10 +3003,10 @@ private struct ReaderScreen: View {
                             .foregroundStyle(ReadingChromeStyle.secondaryText)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if !viewModel.chapterReviews.isEmpty {
+                } else if !visibleChapterReviews.isEmpty {
                     // Outer overlay owns the only scroller; rows lay out flat.
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(viewModel.chapterReviews, id: \.self) { review in
+                        ForEach(visibleChapterReviews, id: \.self) { review in
                             reviewRow(review)
                         }
                     }
@@ -3098,6 +3098,14 @@ private struct ReaderScreen: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(ReadingChromeStyle.hairline)
         )
+    }
+
+    /// Some sources return review envelopes with only metadata; rendering those
+    /// as empty cards produced a tall blank block above the actual comments.
+    private var visibleChapterReviews: [LegadoChapterReviewItem] {
+        viewModel.chapterReviews.filter {
+            !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     private func cacheToolbarButton(title: String, identifier: String, action: @escaping () -> Void) -> some View {
@@ -6002,7 +6010,9 @@ private struct ReaderScreen: View {
             return
         }
         startAutoRead()
-        if !autoReadSession.phase.isAdvancing {
+        if autoReadSession.phase.isAdvancing {
+            Task { await showToast("已开始自动阅读：底部可调速度，轻点正文暂停") }
+        } else {
             Task { await showToast("自动阅读没能启动，请重试") }
         }
     }

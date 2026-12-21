@@ -904,8 +904,15 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let prefix = "data:;base64,"
         guard rawURL.lowercased().hasPrefix(prefix) else { return nil }
         let body = rawURL.dropFirst(prefix.count)
-        guard let comma = body.firstIndex(of: ",") else { return nil }
-        guard let data = Data(base64Encoded: String(body[..<comma])) else { return nil }
+        // Detail URLs append `,{options}` after the base64 payload; catalog
+        // URLs often contain only the payload. Accept both forms.
+        let encoded: Substring
+        if let comma = body.firstIndex(of: ",") {
+            encoded = body[..<comma]
+        } else {
+            encoded = body
+        }
+        guard let data = Data(base64Encoded: String(encoded)) else { return nil }
         let hex = data.map { String(format: "%02x", $0) }.joined()
         return LoadedResponse(finalURL: rawURL, statusCode: nil, headers: [:],
                               rawData: Data(hex.utf8), text: hex, runtimeEngine: .http)

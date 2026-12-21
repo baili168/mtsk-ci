@@ -203,6 +203,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                         )
                     }
                     HStack(spacing: 0) {
+                        shelfSelectionButton
                         shelfDisplayButton
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -487,6 +488,20 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         BookshelfSwipeGate.isBlockingDrawer = false
     }
 
+    @ViewBuilder private var shelfSelectionButton: some View {
+        if !isEditing, !filteredBooks.isEmpty || !filteredLocalBooks.isEmpty {
+            AppTopBarIconButton(
+                systemImage: "checkmark.circle",
+                accessibilityLabel: String(localized: "多选书籍"),
+                accessibilityIdentifier: "bookshelf.selection.start",
+                tint: InkPaper.inkSecondary,
+                iconSize: 15
+            ) {
+                isEditing = true
+            }
+        }
+    }
+
     @ViewBuilder private var shelfDisplayButton: some View {
         if let onToggleDisplayMode {
             AppTopBarIconButton(
@@ -545,7 +560,20 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 }
                 .accessibilityLabel("新建书架或导入")
                 .accessibilityIdentifier("root.siteManager.button")
-                if let onToggleDisplayMode {
+                                if !isEditing, !filteredBooks.isEmpty || !filteredLocalBooks.isEmpty {
+                    Button { isEditing = true } label: {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 15))
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(InkPaper.surface.opacity(0.6)))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AppPressableButtonStyle())
+                    .accessibilityLabel("多选书籍")
+                    .accessibilityIdentifier("bookshelf.selection.start")
+                }
+if let onToggleDisplayMode {
                     Button(action: onToggleDisplayMode) {
                         Image(systemName: displayMode == .cover ? "list.bullet" : "square.grid.2x2")
                             .font(.system(size: 14, weight: .regular))
@@ -756,10 +784,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                     isPinned: pinnedBookIDs.contains(item.bookID),
                     revealedID: $revealedSwipeID,
                     onPin: { togglePin(item) },
-                    onManage: {
-                        selectedOnlineBookIDs = [item.bookID]
-                        isEditing = true
-                    },
                     onDelete: { onDelete(item) },
                     onTap: { openReader(item) },
                     onTapCover: tapCoverOpensDetail ? { openBookDetail(item) } : nil
@@ -895,13 +919,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
 
     @ViewBuilder
     private func bookshelfContextMenu(for item: BookshelfItemViewData) -> some View {
-        Button {
-            selectedOnlineBookIDs = [item.bookID]
-            isEditing = true
-        } label: {
-            Label("管理书籍", systemImage: "checklist")
-        }
-        .accessibilityIdentifier("bookshelf.selection.context")
         Button { whenEnriched(item, .edit) { editingBook = item } } label: { Label("编辑书籍", systemImage: "pencil") }
             .accessibilityIdentifier("bookshelf.edit.\(item.bookID)")
         Button { whenEnriched(item, .coverPicker) { coverPickerBook = item } } label: {

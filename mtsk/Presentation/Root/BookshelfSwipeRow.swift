@@ -8,7 +8,6 @@ struct BookshelfSwipeRow<Content: View>: View {
     let isPinned: Bool
     @Binding var revealedID: String?
     let onPin: () -> Void
-    let onManage: () -> Void
     let onDelete: () -> Void
     /// 打开书。由这里决定是否算点击：刚发生过横向拖动、或有任意行处于展开状态时都不打开。
     let onTap: () -> Void
@@ -26,7 +25,7 @@ struct BookshelfSwipeRow<Content: View>: View {
     @State private var closesOtherRowOnly = false
 
     private let buttonWidth: CGFloat = 78
-    private var actionsWidth: CGFloat { buttonWidth * 3 }
+    private var actionsWidth: CGFloat { buttonWidth * 2 }
     private var isRevealed: Bool { revealedID == id }
 
     private var restingOffset: CGFloat { isRevealed ? -actionsWidth : 0 }
@@ -44,11 +43,6 @@ struct BookshelfSwipeRow<Content: View>: View {
                              foreground: .primary, identifier: "bookshelf.swipe.pin") {
                     close()
                     onPin()
-                }
-                actionButton(title: String(localized: "管理"), color: Color(uiColor: .systemGray2),
-                             foreground: .white, identifier: "bookshelf.swipe.manage") {
-                    close()
-                    onManage()
                 }
                 actionButton(title: String(localized: "删除"), color: .red, foreground: .white,
                              identifier: "bookshelf.swipe.delete") {
