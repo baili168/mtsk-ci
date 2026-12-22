@@ -172,8 +172,8 @@ struct ReaderQuickSettingsPanel: View {
                     selectedTheme: selectedTheme,
                     onSelect: onThemeSelect
                 )
+                .padding(.vertical, 14)
             }
-            .padding(.vertical, 14)
 
             ReaderSettingsDivider()
 
