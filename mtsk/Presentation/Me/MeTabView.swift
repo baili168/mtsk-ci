@@ -84,7 +84,7 @@ struct MeTabView: View {
                     NavigationLink {
                         LocalBookSettingsView(library: localLibrary)
                     } label: {
-                        Label("本地书设置", systemImage: "books.vertical")
+                        Text("本地书设置")
                     }
                 }
             } header: {

@@ -1089,6 +1089,7 @@ struct LocalBookReaderView: View {
     @ViewBuilder private func panelHeader(_ target: Panel) -> some View {
         if target != .settings {
             ReaderDrawerHeader(title: panelTitle(target)) { open(.settings) }
+                .simultaneousGesture(panelDragDown)
         } else {
         HStack {
             Button { target == .settings || target == .contents ? closePanel() : open(.settings) } label: {
@@ -1101,7 +1102,17 @@ struct LocalBookReaderView: View {
             Color.clear.frame(width: 44, height: 44)
         }.foregroundStyle(ReadingChromeStyle.iconTint)
         .overlay(alignment: .bottom) { ReaderSettingsDivider() }
+        .simultaneousGesture(panelDragDown)
         }
+    }
+
+    private var panelDragDown: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onEnded { value in
+                guard value.translation.height > 50,
+                      abs(value.translation.height) > abs(value.translation.width) else { return }
+                closePanel()
+            }
     }
     private func panelTitle(_ target: Panel) -> String {
         switch target {
@@ -1143,19 +1154,17 @@ struct LocalBookReaderView: View {
                                 else { selectTheme(choice.theme) }
                             }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
                             onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.more) },
-                            onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) })
+                            onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) }, showsThemeStrip: false)
                     } else {
                         Text(pdfDisplayMode == .trimmed ? "已自动裁剪页面四周留白，点按页面可缩放查看。" : "PDF 保留原书版面，点按页面可缩放查看。")
                             .appChromeFont(size: 13)
                             .foregroundStyle(ReadingChromeStyle.iconTint)
                             .padding()
-                        themeStrip
                         settingsAction("翻页方式") { open(.paging) }
                         settingsAction("更多设置") { open(.more) }
                     }
                 }
             } else if usesOriginalEPUB {
-                settingsAction("主题") { open(.theme) }
                 settingsAction("更多设置") { open(.more) }
             } else {
                 ReaderQuickSettingsPanel(fontSize: $preferences.fontSize, fontWeight: $preferences.fontWeight, brightness: $brightness,
@@ -1165,7 +1174,7 @@ struct LocalBookReaderView: View {
                         else { selectTheme(choice.theme) }
                     }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
                     onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.more) },
-                    onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) })
+                    onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) }, showsThemeStrip: false)
             }
         case .layout:
             VStack(spacing: 0) {
@@ -1207,7 +1216,11 @@ struct LocalBookReaderView: View {
         VStack(spacing: 0) {
             if book.format == .txt {
                 Button(action: openChapterEditor) {
-                    Label("重新识别目录", systemImage: "list.bullet.rectangle")
+                    HStack(spacing: 8) {
+                        Image(systemName: "list.bullet.rectangle")
+                        Text("重新识别目录")
+                        Spacer()
+                    }
                         .appChromeFont(size: 14, weight: .medium)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .padding(.horizontal, 18)
@@ -1232,7 +1245,6 @@ struct LocalBookReaderView: View {
                 .accessibilityIdentifier("local.reader.more.refresh")
                 ReaderToolbarActionButton(title: "目录", systemImage: "list.bullet") { open(.contents) }
                     .accessibilityIdentifier("local.reader.more.catalog")
-                ReaderToolbarActionButton(title: "主题", systemImage: "circle.lefthalf.filled") { open(.theme) }
                 ReaderToolbarActionButton(title: usesOriginalEPUB ? "简洁阅读" : "原书", systemImage: "doc.text", action: openOriginal)
                     .accessibilityIdentifier("local.reader.original")
             }
@@ -1353,12 +1365,7 @@ struct LocalBookReaderView: View {
             },
             onExportAnnotations: exportAnnotations,
             allowsEdgeSwipeBack: true,
-            allowsPullDownToClose: true,
-            onExtraAction: book.format == .txt ? {
-                closePanel()
-                openChapterEditor()
-            } : nil,
-            extraActionLabel: "重新识别目录")
+            allowsPullDownToClose: true)
         }
     }
 

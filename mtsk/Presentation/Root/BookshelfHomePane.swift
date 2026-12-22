@@ -1107,6 +1107,12 @@ if let onToggleDisplayMode {
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)
                 .fixedSize(horizontal: false, vertical: true)
+            if !item.author.isEmpty {
+                Text(item.author)
+                    .appFont(size: 11)
+                    .foregroundStyle(InkPaper.secondaryStyle)
+                    .lineLimit(1)
+            }
             Text(item.progressText)
                 .appFont(size: 11)
                 .foregroundStyle(InkPaper.secondaryStyle)
@@ -1166,6 +1172,12 @@ if let onToggleDisplayMode {
                     .foregroundStyle(InkPaper.ink)
                     .lineLimit(1)
                     .padding(.top, 3)
+                if !item.author.isEmpty {
+                    Text(item.author)
+                        .appFont(size: 12)
+                        .foregroundStyle(InkPaper.inkSecondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 6)
                 Text(item.progressText)
                     .appFont(size: 15)
@@ -1249,6 +1261,12 @@ if let onToggleDisplayMode {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .padding(.top, 3)
+                if !item.author.isEmpty {
+                    Text(item.author)
+                        .appFont(size: 12)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 6)
                 Text(item.progressText)
                     .appFont(size: 15)

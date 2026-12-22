@@ -286,6 +286,12 @@ struct LocalBookshelfSection: View {
                 .appFont(size: 14, weight: ShelfCoverAppearanceKind.active.titleWeight)
                 .foregroundStyle(InkPaper.primaryStyle)
                 .lineLimit(1)
+            if !book.author.isEmpty {
+                Text(book.author)
+                    .appFont(size: 11)
+                    .foregroundStyle(InkPaper.secondaryStyle)
+                    .lineLimit(1)
+            }
             Text(book.lastReadAt == nil ? String(localized: "未读") : progressText(book))
                 .appFont(size: 11)
                 .foregroundStyle(InkPaper.secondaryStyle)

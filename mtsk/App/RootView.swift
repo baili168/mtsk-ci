@@ -1966,6 +1966,7 @@ struct RootView: View {
                         container.logger.log("local publication import failed: \(error.localizedDescription)", category: "storage", level: .error)
                         let message = "\(file.url.lastPathComponent)：\(error.localizedDescription)"
                         localBookLibrary.errorMessage = [localBookLibrary.errorMessage, message].compactMap { $0 }.joined(separator: "\n")
+                        appState.showToast(message)
                     }
                 }
                 if file.didAccess { file.url.stopAccessingSecurityScopedResource() }

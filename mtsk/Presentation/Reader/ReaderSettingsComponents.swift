@@ -66,6 +66,7 @@ struct ReaderQuickSettingsPanel: View {
     let onOpenFontSettings: () -> Void
     let onOpenMoreSettings: () -> Void
     let onBrightnessChange: (Double) -> Void
+    var showsThemeStrip = true
 
     @ViewBuilder
     var body: some View {
@@ -92,11 +93,13 @@ struct ReaderQuickSettingsPanel: View {
                     onCommit: { lineSpacing.wrappedValue = $0 }, onEditingChanged: { _ in })
             }
 
-            ReaderSettingsThemeStrip(
-                choices: themeChoices,
-                selectedTheme: selectedTheme,
-                onSelect: onThemeSelect
-            )
+            if showsThemeStrip {
+                ReaderSettingsThemeStrip(
+                    choices: themeChoices,
+                    selectedTheme: selectedTheme,
+                    onSelect: onThemeSelect
+                )
+            }
 
             HStack(spacing: 10) {
                 inkPill("字体样式", action: onOpenFontSettings)
@@ -163,11 +166,13 @@ struct ReaderQuickSettingsPanel: View {
 
             ReaderSettingsDivider()
 
-            ReaderSettingsThemeStrip(
-                choices: themeChoices,
-                selectedTheme: selectedTheme,
-                onSelect: onThemeSelect
-            )
+            if showsThemeStrip {
+                ReaderSettingsThemeStrip(
+                    choices: themeChoices,
+                    selectedTheme: selectedTheme,
+                    onSelect: onThemeSelect
+                )
+            }
             .padding(.vertical, 14)
 
             ReaderSettingsDivider()
