@@ -105,7 +105,9 @@ struct LocalBook: Codable, Identifiable, Equatable, Sendable {
 
     static let epubType = UTType(importedAs: "org.idpf.epub-container", conformingTo: .data)
     static var importTypes: [UTType] {
-        [.pdf, UTType(filenameExtension: "epub") ?? epubType, .plainText]
+        // Keep broad file types here: third-party providers often report EPUB
+        // with a provider-specific UTI, so a restrictive picker hides it.
+        [.pdf, UTType(filenameExtension: "epub") ?? epubType, .plainText, .data]
     }
 
     var originalEPUBPreferenceKey: String { "local.epub.original.\(id)" }
