@@ -191,7 +191,9 @@ struct LocalBookshelfSection: View {
         .onChangeCompat(of: requestedOpenBookID) { id in
             guard let id else { return }
             requestedOpenBookID = nil
-            if !isEditing, let book = displayedBooks.first(where: { $0.id == id }) { open(book) }
+            // The masthead hides its book from displayedBooks, but still opens
+            // it through this binding.
+            if !isEditing, let book = library.books.first(where: { $0.id == id }) { open(book) }
         }
         .onChangeCompat(of: presentsOverlay) { isShowingOverlay = $0 }
         .onAppear { isShowingOverlay = presentsOverlay }

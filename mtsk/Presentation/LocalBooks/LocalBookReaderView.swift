@@ -1115,7 +1115,7 @@ struct LocalBookReaderView: View {
         switch target {
         case .contents: EmptyView()
         case .settings:
-            settingsAction("主题") { open(.theme) }
+            settingsThemeRow
             ReaderSettingsDivider()
             if book.format == .pdf {
                 VStack(spacing: 0) {
@@ -1311,13 +1311,29 @@ struct LocalBookReaderView: View {
                 .padding(.horizontal, AppSpacing.large).frame(minHeight: 48).contentShape(Rectangle())
         }.buttonStyle(.plain).overlay(alignment: .bottom) { ReaderSettingsDivider() }
     }
+
+    private var settingsThemeRow: some View {
+        Button { open(.theme) } label: {
+            HStack(spacing: 8) {
+                Text("主题")
+                Spacer()
+                Text(theme.title)
+                    .foregroundStyle(ReadingChromeStyle.iconTint.opacity(0.6))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ReadingChromeStyle.iconTint.opacity(0.5))
+            }
+            .appChromeFont(size: 15)
+            .foregroundStyle(ReadingChromeStyle.iconTint)
+            .padding(.horizontal, AppSpacing.large)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) { ReaderSettingsDivider() }
+    }
     private var catalog: some View {
         VStack(spacing: 0) {
-        if book.format == .txt {
-            HStack { Spacer(); Button("重新识别目录", action: openChapterEditor).padding(.horizontal, 16).frame(minHeight: 44) }
-                .background(ReaderSettingsStyle.panelBackground)
-                .accessibilityIdentifier("local.catalog.edit.panel")
-        }
         CatalogPageView(bookTitle: book.title, chapters: catalogChapters,
             currentChapterID: CatalogReadingPosition.chapterID(
                 visibleChapterID: currentCatalogChapterID, bookID: LocalBookReadAloudSource.bookID(for: book),
