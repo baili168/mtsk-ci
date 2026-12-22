@@ -339,12 +339,9 @@ final class LocalBackupController: ObservableObject {
             try Task.checkCancellation()
             guard book.id.count == 64, book.id.allSatisfy({ "0123456789abcdef".contains($0) }), book.pendingArchiveRestore != true,
                   book.chapterIndex >= 0, book.progression.isFinite, (0...1).contains(book.progression) else { throw ICloudBackupError.invalid }
-            // LocalBook resource paths are relative to the book directory;
-            // using its contents/ subfolder as the base falsely rejects paths
-            // that contain a contents/ prefix or a normalized parent segment.
-            let bookRoot = staging.appendingPathComponent("books/\(book.id)", isDirectory: true)
-            for chapter in book.chapters + book.navigation { _ = try LocalBookFiles.resource(chapter.path, in: bookRoot) }
-            if let path = book.lastResourcePath { _ = try LocalBookFiles.resource(path, in: bookRoot) }
+            // Chapter paths in the manifest are historical metadata: restore
+            // re-imports the original and rebuilds chapters. Do not reject a
+            // backup because an old catalog path is no longer present.
             if let path = book.coverPath { _ = try LocalBookFiles.resource(path, in: staging.appendingPathComponent("books/\(book.id)")) }
             let original = "books/\(book.id)/\(LocalBookArchive.originalName(book))"
             let digest = try ICloudBackupPackage.digest(staging.appendingPathComponent(original), limit: Int64(LocalBook.maximumImportBytes))
