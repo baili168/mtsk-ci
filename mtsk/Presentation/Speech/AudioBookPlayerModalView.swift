@@ -75,7 +75,7 @@ struct AudioBookPlayerModalView: View {
                         session: sessionStore,
                         onShowTimer: { isShowingTimerDialog = true },
                         onShowDirectory: { isShowingDirectory = true },
-                        onShowSettings: { isShowingSettings = true }
+                        onShowSettings: { openListeningSetup() }
                     )
                     .padding(.horizontal, AppSpacing.large)
                 }
@@ -101,12 +101,12 @@ struct AudioBookPlayerModalView: View {
         .confirmationDialog("定时停止朗读", isPresented: $isShowingTimerDialog, titleVisibility: .visible) {
             sleepTimerDialogButtons
         }
-        .sheet(isPresented: $isShowingSettings) {
+        .sheet(isPresented: $isShowingSettings, onDismiss: { isShowingSettings = false }) {
             CompatibleNavigationRoot {
                 TTSConfigSettingsView()
             }
         }
-        .sheet(isPresented: $isShowingDirectory) {
+        .sheet(isPresented: $isShowingDirectory, onDismiss: { isShowingDirectory = false }) {
             AudiobookChapterDirectorySheet(session: sessionStore, isPresented: $isShowingDirectory)
         }
         .listeningSetup($listeningRequest)
@@ -214,6 +214,11 @@ struct AudioBookPlayerModalView: View {
                 isShowingTimerDialog = true
             } label: {
                 Label(timerMenuTitle, systemImage: "moon.zzz")
+            }
+            Button {
+                isShowingSettings = true
+            } label: {
+                Label("语音服务设置", systemImage: "gearshape")
             }
             Divider()
             Button(role: .destructive) {
