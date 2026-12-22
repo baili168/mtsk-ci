@@ -75,7 +75,7 @@ struct AudioBookPlayerModalView: View {
                         session: sessionStore,
                         onShowTimer: { isShowingTimerDialog = true },
                         onShowDirectory: { isShowingDirectory = true },
-                        onShowSettings: { openListeningSetup() }
+                        onShowSettings: { isShowingSettings = true }
                     )
                     .padding(.horizontal, AppSpacing.large)
                 }
@@ -216,9 +216,9 @@ struct AudioBookPlayerModalView: View {
                 Label(timerMenuTitle, systemImage: "moon.zzz")
             }
             Button {
-                isShowingSettings = true
+                openListeningSetup()
             } label: {
-                Label("语音服务设置", systemImage: "gearshape")
+                Label("听书设置（单人 / 多人）", systemImage: "person.2")
             }
             Divider()
             Button(role: .destructive) {
