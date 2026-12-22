@@ -93,6 +93,9 @@ final class TTSProfileStore: ObservableObject {
                 .defaultOpenAI
             ]
         }
+        // The upstream "official model" uses an account that does not belong to
+        // this build. Never restore or offer it.
+        loaded.removeAll { $0.isOfficial }
         if !defaults.bool(forKey: Key.systemVoiceMigrated),
            let voice = defaults.string(forKey: Key.legacySystemVoice), !voice.isEmpty,
            let index = loaded.firstIndex(where: { $0.kind == .system }),
@@ -103,7 +106,6 @@ final class TTSProfileStore: ObservableObject {
         if !loaded.contains(where: { $0.kind == .system }), loaded.contains(where: { !$0.kind.isAvailableInBuild }) {
             loaded.insert(.defaultSystem, at: 0)
         }
-        Self.installOfficialProfile(into: &loaded)
         self.profiles = loaded
 
         if let savedIDString = defaults.string(forKey: Key.activeProfileID),
@@ -130,16 +132,6 @@ final class TTSProfileStore: ObservableObject {
         saveProfilesToDisk()
         defaults.set(true, forKey: Key.systemVoiceMigrated)
         syncActiveProfileToSession()
-    }
-
-    private static func installOfficialProfile(into profiles: inout [TTSProviderProfile]) {
-        var official = OfficialTTSConfig.profile
-        if let existing = profiles.first(where: { $0.isOfficial }) {
-            official.voice = existing.voice
-            official.synthesisOptions.speed = existing.synthesisOptions.speed
-        }
-        profiles.removeAll { $0.isOfficial }
-        profiles.insert(official, at: min(1, profiles.count))
     }
 
     func selectProfile(_ profile: TTSProviderProfile) {

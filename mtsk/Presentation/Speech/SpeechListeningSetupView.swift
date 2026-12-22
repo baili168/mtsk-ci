@@ -172,7 +172,7 @@ struct SpeechListeningSetupView: View {
         _requestedMode = State(initialValue: requestedMode)
         let mode: SpeechListeningMode = SpeechAccessPolicy.allowsMultiRole() ? requestedMode : .single
         let allowsCustom = SpeechAccessPolicy.allowsCustomThirdPartyTTS()
-        _recognition = State(initialValue: saved.recognitionSource ?? .official)
+        _recognition = State(initialValue: saved.recognitionSource == .official ? .local : (saved.recognitionSource ?? .local))
         let selected = mode == .single ? saved.singleProfileID : saved.castProfileID
         let savedProfile = selected.flatMap { id in TTSProfileStore.shared.profiles.first { $0.id == id && $0.isEnabled } }
         let usableSavedID = savedProfile.flatMap { profile -> UUID? in
@@ -180,9 +180,7 @@ struct SpeechListeningSetupView: View {
             if profile.accessTier == .customThirdParty && !allowsCustom { return nil }
             return profile.id
         }
-        let defaultID = allowsCustom
-            ? (mode == .multiple ? TTSProviderProfile.defaultSystem.id : OfficialTTSConfig.profileID)
-            : TTSProviderProfile.defaultSystem.id
+        let defaultID = TTSProviderProfile.defaultSystem.id
         #if DEBUG
         _profileID = State(initialValue: SpeechListeningQuickStart.usesOfflineSetup ? TTSProviderProfile.defaultSystem.id : (usableSavedID ?? defaultID))
         #else
@@ -735,7 +733,6 @@ struct SpeechListeningSetupView: View {
         card {
             menuRow("识别方式", value: recognitionTitle, identifier: "listening.recognizer") {
                 Picker("识别方式", selection: $recognition) {
-                    Text("官方 AI").tag(SpeechBookRecognition.official)
                     Text("本地识别").tag(SpeechBookRecognition.local)
                     Text("自定义大模型").tag(SpeechBookRecognition.custom)
                 }
@@ -866,7 +863,7 @@ struct SpeechListeningSetupView: View {
                     }
                 } label: {
                     HStack(spacing: AppSpacing.small) {
-                        Text("非 Pro 版本仅支持 iOS 系统语音及官方模型试听")
+                        Text("非 Pro 版本仅支持 iOS 系统语音及已配置的自定义语音")
                             .appFont(size: 13)
                             .foregroundStyle(InkPaper.secondaryText)
                             .multilineTextAlignment(.leading)

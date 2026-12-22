@@ -225,13 +225,7 @@ struct TTSConfigSettingsView: View {
 
     @ViewBuilder
     private var modelSelectionSection: some View {
-        let officialSubtitle = SpeechAccessPolicy.hasUnlimitedOfficialListening()
-            ? String(localized: "角色识别与语音合成")
-            : String(localized: "每日试听 30 分钟 · \(officialQuota.remainingSummaryText())")
         Section(header: Text("语音模型"), footer: Text("修改语音模型和播放设置后，点右上角「保存」生效。")) {
-            modelRow(title: "官方模型", subtitle: officialSubtitle, icon: "waveform",
-                     isSelected: draftOfficial, locked: false) { draftOfficial = true }
-                .accessibilityIdentifier("tts.official.select")
             modelRow(
                 title: "自定义小米 MiMo",
                 subtitle: "拟真 AI 语音 · 支持官方音色 (BYOK)",
