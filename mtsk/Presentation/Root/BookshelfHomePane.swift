@@ -175,21 +175,28 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     }
 
     private var mastheadLocalBook: LocalBook? {
-        guard !isEditing else { return nil }
+        guard ShelfCoverAppearanceKind.active.headerStyle == .masthead, !isEditing else { return nil }
         return filteredLocalBooks.max {
             ($0.lastReadAt ?? $0.importedAt) < ($1.lastReadAt ?? $1.importedAt)
         }
     }
 
     private func shouldShowLocalHero(_ local: LocalBook) -> Bool {
-        // Keep the online masthead behavior untouched when an online hero
-        // exists. Local hero is only used on shelves with no online hero.
-        mastheadHeroBook == nil
+        guard let online = mastheadHeroBook else { return true }
+        return (local.lastReadAt ?? local.importedAt) > online.updatedAt
+    }
+
+    private func localHeroSubtitle(_ local: LocalBook) -> String {
+        let title = local.chapters.indices.contains(local.chapterIndex)
+            ? local.chapters[local.chapterIndex].title : String(localized: "本地书籍")
+        let remaining = max(0, local.chapters.count - local.chapterIndex - 1)
+        return "\(title) · 剩\(remaining)章"
     }
 
     /// Rows below the hero, without repeating the hero book itself.
     private var browseBooks: [BookshelfItemViewData] {
-        guard let hero = mastheadHeroBook else { return filteredBooks }
+        guard let hero = mastheadHeroBook,
+              !(mastheadLocalBook.map(shouldShowLocalHero) ?? false) else { return filteredBooks }
         return filteredBooks.filter { $0.bookID != hero.bookID }
     }
 
@@ -233,6 +240,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                             isShowingOverlay: $showsLocalShelfOverlay,
                             selectedShelf: selectedShelf,
                             customGroups: customGroups,
+                            hiddenBookID: mastheadLocalBook.flatMap { shouldShowLocalHero($0) ? $0.id : nil },
                             onToast: onToast,
                             onCreateGroupAndMove: onCreateGroupAndMoveLocal,
                             selectedBookIDs: selectedLocalBookIDs,
@@ -543,8 +551,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                             title: local.title,
                             author: local.author.isEmpty ? nil : local.author,
                             kicker: String(localized: "继续阅读"),
-                            subtitle: local.chapters.indices.contains(local.chapterIndex)
-                                ? local.chapters[local.chapterIndex].title : String(localized: "本地书籍"),
+                            subtitle: localHeroSubtitle(local),
                             progress: local.storedWholeBookProgress,
                             buttonTitle: String(localized: "接着读")
                         )

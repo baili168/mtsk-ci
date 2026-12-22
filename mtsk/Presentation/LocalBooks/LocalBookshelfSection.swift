@@ -11,6 +11,8 @@ struct LocalBookshelfSection: View {
     @Binding var isShowingOverlay: Bool
     var selectedShelf: BookshelfShelfSelection = .primary
     var customGroups: [BookshelfCustomGroup] = []
+    /// The masthead already renders this local book; do not duplicate its row below.
+    var hiddenBookID: String? = nil
     var onToast: ((String) -> Void)? = nil
     var onCreateGroupAndMove: ((String) -> Void)? = nil
     let selectedBookIDs: Set<String>
@@ -77,8 +79,13 @@ struct LocalBookshelfSection: View {
 
     private var displayedBooks: [LocalBook] {
         let validGroupIDs = Set(customGroups.map(\.id))
-        let books = library.books.filter { $0.matchesShelf(selectedShelf, validGroupIDs: validGroupIDs) }
-        return BookshelfPinStore.applying(pinnedBookIDs, to: books) { "local:\($0.id)" }
+        let books = library.books.filter {
+            $0.matchesShelf(selectedShelf, validGroupIDs: validGroupIDs) && $0.id != hiddenBookID
+        }
+        let ordered = books.sorted {
+            ($0.lastReadAt ?? $0.importedAt) > ($1.lastReadAt ?? $1.importedAt)
+        }
+        return BookshelfPinStore.applying(pinnedBookIDs, to: ordered) { "local:\($0.id)" }
     }
 
     private var presentsOverlay: Bool {
@@ -314,13 +321,15 @@ struct LocalBookshelfSection: View {
         if AppSkinLayout.active.localShelf.isInk, book.lastReadAt == nil {
             HStack(spacing: 6) {
                 InkChip(text: "未读", emphasized: true)
-                Text("离线可读")
+                Text(book.chapters.isEmpty ? "离线可读" : "共 \(book.chapters.count) 章 · 离线可读")
                     .appFont(size: 15)
                     .foregroundStyle(InkPaper.inkSecondary)
                     .lineLimit(1)
             }
         } else {
-            Text(book.lastReadAt == nil ? "未读 · 离线可读" : progressText(book))
+            Text(book.lastReadAt == nil
+                ? (book.chapters.isEmpty ? "未读 · 离线可读" : "未读 · 共 \(book.chapters.count) 章 · 离线可读")
+                : progressText(book))
                 .appFont(size: 15)
                 .foregroundStyle(InkPaper.secondaryStyle)
                 .lineLimit(1)
@@ -328,10 +337,14 @@ struct LocalBookshelfSection: View {
     }
 
     private func progressText(_ book: LocalBook) -> String {
-        if book.format == .pdf { return "读到第 \(book.chapterIndex + 1) 页 · PDF" }
+        if book.format == .pdf {
+            let remaining = max(0, book.chapters.count - book.chapterIndex - 1)
+            return "读到第 \(book.chapterIndex + 1) 页 · PDF · 剩\(remaining)页"
+        }
         let title = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : "继续阅读"
         let percent = Int((book.storedWholeBookProgress * 100).rounded())
-        return "\(title) · \(percent)%"
+        let remaining = max(0, book.chapters.count - book.chapterIndex - 1)
+        return "\(title) · \(percent)% · 剩\(remaining)章"
     }
 
     private func move(_ book: LocalBook, to groupID: String?) {
