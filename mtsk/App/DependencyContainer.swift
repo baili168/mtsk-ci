@@ -98,7 +98,8 @@ final class DependencyContainer: ObservableObject {
         fetchSearchHistoryUseCase: fetchSearchHistoryUseCase, saveSearchHistoryUseCase: saveSearchHistoryUseCase,
         fetchBookDetailUseCase: fetchBookDetailUseCase, fetchChapterListUseCase: fetchChapterListUseCase,
         fetchChapterContentUseCase: fetchChapterContentUseCase, appLogger: logger,
-        bookDataStore: backupBookDataStore, premiumGate: premiumGate
+        bookDataStore: backupBookDataStore, premiumGate: premiumGate,
+        skinStore: skinStore
     )
     lazy var iCloudBackupController: ICloudBackupController = {
         ICloudBackupController(library: localBookLibrary, gate: premiumGate, makeViewModel: { [unowned self] in self.meViewModel })

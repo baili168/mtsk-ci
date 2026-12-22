@@ -499,6 +499,7 @@ enum BackupConstants {
         "reader.theme.index": .int,
         "reader.theme.previousIndex": .int,
         "reader.theme.preferredNightIndex": .int,
+        "app.theme": .string,
         "tr_turnPageType": .int,
         "reader.layout.presetID": .string,
         "reader.layout.topMargin": .double,
@@ -955,6 +956,7 @@ final class MeViewModel: ObservableObject {
     private let imageCaches: ImageCacheMaintenance?
     private let speechCache: TTSAudioCache
     private let premiumGate: PremiumGate?
+    private let skinStore: AppSkinStore?
     private var shouldCancelBookshelfBatchExport = false
     private var bookshelfExportBookTask: Task<ReaderExportDocument, Error>?
 
@@ -973,7 +975,8 @@ final class MeViewModel: ObservableObject {
         bookDataStore: BackupBookDataStore? = nil,
         imageCaches: ImageCacheMaintenance? = nil,
         premiumGate: PremiumGate? = nil,
-        speechCache: TTSAudioCache = .shared
+        speechCache: TTSAudioCache = .shared,
+        skinStore: AppSkinStore? = nil
     ) {
         self.sourceRepository = sourceRepository
         self.cacheRepository = cacheRepository
@@ -990,6 +993,7 @@ final class MeViewModel: ObservableObject {
         self.imageCaches = imageCaches
         self.premiumGate = premiumGate
         self.speechCache = speechCache
+        self.skinStore = skinStore
     }
 
     func loadSummary() async {
@@ -2201,6 +2205,13 @@ final class MeViewModel: ObservableObject {
                     userDefaults.set(value, forKey: item.key)
                 }
             }
+        }
+        if let themeID = userDefaults.string(forKey: AppSkinStore.themeDefaultsKey) {
+            try? skinStore?.apply(themeID: themeID)
+        } else if (13...19).contains(userDefaults.integer(forKey: "reader.theme.index")) {
+            // Older full backups did not contain app.theme. The dengxia paper
+            // indexes (13...19) are a safe fallback for that legacy format.
+            try? skinStore?.apply(themeID: AppTheme.dengxiaID)
         }
     }
 }
