@@ -342,15 +342,15 @@ final class LocalBackupController: ObservableObject {
             // Chapter paths in the manifest are historical metadata: restore
             // re-imports the original and rebuilds chapters. Do not reject a
             // backup because an old catalog path is no longer present.
-            if let path = book.coverPath { _ = try LocalBookFiles.resource(path, in: staging.appendingPathComponent("books/\(book.id)")) }
             let original = "books/\(book.id)/\(LocalBookArchive.originalName(book))"
             let digest = try ICloudBackupPackage.digest(staging.appendingPathComponent(original), limit: Int64(LocalBook.maximumImportBytes))
             guard digest.bytes > 0, digest.sha256 == book.id else { throw ICloudBackupError.invalid }
             files.insert(original)
             if let cover = book.customCoverPath {
-                _ = try LocalBookFiles.resource(cover, in: staging.appendingPathComponent("books/\(book.id)"))
                 let filename = (cover as NSString).lastPathComponent
-                guard !filename.isEmpty, filename != ".", filename != ".." else { throw ICloudBackupError.invalid }
+                guard !filename.isEmpty, filename != ".", filename != "..",
+                      !cover.hasPrefix("/"), !cover.contains("\\"),
+                      !cover.split(separator: "/").contains("..") else { throw ICloudBackupError.invalid }
                 let path = "books/\(book.id)/cover/\(filename)"
                 guard try ICloudBackupPackage.regularFileSize(staging.appendingPathComponent(path)) <= 20 * 1024 * 1024 else { throw ICloudBackupError.invalid }
                 files.insert(path)
