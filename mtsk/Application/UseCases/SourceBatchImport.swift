@@ -114,9 +114,12 @@ struct SourceBatchImport {
                 try Task.checkCancellation()
                 if case .refresh(let feed) = input.subscription {
                     preview = try await importer.previewImport(decodedJSON: json, refreshing: feed)
-                    // Refresh previews stay scoped to rows owned by this feed.
-                    // Unrelated local rows must not be auto-added by a refresh.
-                    let eligible = preview.items.filter { feed.includes($0) }
+                    // Full-feed refresh must include the feed's existing members
+                    // and newly introduced rows, so additions are reviewable.
+                    // Single-row bound refreshes stay scoped to that row.
+                    let eligible = preview.items.filter {
+                        feed.includes($0) || (!feed.isMemberScoped && $0.status == .new)
+                    }
                     // Two remote rows resolving to one local alias have no deterministic winner.
                     let counts = Dictionary(grouping: eligible, by: \.alias)
                     let owned = eligible.filter { counts[$0.alias]?.count == 1 }
