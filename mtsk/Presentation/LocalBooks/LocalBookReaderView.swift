@@ -650,13 +650,13 @@ struct LocalBookReaderView: View {
                 .truncationMode(.tail)
                 .layoutPriority(0)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let toolbarMedia {
-                Button { openToolbarMedia(toolbarMedia) } label: {
-                    Text(book.format == .pdf ? "查看原页" : "查看图片")
-                        .appChromeFont(size: 14).padding(.horizontal, 8).frame(minHeight: 44)
-                }
-                .accessibilityIdentifier(book.format == .pdf ? "local.reader.pdf.open" : "local.reader.image.open")
+            Button { toggleBookmark() } label: {
+                Image(isBookmarked ? "target_shoucang_hl" : "target_shoucang")
+                    .resizable().scaledToFit().frame(width: 30, height: 30).frame(width: 44, height: 44)
             }
+            .layoutPriority(1)
+            .accessibilityLabel(isBookmarked ? "取消书签" : "添加书签")
+            .accessibilityIdentifier("local.reader.bookmark")
             Button { open(.more) } label: {
                 Image("target_more").resizable().scaledToFit().frame(width: 30, height: 30).frame(width: 44, height: 44)
             }
@@ -721,24 +721,10 @@ struct LocalBookReaderView: View {
         }
     }
 
-    /// The shared four-slot layout plus the local-book bookmark toggle that
-    /// fixes added: bookmark must stay one tap away while reading.
     private var localBottomToolbarItems: [ReaderBottomToolbar.Item] {
-        var items = ReaderBottomToolbarStandardLayout.local
-            .filter { $0 != .more }
+        ReaderBottomToolbarStandardLayout.local
+            .filter { $0 == .catalog || $0 == .settings }
             .map { localToolbarItem(for: $0) }
-        items.insert(
-            ReaderBottomToolbar.Item(
-                id: "bookmark",
-                title: "书签",
-                assetName: isBookmarked ? "target_shoucang_hl" : "target_shoucang",
-                selectedAssetName: "target_shoucang_hl",
-                isSelected: isBookmarked,
-                action: { toggleBookmark() }
-            ),
-            at: 1
-        )
-        return items
     }
 
     private func closePanel() {
@@ -1129,6 +1115,8 @@ struct LocalBookReaderView: View {
         switch target {
         case .contents: EmptyView()
         case .settings:
+            settingsAction("主题") { open(.theme) }
+            ReaderSettingsDivider()
             if book.format == .pdf {
                 VStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1243,10 +1231,15 @@ struct LocalBookReaderView: View {
                     setBars(false)
                 }
                 .accessibilityIdentifier("local.reader.more.refresh")
-                ReaderToolbarActionButton(title: "目录", systemImage: "list.bullet") { open(.contents) }
-                    .accessibilityIdentifier("local.reader.more.catalog")
+                if let toolbarMedia {
+                    ReaderToolbarActionButton(title: book.format == .pdf ? "查看原页" : "查看图片",
+                                              systemImage: "photo") {
+                        openToolbarMedia(toolbarMedia)
+                    }
+                }
                 ReaderToolbarActionButton(title: usesOriginalEPUB ? "简洁阅读" : "原书", systemImage: "doc.text", action: openOriginal)
                     .accessibilityIdentifier("local.reader.original")
+                ReaderToolbarActionButton(title: "阅读设置", systemImage: "slider.horizontal.3") { open(.settings) }
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 8)
@@ -1274,12 +1267,6 @@ struct LocalBookReaderView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
 
-            ReaderSettingsDivider()
-            if book.format != .pdf && !usesOriginalEPUB {
-                ReaderToolbarTextButton(title: "字体排版", isSelected: false) { open(.layout) }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 6)
-            }
         }
         .background(ReaderSettingsStyle.panelBackground)
     }
