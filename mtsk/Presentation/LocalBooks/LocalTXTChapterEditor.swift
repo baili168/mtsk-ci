@@ -70,17 +70,23 @@ struct LocalTXTChapterEditor: View {
             .task { await loadPreview() }
             .interactiveDismissDisabled(busy)
         }
-        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json, .plainText]) { result in
-            do {
-                let url = try result.get()
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      size <= ReaderFilterURLImporter.maxPayloadBytes else {
-                    throw LocalBookImportError.invalid("规则文件过大或无法读取。")
-                }
-                importedRules = try LocalTXTChapterRuleImport.decode(Data(contentsOf: url))
-            } catch { self.error = error.localizedDescription }
+        .sheet(isPresented: $isImporting) {
+            LocalDocumentImportPicker(
+                allowedContentTypes: [.json, .plainText],
+                allowsMultipleSelection: false,
+                asCopy: true,
+                onPick: { result in
+                    isImporting = false
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        importRuleFile(url)
+                    case .failure(let error):
+                        self.error = error.localizedDescription
+                    }
+                },
+                onCancel: { isImporting = false }
+            )
         }
         .sheet(item: $importedRules) { rules in
             CompatibleNavigationRoot {
@@ -114,6 +120,18 @@ struct LocalTXTChapterEditor: View {
     private func selectRule(pattern: String, replacement: String = "") {
         self.pattern = pattern
         self.replacement = replacement
+    }
+
+    private func importRuleFile(_ url: URL) {
+        do {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= ReaderFilterURLImporter.maxPayloadBytes else {
+                throw LocalBookImportError.invalid("规则文件过大或无法读取。")
+            }
+            importedRules = try LocalTXTChapterRuleImport.decode(Data(contentsOf: url))
+        } catch { self.error = error.localizedDescription }
     }
 
     private func loadPreview() async {
@@ -254,16 +272,28 @@ struct LocalBookSettingsView: View {
         .disabled(busy)
         .navigationTitle("本地书设置")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .plainText]) { result in
-            do {
-                let url = try result.get()
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let data = try Data(contentsOf: url)
-                try loadRules(data)
-            } catch {
-                message = error.localizedDescription
-            }
+        .sheet(isPresented: $showingImporter) {
+            LocalDocumentImportPicker(
+                allowedContentTypes: [.json, .plainText],
+                allowsMultipleSelection: false,
+                asCopy: true,
+                onPick: { result in
+                    showingImporter = false
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        do {
+                            let data = try Data(contentsOf: url)
+                            try loadRules(data)
+                        } catch {
+                            message = error.localizedDescription
+                        }
+                    case .failure(let error):
+                        message = error.localizedDescription
+                    }
+                },
+                onCancel: { showingImporter = false }
+            )
         }
         .alert("重新识别所有 TXT？", isPresented: $showApplyAll) {
             Button("取消", role: .cancel) {}
@@ -272,6 +302,10 @@ struct LocalBookSettingsView: View {
             Text("会重建所有 TXT 的目录，并重置这些书的听书章节进度。阅读位置会尽量保留。")
         }
         .task {
+            if rules.isEmpty, let saved = LocalTXTChapterDefaults.importedRulesData,
+               let imported = try? LocalTXTChapterRuleImport.decode(saved) {
+                rules = imported.rules
+            }
             guard !didLoadInitialRule, let initialRuleURL else { return }
             didLoadInitialRule = true
             do { try loadRules(Data(contentsOf: initialRuleURL)) }
@@ -302,6 +336,7 @@ struct LocalBookSettingsView: View {
             throw LocalBookImportError.invalid("规则文件过大。")
         }
         let imported = try LocalTXTChapterRuleImport.decode(data)
+        LocalTXTChapterDefaults.saveImportedRules(data)
         rules = imported.rules
         message = imported.skippedCount > 0
             ? "已读取 \(imported.rules.count) 条规则，跳过 \(imported.skippedCount) 条停用或无效规则。"

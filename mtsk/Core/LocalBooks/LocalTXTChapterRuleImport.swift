@@ -54,6 +54,7 @@ struct LocalTXTChapterDefaultRule: Codable, Equatable {
 
 enum LocalTXTChapterDefaults {
     private static let key = "local.txt.defaultChapterRule"
+    static let importedRulesKey = "local.txt.importedChapterRules"
     static let receivedSharedFileNotification = Notification.Name("LocalTXTChapterRuleImport.receivedSharedFile")
 
     static var current: LocalTXTChapterDefaultRule? {
@@ -68,5 +69,13 @@ enum LocalTXTChapterDefaults {
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    static func saveImportedRules(_ data: Data) {
+        UserDefaults.standard.set(data, forKey: importedRulesKey)
+    }
+
+    static var importedRulesData: Data? {
+        UserDefaults.standard.data(forKey: importedRulesKey)
     }
 }
