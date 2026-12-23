@@ -7,7 +7,8 @@ final class ReaderIssueCatalogTests: XCTestCase {
         ChapterItem(sourceID: "catalog-offline", title: "第\(index + 1)章", url: "https://fixture.invalid/chapter/\(index)", index: index)
     }
 
-    private func reader(seed: [ChapterItem], loader: @escaping ReaderChapterListLoader) async throws
+    private func reader(seed: [ChapterItem], loader: @escaping ReaderChapterListLoader,
+                        resultLoader: ReaderChapterListResultLoader? = nil) async throws
         -> (ReaderStore, DeniedRunner, SQLiteProgressRepository) {
         let name = "catalog-issue-\(UUID()).sqlite"
         let root = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
@@ -27,6 +28,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
         let store = ReaderStore(bookID: "catalog-offline::https://fixture.invalid/book", bookTitle: "离线目录",
             chapterListURL: "https://fixture.invalid/toc", chapter: chapters[1], chapters: seed,
             chapterListLoader: loader,
+            chapterListResultLoader: resultLoader,
             searchBooksUseCase: SearchBooksUseCase(environment: .current, sourceRepository: sources, runner: runner,
                 deduplicator: SearchResultDeduplicator()),
             fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: sources, runner: runner),
@@ -124,6 +126,115 @@ final class ReaderIssueCatalogTests: XCTestCase {
         let legacyData = try JSONSerialization.data(withJSONObject: object)
         let decoded = try decoder.decode(ChapterListCacheEntry.self, from: legacyData)
         XCTAssertEqual(decoded.catalogState, .complete)
+        let truncated = ChapterListCacheEntry(sourceID: "source", chapterListURL: "https://fixture.invalid/toc",
+            chapters: chapters, fetchedAt: Date(), tocHtml: nil, catalogState: .truncated)
+        XCTAssertFalse(truncated.isUsableCompleteCatalog)
+    }
+
+    func testPageBudgetsMarkRootAndVolumeTruncationAndBoundOpeningHead() {
+        for maxPage in [1, 1_000, 3_000, 10_000] {
+            XCTAssertTrue(ChapterListPageBudget.reachedMaxPage(page: maxPage, maxPages: maxPage, hasNextPage: true),
+                          "root and volume must report truncation at configured maxPage=\(maxPage)")
+            XCTAssertFalse(ChapterListPageBudget.reachedMaxPage(page: maxPage - 1, maxPages: maxPage, hasNextPage: true))
+        }
+        XCTAssertFalse(ChapterListPageBudget.reachedMaxPage(page: 3000, maxPages: 3000, hasNextPage: false))
+        XCTAssertTrue(ChapterListPageBudget.reachedHeadLimit(totalChapters: 12, headLimit: 12))
+        XCTAssertFalse(ChapterListPageBudget.reachedHeadLimit(totalChapters: 11, headLimit: 12))
+        XCTAssertNil(FetchChapterListUseCase.openingHeadLimit(for: nil))
+        let target = ReaderCatalogSessionStore.Target(chapterURL: nil, chapterIndex: 500, followingCount: 2)
+        XCTAssertEqual(FetchChapterListUseCase.openingHeadLimit(for: target), 64,
+                       "opening head is capped for a distant progress target")
+    }
+
+    func testReaderTailFetchesMoreAndUsesRelocatedCurrentChapter() async throws {
+        var calls = 0
+        let (store, runner, _) = try await reader(seed: [chapters[1]], loader: { _, _ in [chapters[1]] },
+            resultLoader: { _, _, target in
+                calls += 1
+                if calls == 1 {
+                    if target == nil { XCTFail("reader opening must pass an explicit target") }
+                    XCTAssertEqual(FetchChapterListUseCase.openingHeadLimit(for: target), 12,
+                                   "main reader opening must propagate its prefix head limit")
+                }
+                if calls == 1 {
+                    return ReaderChapterListLoadResult(chapters: [self.chapters[1]], report: SourceRunReport(
+                        sourceID: "catalog-offline", sourceName: "catalog-offline", actionID: "chapterList",
+                        success: true, runtimeEngine: "test", requestURL: nil, message: "partial=max-page", elapsedMs: 1))
+                }
+                let inserted = ChapterItem(sourceID: "catalog-offline", title: "序章", url: "https://fixture.invalid/chapter/intro", index: 0)
+                let expanded = [inserted, self.chapters[1], self.chapters[2]]
+                return ReaderChapterListLoadResult(chapters: expanded, report: SourceRunReport(
+                    sourceID: "catalog-offline", sourceName: "catalog-offline", actionID: "chapterList",
+                    success: true, runtimeEngine: "test", requestURL: nil, message: "complete", elapsedMs: 1))
+            })
+        let browsed = await store.browseCatalog(forceRefresh: false)
+        XCTAssertTrue(browsed)
+        XCTAssertEqual(store.catalogState, .truncated)
+        _ = await store.goToNextChapter(from: 0)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(store.chapters.count, 3)
+        XCTAssertEqual(store.currentChapter.id, chapters[2].id,
+                       "must continue after the relocated current chapter")
+        XCTAssertEqual(store.chapterIndex, 2)
+        XCTAssertEqual(store.catalogState, .complete)
+    }
+
+    func testForcedReaderCatalogRefreshDoesNotPassOpeningTarget() async throws {
+        var observedTarget: ReaderCatalogSessionStore.Target?
+        let (store, _, _) = try await reader(seed: [chapters[1]], loader: { _, _ in chapters },
+            resultLoader: { forceRefresh, _, target in
+                XCTAssertTrue(forceRefresh)
+                observedTarget = target
+                return ReaderChapterListLoadResult(chapters: self.chapters, report: SourceRunReport(
+                    sourceID: "catalog-offline", sourceName: "catalog-offline", actionID: "chapterList",
+                    success: true, runtimeEngine: "test", requestURL: nil, message: "complete", elapsedMs: 1))
+            })
+        let refreshed = await store.browseCatalog(forceRefresh: true)
+        XCTAssertTrue(refreshed)
+        XCTAssertNil(observedTarget, "forced full refresh must not become prefix-only")
+        XCTAssertEqual(store.catalogState, .complete)
+    }
+
+    func testOpeningHeadLimitReportIsPartialAndRefusesCacheCompletion() {
+        let report = SourceRunReport(sourceID: "source", sourceName: "source", actionID: "chapterList",
+            success: true, runtimeEngine: "test", requestURL: nil,
+            message: "legado.chapterList chapters=12 pages=1, partial=opening-head-limit", elapsedMs: 1)
+        XCTAssertTrue(report.isPartialChapterList)
+        let entry = ChapterListCacheEntry(sourceID: "source", chapterListURL: "https://fixture.invalid/toc",
+            chapters: chapters, fetchedAt: Date(), tocHtml: nil, catalogState: .truncated)
+        XCTAssertFalse(entry.isUsableCompleteCatalog,
+                       "head-limited prefix must not be persisted or accepted as complete cache")
+    }
+
+    func testReaderOpeningCatalogRejectsHeadLimitedCacheRow() async throws {
+        let name = "catalog-cache-partial-\(UUID()).sqlite"
+        let root = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("mtsk", isDirectory: true)
+        addTeardownBlock {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(at: root.appendingPathComponent(name + suffix))
+            }
+        }
+        let db = Database(filename: name)
+        let sources = SQLiteSourceRepository(database: db)
+        let cache = SQLiteCacheRepository(database: db)
+        let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
+            repository: sources, logger: AppLogger(), xbsDecoder: XBSDecoder())
+        _ = try await importer.execute(rawJSON: #"{"bookSourceName":"partial-cache","bookSourceUrl":"https://fixture.invalid"}"#)
+        let toc = "https://fixture.invalid/toc"
+        let context = ["tocUrl": toc, "chapterListUrl": toc, "bookUrl": "https://fixture.invalid/book", "url": "https://fixture.invalid/book"]
+        let scope = FetchChapterListUseCase.bookContextScope(context)
+        let partialChapters = (0..<3).map { index in
+            ChapterItem(sourceID: "partial-cache", title: "第\(index + 1)章",
+                url: "https://fixture.invalid/chapter/partial-\(index)", index: index)
+        }
+        try await cache.saveChapterList(ChapterListCacheEntry(sourceID: "partial-cache", chapterListURL: toc,
+            chapters: partialChapters, fetchedAt: Date(), tocHtml: nil, contextScope: scope, catalogState: .truncated))
+        let useCase = FetchChapterListUseCase(sourceRepository: sources, cacheRepository: cache, runner: DeniedRunner())
+        let opening = try await useCase.readerOpeningCatalog(sourceID: "partial-cache", chapterListURL: toc, bookContext: context)
+        XCTAssertTrue(opening.isEmpty, "head-limited cache must not be accepted as complete opening catalog")
+        let stored = try await cache.fetchChapterList(sourceID: "partial-cache", chapterListURL: toc)
+        XCTAssertEqual(stored?.catalogState, .truncated, "partial row must remain non-complete")
     }
 }
 

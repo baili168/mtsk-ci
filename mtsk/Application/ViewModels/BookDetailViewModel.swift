@@ -201,6 +201,7 @@ final class BookDetailViewModel: ObservableObject {
             chapters: seed.chapters,
             initialCatalogSnapshot: initialCatalog,
             chapterListLoader: seed.chapterListLoader,
+            chapterListResultLoader: makeChapterListResultLoader(detail: detail),
             initialCatalogNeedsRefresh: ["cached-progress", "catalog-progress", "opening-snapshot"].contains(seed.origin),
             catalogBookContext: legadoBookContext(from: detail, url: resolvedChapterListURL(for: detail)),
             openingTrace: trace,
@@ -1565,6 +1566,22 @@ final class BookDetailViewModel: ObservableObject {
                 bookContext: tocContext
             ).0
             return chapters
+        }
+    }
+
+    private func makeChapterListResultLoader(detail: BookDetailModel) -> ReaderChapterListResultLoader {
+        let sourceID = detail.sourceID
+        let chapterListURL = resolvedChapterListURL(for: detail)
+        let baseContext = legadoBookContext(from: detail, url: chapterListURL)
+        return { [fetchChapterListUseCase] forceRefresh, refreshContext, openingTarget in
+            guard !chapterListURL.isEmpty else { return ReaderChapterListLoadResult(chapters: [], report: nil) }
+            var tocContext = baseContext
+            if forceRefresh { tocContext["tocHtml"] = nil }
+            let (chapters, report) = try await fetchChapterListUseCase.execute(
+                sourceID: sourceID, chapterListURL: chapterListURL, forceRefresh: forceRefresh,
+                refreshContext: refreshContext, bookContext: tocContext,
+                openingTarget: openingTarget)
+            return ReaderChapterListLoadResult(chapters: chapters, report: report)
         }
     }
 

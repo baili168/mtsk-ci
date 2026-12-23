@@ -115,6 +115,7 @@ struct ChapterListCacheEntry: Codable, Hashable, Identifiable {
     /// The explicit value prevents a future partial writer from being treated
     /// as a full TOC; older rows decode as complete for compatibility.
     var catalogState: ChapterCatalogState = .complete
+    var isUsableCompleteCatalog: Bool { catalogState == .complete }
 
     init(sourceID: String, chapterListURL: String, chapters: [ChapterItem], fetchedAt: Date,
          tocHtml: String?, contextScope: String = "", catalogState: ChapterCatalogState = .complete) {

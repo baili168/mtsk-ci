@@ -110,6 +110,10 @@ struct FetchChapterListUseCase {
     let logger: AppLogger?
     private let cacheMaxAge: TimeInterval = 6 * 60 * 60
 
+    static func openingHeadLimit(for target: ReaderCatalogSessionStore.Target?) -> Int? {
+        target.map { max(12, min(64, ($0.chapterIndex ?? 0) + $0.followingCount + 2)) }
+    }
+
     init(
         sourceRepository: SourceRepositoryProtocol,
         cacheRepository: CacheRepositoryProtocol,
@@ -160,7 +164,7 @@ struct FetchChapterListUseCase {
     ) async throws -> [ChapterItem] {
         guard let before = try await sourceRepository.resolveBookSource(alias: sourceID),
               let entry = try await cacheRepository.fetchChapterList(sourceID: sourceID, chapterListURL: chapterListURL),
-              entry.catalogState == .complete,
+              entry.isUsableCompleteCatalog,
               entry.contextScope == Self.bookContextScope(Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL)),
               Self.catalogMatchesSource(entry, source: before),
               let after = try await sourceRepository.resolveBookSource(alias: sourceID),
@@ -266,7 +270,8 @@ struct FetchChapterListUseCase {
         let result = try await ChapterListInFlightStore.shared.value(for: key, target: openingTarget) { publish in
             return try await self.executeUnshared(
                 sourceID: sourceID, chapterListURL: chapterListURL,
-                refreshContext: refreshContext, bookContext: bookContext, publish: publish
+                refreshContext: refreshContext, bookContext: bookContext, publish: publish,
+                openingHeadLimit: Self.openingHeadLimit(for: openingTarget)
             )
         }
         try Task.checkCancellation()
@@ -588,7 +593,7 @@ struct FetchChapterListUseCase {
         contextScope: String,
         source: StoredSource?
     ) -> ChapterListCacheEntry? {
-        guard let entry, entry.catalogState == .complete, catalogMatchesSource(entry, source: source) else { return nil }
+        guard let entry, entry.isUsableCompleteCatalog, catalogMatchesSource(entry, source: source) else { return nil }
         return (entry.contextScope == contextScope || entry.contextScope.isEmpty) ? entry : nil
     }
 

@@ -9,6 +9,17 @@ import CryptoKit
 import Foundation
 import SwiftSoup
 
+enum ChapterListPageBudget {
+    static func reachedMaxPage(page: Int, maxPages: Int, hasNextPage: Bool) -> Bool {
+        hasNextPage && page >= max(maxPages, 1)
+    }
+
+    static func reachedHeadLimit(totalChapters: Int, headLimit: Int?) -> Bool {
+        guard let headLimit else { return false }
+        return totalChapters >= max(headLimit, 1)
+    }
+}
+
 actor ChapterListHTMLRuntimeStore {
     static let shared = ChapterListHTMLRuntimeStore()
     private var htmlByKey: [String: String] = [:]
@@ -1222,7 +1233,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         lastPrefixPublish = ProcessInfo.processInfo.systemUptime
                         await Task.yield()
                     }
-                    if let headLimit, chapters.count >= headLimit, !chapter.isVolume,
+                    if let headLimit, chapters.count >= headLimit,
                        LegadoChapterListOrderPipeline.preservesRawOrder(
                            listRule: rule.chapterList,
                            reverseToc: Self.isReverseToc(rootBookContext)
@@ -1250,7 +1261,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                             maxPages: maxPages,
                             depth: 1,
                             tocInvocationID: tocInvocationID,
-                            progressBase: publishesStablePrefix ? chapters : nil,
+                            progressBase: chapters,
+                            headLimit: headLimit,
                             publish: publish
                         )
                         chapters.append(contentsOf: expansion.chapters)
@@ -1261,9 +1273,12 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         if expansion.truncatedByBudget {
                             truncatedByBudget = true
                         }
+                        if expansion.truncatedByMaxPage { truncatedByMaxPage = true }
+                        if expansion.hitHeadLimit { headLimitReached = true }
                         if partialError == nil {
                             partialError = expansion.partialError
                         }
+                        if headLimitReached { break }
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
@@ -1296,7 +1311,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 guard let next = pageTransition.next else {
                     break
                 }
-                if page >= maxPages {
+                if ChapterListPageBudget.reachedMaxPage(page: page, maxPages: maxPages, hasNextPage: true) {
                     truncatedByMaxPage = true
                     break
                 }
@@ -1337,6 +1352,9 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         }
         if truncatedByMaxPage {
             messageParts.append("partial=max-page")
+        }
+        if headLimitReached {
+            messageParts.append("partial=opening-head-limit")
         }
         if let partialError {
             messageParts.append("partial=error:\(partialError)")
@@ -3226,6 +3244,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let runtimeEngine: RuntimeEngine?
         let partialError: String?
         let truncatedByBudget: Bool
+        let truncatedByMaxPage: Bool
+        let hitHeadLimit: Bool
     }
 
     private func chapterListBookContext(_ book: [String: String], inputURL: String, pageURL: String) -> [String: String] {
@@ -3567,6 +3587,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         depth: Int,
         tocInvocationID: String,
         progressBase: [ChapterItem]? = nil,
+        headLimit: Int? = nil,
         publish: ReaderCatalogSessionStore.Publish?
     ) async throws -> ChapterListVolumeExpansion {
         guard depth <= 3 else {
@@ -3575,7 +3596,9 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 finalResponseURL: nil,
                 runtimeEngine: nil,
                 partialError: "volume-depth-limit",
-                truncatedByBudget: false
+                truncatedByBudget: false,
+                truncatedByMaxPage: false,
+                hitHeadLimit: false
             )
         }
 
@@ -3587,6 +3610,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         var runtimeEngine: RuntimeEngine?
         var partialError: String?
         var truncatedByBudget = false
+        var truncatedByMaxPage = false
+        var hitHeadLimit = false
 
         while page <= maxPages {
             try Task.checkCancellation()
@@ -3679,10 +3704,17 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                     chapterForExpansion = chapter
                     nestedExpansionURL = entry.expansionURL
                 }
+                if ChapterListPageBudget.reachedHeadLimit(
+                    totalChapters: (progressBase?.count ?? 0) + chapters.count,
+                    headLimit: headLimit
+                ) {
+                    hitHeadLimit = true
+                    break
+                }
                 guard let chapter = chapterForExpansion else {
                     continue
                 }
-                if let progressBase,
+                if let progressBase, publish != nil,
                    chapters.count <= 12 || ProcessInfo.processInfo.systemUptime - lastPrefixPublish >= 0.15 {
                     let prefix = LegadoChapterListOrderPipeline.finalizeChapters(
                         progressBase + chapters, listRule: rule.chapterList,
@@ -3712,6 +3744,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         depth: depth + 1,
                         tocInvocationID: tocInvocationID,
                         progressBase: progressBase.map { $0 + chapters },
+                        headLimit: headLimit,
                         publish: publish
                     )
                     chapters.append(contentsOf: nested.chapters)
@@ -3723,6 +3756,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                     if nested.truncatedByBudget {
                         truncatedByBudget = true
                     }
+                    if nested.truncatedByMaxPage { truncatedByMaxPage = true }
+                    if nested.hitHeadLimit { hitHeadLimit = true }
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -3732,6 +3767,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                     }
                 }
             }
+
+            if hitHeadLimit { break }
 
             let root = LegadoRuleNode(
                 value: response.text ?? "",
@@ -3752,6 +3789,10 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             ) else {
                 break
             }
+            if ChapterListPageBudget.reachedMaxPage(page: page, maxPages: maxPages, hasNextPage: true) {
+                truncatedByMaxPage = true
+                break
+            }
             pageURL = next
             page += 1
         }
@@ -3761,7 +3802,9 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             finalResponseURL: finalResponseURL,
             runtimeEngine: runtimeEngine,
             partialError: partialError,
-            truncatedByBudget: truncatedByBudget
+            truncatedByBudget: truncatedByBudget,
+            truncatedByMaxPage: truncatedByMaxPage,
+            hitHeadLimit: hitHeadLimit
         )
     }
 

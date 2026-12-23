@@ -40,6 +40,13 @@ enum ReaderRecoveryAction: String, Identifiable {
 }
 
 typealias ReaderChapterListLoader = (_ forceRefresh: Bool, _ refreshContext: ChapterListRefreshContext?) async throws -> [ChapterItem]
+struct ReaderChapterListLoadResult {
+    let chapters: [ChapterItem]
+    let report: SourceRunReport?
+
+    var state: ChapterCatalogState { report?.isPartialChapterList == true ? .truncated : .complete }
+}
+typealias ReaderChapterListResultLoader = (_ forceRefresh: Bool, _ refreshContext: ChapterListRefreshContext?, _ openingTarget: ReaderCatalogSessionStore.Target?) async throws -> ReaderChapterListLoadResult
 
 struct ReaderIssue: Identifiable {
     enum Presentation {
@@ -413,6 +420,7 @@ final class ReaderStore: ObservableObject {
     private(set) var sourceType: String
 
     private var chapterListLoader: ReaderChapterListLoader?
+    private var chapterListResultLoader: ReaderChapterListResultLoader?
     private var initialCatalogNeedsRefresh: Bool
     private var catalogBookContext: [String: String]?
     private var openingSnapshot: ReaderOpeningSnapshot?
@@ -430,6 +438,7 @@ final class ReaderStore: ObservableObject {
     private var didBootstrapProgress = false
     private var prefetchTask: Task<Void, Never>?
     private var catalogSyncTask: Task<Void, Never>?
+    private var catalogSyncGeneration = UUID()
     private var automaticPrefetchAnchorIndex: Int?
     private var automaticPrefetchCount = ReaderPrefetchPolicy.configuredForwardCount()
     private var automaticPrefetchAttemptedKeys: Set<String> = []
@@ -487,6 +496,7 @@ final class ReaderStore: ObservableObject {
         chapters: [ChapterItem] = [],
         initialCatalogSnapshot: ChapterCatalogSnapshot? = nil,
         chapterListLoader: ReaderChapterListLoader? = nil,
+        chapterListResultLoader: ReaderChapterListResultLoader? = nil,
         initialCatalogNeedsRefresh: Bool = false,
         catalogBookContext: [String: String]? = nil,
         openingTrace: ReaderOpeningTrace? = nil,
@@ -542,10 +552,13 @@ final class ReaderStore: ObservableObject {
         self.chapterListURL = resolvedTOC.isEmpty ? nil : resolvedTOC
         self.initialTocHTML = Self.trimmedNonEmptyString(initialTocHTML)
         self.currentChapter = chapter
-        let initialState: ChapterCatalogState = initialCatalogNeedsRefresh ? .prefix : initialSnapshot.state
+        let initialState: ChapterCatalogState = initialCatalogNeedsRefresh
+            || (initialSnapshot.chapters.count <= 1 && (chapterListLoader != nil || chapterListResultLoader != nil))
+            ? .prefix : initialSnapshot.state
         self.catalogSnapshot = ChapterCatalogSnapshot(chapters: initialSnapshot.chapters, state: initialState)
         self.catalogState = initialState
         self.chapterListLoader = chapterListLoader
+        self.chapterListResultLoader = chapterListResultLoader
         self.initialCatalogNeedsRefresh = initialCatalogNeedsRefresh
         self.catalogBookContext = catalogBookContext
         self.openingTrace = openingTrace
@@ -816,17 +829,17 @@ final class ReaderStore: ObservableObject {
 
     func completeBookRequests() async throws -> [BookExportChapterRequest] {
         guard initialCatalogNeedsRefresh || chapters.count <= 1 else { return makeBookExportRequests() }
-        guard let chapterListLoader else {
+        guard chapterListLoader != nil || chapterListResultLoader != nil else {
             if initialCatalogNeedsRefresh { throw ReaderError.storageFailure("目录尚未完整加载") }
             return makeBookExportRequests()
         }
         let originalBook = bookID
         let source = currentChapter.sourceID
-        let full = try await chapterListLoader(false, nil)
+        let result = try await loadCatalog(forceRefresh: false, refreshContext: nil, openingTarget: nil)
         try Task.checkCancellation()
         guard originalBook == bookID, source == currentChapter.sourceID else { throw CancellationError() }
-        guard !full.isEmpty else { throw ReaderError.storageFailure("未能读取完整目录") }
-        return BookExportPreparation.requests(chapters: full, bookContextForChapter: { readerBookContext(for: $0) })
+        guard !result.chapters.isEmpty, result.state == .complete else { throw ReaderError.storageFailure("未能读取完整目录") }
+        return BookExportPreparation.requests(chapters: result.chapters, bookContextForChapter: { readerBookContext(for: $0) })
     }
 
     /// 独立听书章节源（硬化 P0-1）：快照当前目录 + 抓取用例，不持有 ReaderStore。
@@ -965,10 +978,10 @@ final class ReaderStore: ObservableObject {
     }
 
     var needsCatalogForBrowsing: Bool {
-        chapterListLoader != nil && (initialCatalogNeedsRefresh || !hasUsableCatalog)
+        (chapterListLoader != nil || chapterListResultLoader != nil) && (initialCatalogNeedsRefresh || !hasUsableCatalog)
     }
 
-    var canRefreshCatalog: Bool { chapterListLoader != nil }
+    var canRefreshCatalog: Bool { chapterListLoader != nil || chapterListResultLoader != nil }
 
     var hasBlockingIssue: Bool {
         issue?.presentation == .blocking
@@ -1052,8 +1065,9 @@ final class ReaderStore: ObservableObject {
                 // A one-row seed can predate the progress write from the last session.
                 // Use the new chapter address before fetching an opening snapshot.
                 currentChapter = savedChapter
-                catalogSnapshot = ChapterCatalogSnapshot(chapters: [savedChapter])
-                initialCatalogNeedsRefresh = chapterListLoader != nil
+                catalogState = .prefix
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: [savedChapter], state: .prefix)
+                initialCatalogNeedsRefresh = canRefreshCatalog
             }
             if chapters.count <= 1,
                let bookURL = catalogBookContext?["bookUrl"] ?? currentChapter.bookUrl ?? bookDetailURL,
@@ -1062,7 +1076,8 @@ final class ReaderStore: ObservableObject {
                 guard isCurrentChapterLoad(loadGeneration) else { return }
                 openingSnapshot = snapshot
                 currentChapter = snapshot.chapter
-                catalogSnapshot = ChapterCatalogSnapshot(chapters: [snapshot.chapter])
+                catalogState = .prefix
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: [snapshot.chapter], state: .prefix)
                 if !snapshot.chapterListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     chapterListURL = snapshot.chapterListURL
                 }
@@ -1235,12 +1250,14 @@ final class ReaderStore: ObservableObject {
     func goToNextChapter(from baseIndex: Int, retry: Bool = false) async -> Bool {
         var targetIndex = readableChapterIndex(after: baseIndex)
         if targetIndex == nil, catalogState.mayHaveMoreChapters,
-           chapterListLoader != nil, baseIndex >= chapters.count - 1 {
-            catalogState = .loading
-            catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .loading)
+           canRefreshCatalog {
+            let baseChapter = chapters.indices.contains(baseIndex) ? chapters[baseIndex] : currentChapter
             _ = await syncChapterList(preferredChapterURL: currentChapter.url,
                 preferredChapterTitle: currentChapter.title, reason: .readerOpening)
-            targetIndex = readableChapterIndex(after: baseIndex)
+            let relocatedBaseIndex = chapters.firstIndex(where: { chaptersRepresentSameChapter($0, baseChapter) })
+                ?? chapters.firstIndex(where: { chaptersRepresentSameChapter($0, currentChapter) })
+                ?? baseIndex
+            targetIndex = readableChapterIndex(after: relocatedBaseIndex)
             if targetIndex == nil {
                 if catalogState == .loading { catalogState = .truncated }
                 catalogNotice = "已读到当前已加载目录末尾，目录可能仍有后续章节。可稍后重试目录。"
@@ -1719,37 +1736,74 @@ final class ReaderStore: ObservableObject {
     func browseCatalog(forceRefresh: Bool) async -> Bool {
         guard !isRefreshingCatalog, !isLoading, !isSwitchingSource else { return false }
         guard content == nil else { return await reloadCatalog() }
-        guard let chapterListLoader, forceRefresh || needsCatalogForBrowsing else {
+        guard canRefreshCatalog, forceRefresh || needsCatalogForBrowsing else {
             return !chapters.isEmpty
         }
         let generation = chapterLoadGeneration
         let expectedBook = bookID
         let source = currentChapter.sourceID
+        let previousCatalogState = catalogState
+        let previousCatalogSnapshot = catalogSnapshot
+        let syncToken = UUID()
+        catalogSyncGeneration = syncToken
         isRefreshingCatalog = true
+        catalogState = .loading
+        catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .loading)
         defer { isRefreshingCatalog = false }
         catalogSyncTask?.cancel()
         catalogSyncTask = nil
         do {
             let context = makeChapterListRefreshContext(reason: forceRefresh ? .explicitReload : .readerOpening)
-            let loaded = try await chapterListLoader(forceRefresh, context)
+            let openingTarget = !forceRefresh ? ReaderCatalogSessionStore.Target(
+                chapterURL: currentChapter.url, chapterIndex: chapterIndex,
+                followingCount: ReaderPrefetchPolicy.normalForwardCount) : nil
+            let loadResult = try await loadCatalog(forceRefresh: forceRefresh, refreshContext: context,
+                openingTarget: openingTarget)
+            let loaded = loadResult.chapters
             try Task.checkCancellation()
             let snapshot = try await ChapterCatalogSnapshot.prepare(chapters: loaded)
-            guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source else { return false }
-            guard loaded.contains(where: { $0.sourceID == source && isReadableChapterCandidate($0) }),
-                  !ChapterListPlausibility.collapsesToSingleChapter(existing: chapters, incoming: loaded) else {
+            guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source,
+                  catalogSyncGeneration == syncToken else {
+                if catalogSyncGeneration == syncToken,
+                   bookID == expectedBook, currentChapter.sourceID == source {
+                    catalogState = previousCatalogState
+                    catalogSnapshot = previousCatalogSnapshot
+                }
+                return false
+            }
+            guard loaded.contains(where: { $0.sourceID == source && isReadableChapterCandidate($0) }) else {
+                catalogState = .failed
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
+                catalogNotice = "未获取到目录，已保留原列表。"
+                return false
+            }
+            guard !ChapterListPlausibility.collapsesToSingleChapter(existing: chapters, incoming: loaded) else {
+                catalogState = .truncated
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .truncated)
                 catalogNotice = "未获取到完整目录，已保留原列表。"
                 return false
             }
             let resolved = snapshot.resolvedChapterListURL(requestedURL: chapterListURL ?? "")
             if !resolved.isEmpty { chapterListURL = resolved }
-            catalogSnapshot = snapshot
-            initialCatalogNeedsRefresh = false
+            catalogState = loadResult.state
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: snapshot.chapters, state: loadResult.state)
+            initialCatalogNeedsRefresh = loadResult.state != .complete
             lastCatalogRefreshAt = Date()
-            catalogNotice = nil
+            catalogNotice = loadResult.state == .complete ? nil : "目录尚未完整加载，读到末尾时会继续尝试加载。"
             return true
         } catch {
+            if catalogSyncGeneration == syncToken,
+               bookID == expectedBook, currentChapter.sourceID == source {
+                if Task.isCancelled || error is CancellationError || !isCurrentChapterLoad(generation) {
+                    catalogState = previousCatalogState
+                    catalogSnapshot = previousCatalogSnapshot
+                } else {
+                    catalogState = .failed
+                    catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
+                }
+            }
             guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source,
-                  !(error is CancellationError) else { return false }
+                  catalogSyncGeneration == syncToken, !(error is CancellationError) else { return false }
             catalogNotice = "目录加载失败，已保留原列表：\(error.localizedDescription)"
             return false
         }
@@ -1816,7 +1870,7 @@ final class ReaderStore: ObservableObject {
             failedChapterIsReadable: isReadableChapterCandidate(chapter),
             hasUsableCatalog: hasUsableCatalog,
             chapterCount: chapters.count,
-            canLoadCatalog: chapterListLoader != nil
+            canLoadCatalog: canRefreshCatalog
         ) else {
             return chapter
         }
@@ -2188,12 +2242,14 @@ final class ReaderStore: ObservableObject {
         bookDetailURL = effectiveBookDetailURL
         self.chapterListURL = effectiveChapterListURL
         chapterListLoader = switchedChapterListLoader
+        chapterListResultLoader = nil
         catalogBookContext = prepared.catalogBookContext ?? switchedBookContext
         initialTocHTML = prepared.targetDetail.tocHtml ?? prepared.targetDetail.infoHtml
         openingSnapshot = nil
         checkpointChapterID = nil
         initialCatalogNeedsRefresh = prepared.isPartialCatalog
-        catalogSnapshot = catalog
+        catalogState = prepared.isPartialCatalog ? .prefix : .complete
+        catalogSnapshot = ChapterCatalogSnapshot(chapters: catalog.chapters, state: catalogState)
         currentChapter = targetChapter
         clearChapterContentMemoryCache()
         chapterFailureTracker.reset()
@@ -2359,7 +2415,8 @@ final class ReaderStore: ObservableObject {
         availableSources = []
         sourceSearchProgress = nil
         sourceSearchErrorMessage = nil
-        catalogSnapshot = catalog
+        catalogState = .complete
+        catalogSnapshot = ChapterCatalogSnapshot(chapters: catalog.chapters, state: .complete)
         currentChapter = target
         if let persisted {
             restoreInitialPosition(from: persisted)
@@ -2565,12 +2622,17 @@ final class ReaderStore: ObservableObject {
         }
         let expectedBookID = bookID
         let expectedSourceID = currentChapter.sourceID
-        guard let chapterListLoader else { return hasUsableCatalog }
+        let syncGeneration = expectedLoadGeneration ?? chapterLoadGeneration
+        guard chapterListLoader != nil || chapterListResultLoader != nil else { return hasUsableCatalog }
         guard forceRefresh || initialCatalogNeedsRefresh || reason == .readerOpening
                 || chapters.count <= 1 || preferredChapterURL != nil || preferredChapterTitle != nil else {
             catalogNotice = chapters.count > 1 ? nil : "目录暂未完整加载，可先继续阅读当前章节。"
             return hasUsableCatalog
         }
+        let previousCatalogState = catalogState
+        let previousCatalogSnapshot = catalogSnapshot
+        let syncToken = UUID()
+        catalogSyncGeneration = syncToken
 
         do {
             catalogState = .loading
@@ -2601,14 +2663,35 @@ final class ReaderStore: ObservableObject {
             }
             try Task.checkCancellation()
             let refreshContext = makeChapterListRefreshContext(reason: reason)
-            let loaded = try await chapterListLoader(forceRefresh, refreshContext)
+            let openingTarget: ReaderCatalogSessionStore.Target?
+            if !forceRefresh, (reason == .readerOpening || (reason == .readerBackground && initialCatalogNeedsRefresh)) {
+                openingTarget = ReaderCatalogSessionStore.Target(
+                    chapterURL: currentChapter.url, chapterIndex: chapterIndex,
+                    followingCount: ReaderPrefetchPolicy.normalForwardCount)
+            } else {
+                openingTarget = nil
+            }
+            let loadResult = try await loadCatalog(forceRefresh: forceRefresh, refreshContext: refreshContext,
+                openingTarget: openingTarget)
+            let loaded = loadResult.chapters
             let loadedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: loaded)
             try Task.checkCancellation()
-            guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID else { return false }
+            guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                  isCurrentChapterLoad(syncGeneration), catalogSyncGeneration == syncToken else {
+                if catalogSyncGeneration == syncToken,
+                   bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                   !Task.isCancelled {
+                    catalogState = previousCatalogState
+                    catalogSnapshot = previousCatalogSnapshot
+                }
+                return false
+            }
             let visibleID = chapters.indices.contains(pageWindowCenterChapterIndex)
                 ? chapters[pageWindowCenterChapterIndex].id : currentChapter.id
             if let expectedLoadGeneration,
                !isCurrentChapterLoad(expectedLoadGeneration) {
+                catalogState = previousCatalogState
+                catalogSnapshot = previousCatalogSnapshot
                 return false
             }
             lastCatalogRefreshAt = Date()
@@ -2631,6 +2714,8 @@ final class ReaderStore: ObservableObject {
                 chaptersRepresentSameChapter($0, currentChapter) && isReadableChapterCandidate($0)
             }
             if isReadableChapterCandidate(currentChapter), matched == nil {
+                catalogState = .failed
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
                 catalogNotice = "新目录未找到当前章节，已保留阅读位置，可手动重试目录。"
                 recordFailedOperation(.reloadCatalog)
                 return false
@@ -2645,15 +2730,26 @@ final class ReaderStore: ObservableObject {
             catalogSnapshot = ChapterCatalogSnapshot(chapters: loadedCatalog.chapters, state: .loading)
             currentChapter = resolvedChapter
 
-            if initialCatalogNeedsRefresh, let context = catalogBookContext,
+            if loadResult.report != nil {
+                initialCatalogNeedsRefresh = loadResult.state != .complete
+            } else if initialCatalogNeedsRefresh, let context = catalogBookContext,
                let tocURL = context["tocUrl"] ?? chapterListURL {
                 let complete = try? await fetchChapterListUseCase.readerOpeningCatalog(
                     sourceID: expectedSourceID, chapterListURL: tocURL, bookContext: context)
                 try Task.checkCancellation()
-                guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID else { return false }
+                guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                      isCurrentChapterLoad(syncGeneration), catalogSyncGeneration == syncToken else {
+                    if catalogSyncGeneration == syncToken,
+                       bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                       !Task.isCancelled {
+                        catalogState = previousCatalogState
+                        catalogSnapshot = previousCatalogSnapshot
+                    }
+                    return false
+                }
                 initialCatalogNeedsRefresh = complete?.isEmpty != false
             } else { initialCatalogNeedsRefresh = false }
-            catalogState = initialCatalogNeedsRefresh ? .truncated : .complete
+            catalogState = loadResult.state == .truncated || initialCatalogNeedsRefresh ? .truncated : .complete
             catalogSnapshot = ChapterCatalogSnapshot(chapters: loadedCatalog.chapters, state: catalogState)
             reconcileChapterSlots(visibleChapterID: visibleID)
             openingTrace?.mark("catalogReconciled", count: loaded.count)
@@ -2665,10 +2761,24 @@ final class ReaderStore: ObservableObject {
             }
             return hasUsableCatalog
         } catch is CancellationError {
+            if catalogSyncGeneration == syncToken,
+               bookID == expectedBookID, currentChapter.sourceID == expectedSourceID {
+                catalogState = previousCatalogState
+                catalogSnapshot = previousCatalogSnapshot
+            }
             return false
         } catch {
+            if catalogSyncGeneration != syncToken { return false }
+            if bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+               Task.isCancelled || error is CancellationError
+                    || expectedLoadGeneration.map({ !isCurrentChapterLoad($0) }) == true {
+                catalogState = previousCatalogState
+                catalogSnapshot = previousCatalogSnapshot
+                return false
+            }
             guard !Task.isCancelled, bookID == expectedBookID,
-                  currentChapter.sourceID == expectedSourceID else { return false }
+                  currentChapter.sourceID == expectedSourceID,
+                  catalogSyncGeneration == syncToken else { return false }
             if let expectedLoadGeneration,
                !isCurrentChapterLoad(expectedLoadGeneration) {
                 return false
@@ -2680,6 +2790,17 @@ final class ReaderStore: ObservableObject {
             recordFailedOperation(.reloadCatalog)
             return false
         }
+    }
+
+    private func loadCatalog(forceRefresh: Bool, refreshContext: ChapterListRefreshContext?,
+                             openingTarget: ReaderCatalogSessionStore.Target?) async throws -> ReaderChapterListLoadResult {
+        if let chapterListResultLoader {
+            return try await chapterListResultLoader(forceRefresh, refreshContext, openingTarget)
+        }
+        guard let chapterListLoader else {
+            return ReaderChapterListLoadResult(chapters: [], report: nil)
+        }
+        return ReaderChapterListLoadResult(chapters: try await chapterListLoader(forceRefresh, refreshContext), report: nil)
     }
 
     /// A prefix can acquire volume rows or lose duplicate URLs at finalization.
@@ -2941,7 +3062,7 @@ final class ReaderStore: ObservableObject {
         preferredChapterTitle: String?,
         firstOpening: Bool = false
     ) {
-        guard chapterListLoader != nil else { return }
+        guard canRefreshCatalog else { return }
         guard firstOpening || initialCatalogNeedsRefresh || ReaderCatalogRefreshPolicy.shouldScheduleBackgroundSync(
             hasUsableCatalog: hasUsableCatalog,
             currentIndex: chapterIndex,
@@ -3613,7 +3734,7 @@ final class ReaderStore: ObservableObject {
             failedChapterIsReadable: isReadableChapterCandidate(failedChapter),
             hasUsableCatalog: hasUsableCatalog,
             chapterCount: chapters.count,
-            canLoadCatalog: chapterListLoader != nil
+            canLoadCatalog: canRefreshCatalog
         )
     }
 
@@ -3937,8 +4058,8 @@ final class ReaderStore: ObservableObject {
         if skipTargetChapter(after: failedChapter, context: context) != nil {
             actions.append(.skipFailedChapter)
         }
-        if catalogNotice != nil || hasUsableCatalog || chapterListLoader != nil || !chapters.isEmpty {
-            if chapterListLoader != nil { actions.append(.reloadCatalog) }
+        if catalogNotice != nil || hasUsableCatalog || canRefreshCatalog || !chapters.isEmpty {
+            if canRefreshCatalog { actions.append(.reloadCatalog) }
             actions.append(.openCatalog)
         }
         if !hasFallbackContent && hasUsableCatalog {
