@@ -1,132 +1,819 @@
-#if SELF_SIGNED_FULL_ACCESS
-// The dependency container keeps its common initializer, with no widget implementation to inject.
-enum ReadingWidgetPublisher {}
-#else
+//
+//  DependencyContainer.swift
+//  mtsk
+//
+//  Created by Codex on 2026/3/19.
+//
+
 import Foundation
-import UIKit
-import WidgetKit
-
-struct ReadingWidgetCandidate {
-    let book: ReadingWidgetLink
-    let title: String
-    let chapter: String
-    let fraction: Double?
-    let sourceID: String
-    let coverURL: String?
-    let localPath: String?
-
-    var snapshot: ReadingWidgetSnapshot {
-        let percent = fraction.flatMap { $0.isFinite ? Int((min(max($0, 0), 1) * 100).rounded()) : nil }
-        // A custom cover can be replaced at the same path.
-        let modified = localPath.flatMap { try? URL(fileURLWithPath: $0).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        let key = ReadingWidgetLink.digest([book.token, coverURL ?? "", localPath ?? "", modified?.description ?? ""].joined(separator: "|"))
-        return ReadingWidgetSnapshot(book: book, title: title, chapter: chapter, percent: percent, coverKey: key, thumbnail: nil)
-    }
-}
-
-private actor ReadingWidgetFile {
-    let url: URL
-    init(_ url: URL) { self.url = url }
-
-    func publish(_ value: ReadingWidgetSnapshot?) throws -> Bool {
-        var next = value
-        let old = try? ReadingWidgetSnapshot.read(from: url)
-        if next?.coverKey == old?.coverKey { next?.thumbnail = old?.thumbnail }
-        if try ReadingWidgetSnapshot.write(next, to: url) { WidgetCenter.shared.reloadAllTimelines() }
-        return next != nil && next?.thumbnail == nil
-    }
-
-    func attach(_ image: UIImage, coverKey: String) throws {
-        guard var current = try ReadingWidgetSnapshot.read(from: url), current.coverKey == coverKey,
-              let data = image.jpegData(compressionQuality: 0.75) else { return }
-        current.thumbnail = data
-        if try ReadingWidgetSnapshot.write(current, to: url) { WidgetCenter.shared.reloadAllTimelines() }
-    }
-}
+import SwiftUI
 
 @MainActor
-final class ReadingWidgetPublisher {
-    private weak var container: DependencyContainer?
-    private var file: ReadingWidgetFile?
-    private var refreshing = false
-    private var requested = false
-    private var coverTask: Task<Void, Never>?
-    private var currentCover = ""
-    private var attemptedAt = Date.distantPast
+final class DependencyContainer: ObservableObject {
+    let skinStore = AppSkinStore()
+    let environment: AppEnvironment
+    let logger: AppLogger
+    let database: Database
+    #if !SELF_SIGNED_FULL_ACCESS
+    let readingWidgets: ReadingWidgetPublisher?
+    #endif
+    let coverStore: CoverStore
+    lazy var playbackArtworkLoader = RemoteCoverPipeline.playbackArtworkLoader(
+        sourceRepository: sourceRepository, coverStore: coverStore, legadoImageDecoder: legadoImageDecoder
+    )
+    let sourceRepository: SQLiteSourceRepository
+    let cacheRepository: SQLiteCacheRepository
+    let progressRepository: SQLiteProgressRepository
+    let readAloudProgressRepository: SQLiteReadAloudProgressRepository
 
-    func configure(_ container: DependencyContainer, fileURL: URL?) {
-        self.container = container
-        file = fileURL.map(ReadingWidgetFile.init)
-        refresh()
-    }
-
-    func refresh() {
-        guard let container, let file else { return }
-        requested = true
-        guard !refreshing else { return }
-        refreshing = true
-        Task {
-            defer { refreshing = false }
-            repeat {
-                requested = false
-                do {
-                    let candidate = try await Self.latest(in: container)
-                    if requested { continue }
-                    let snapshot = candidate?.snapshot
-                    let needsCover = try await file.publish(snapshot)
-                    if currentCover != snapshot?.coverKey {
-                        coverTask?.cancel()
-                        currentCover = snapshot?.coverKey ?? ""
-                        attemptedAt = .distantPast
-                    }
-                    guard needsCover, let candidate, let snapshot, candidate.localPath != nil || candidate.coverURL != nil,
-                          Date().timeIntervalSince(attemptedAt) > 60 else { continue }
-                    attemptedAt = Date()
-                    coverTask = Task {
-                        guard let image = await Self.thumbnail(for: candidate, container: container), !Task.isCancelled else { return }
-                        try? await file.attach(image, coverKey: snapshot.coverKey)
-                    }
-                } catch { container.logger.log("无法更新继续阅读小组件", category: "widget") }
-            } while requested
-        }
-    }
-
-    private static func thumbnail(for candidate: ReadingWidgetCandidate, container: DependencyContainer) async -> UIImage? {
-        // User-selected and imported covers may deliberately be a single flat color.
-        if let path = candidate.localPath,
-           let image = await DisplayImageDecoder.shared.image(contentsOfFile: path, identity: candidate.book.token,
-                  size: CGSize(width: 192, height: 256), scale: 1, sizing: .fit) {
-            return image
-        }
-        guard !Task.isCancelled else { return nil }
-        return await container.playbackArtworkLoader(candidate.sourceID, candidate.coverURL, nil)
-    }
-
-    static func latest(in container: DependencyContainer) async throws -> ReadingWidgetCandidate? {
-        let online = try await container.progressRepository.latestResumable()
-        let library = container.localBookLibrary
-        let local = try await library.lastReadBook()
-        if let local, let date = local.lastReadAt, date >= (online?.updatedAt ?? .distantPast) {
-            let path = local.effectiveCoverPath.flatMap {
-                try? LocalBookFiles.resource($0, in: library.rootURL.appendingPathComponent(local.id)).path
+    func configureReadAloudSession(_ session: ReadAloudSessionStore) {
+        session.diagnosticLogger = logger
+        session.artworkLoader = playbackArtworkLoader
+        session.configureResumePersistence(
+            progressRepository: readAloudProgressRepository,
+            promoteToBookshelf: { [weak self] context, chapter in
+                guard let self, !LocalBookReadAloudSource.isLocalBookID(context.bookID) else { return }
+                try? await self.promoteBookToBookshelfUseCase.execute(
+                    bookID: context.bookID,
+                    bookTitle: context.bookTitle,
+                    author: context.author,
+                    coverURL: context.coverURL,
+                    coverLocalPath: context.coverLocalPath,
+                    listenChapterURL: chapter.chapterURL,
+                    listenChapterTitle: chapter.title
+                )
+            },
+            syncReadingProgress: { [weak self] entry in
+                guard let self else { return }
+                try await self.syncReadingProgressFromReadAloudUseCase.execute(entry)
             }
-            let chapter: String
-            if local.format == .pdf { chapter = String(localized: "第 \(min(max(0, local.chapterIndex), Int.max - 1) + 1) 页") }
-            else if local.chapters.indices.contains(local.chapterIndex) { chapter = local.chapters[local.chapterIndex].title }
-            else { chapter = String(localized: "正文") }
-            return ReadingWidgetCandidate(book: .init(library: .local, bookID: local.id), title: local.title,
-                chapter: chapter, fraction: local.format == .pdf ? nil : local.storedWholeBookProgress,
-                sourceID: "", coverURL: nil, localPath: path)
+        )
+    }
+
+    let comicManifestRepository: SQLiteComicManifestRepository
+    let comicReadingProgressRepository: SQLiteComicReadingProgressRepository
+    let bookExtraRepository: SQLiteBookExtraRepository
+    let bookmarkRepository: SQLiteBookmarkRepository
+    let bookAnnotationRepository: SQLiteBookAnnotationRepository
+    /// 阅读统计 PR2：按天累加阅读秒数，供「阅读统计」页读取。
+    let readingStatsRepository: SQLiteReadingStatsRepository
+    var backupBookDataStore: BackupBookDataStore {
+        BackupBookDataStore(
+            comicProgress: comicReadingProgressRepository,
+            bookmarks: bookmarkRepository,
+            bookExtras: bookExtraRepository,
+            annotations: bookAnnotationRepository
+        )
+    }
+    let bookshelfRemovalRepository: SQLiteBookshelfRemovalRepository
+    let validator: SourceValidator
+    let normalizer: SourceNormalizer
+    /// 登录/验证的唯一前台入口：单弹窗、请求合并、取消/超时后恢复令牌失效。
+    lazy var sourceAuthCoordinator = SourceAuthenticationCoordinator(appLogger: logger)
+    /// 书源脚本 java.toast 的呈现出口；只显示前台书源（如登录表单）的提示。
+    lazy var sourceScriptToastCenter = SourceScriptToastCenter()
+    lazy var sourceLoginRejections = SourceLoginRejectionStore()
+    /// 启动时由 `mtskApp` 开始监听已验证交易。
+    lazy var entitlementStore: EntitlementStore = {
+        #if SELF_SIGNED_FULL_ACCESS
+        logger.log("[purchase] build policy \(PremiumBuildPolicy.archiveMarker)", category: "purchase")
+        return EntitlementStore(client: StoreKitPremiumClient(), logger: logger)
+        #else
+        let config = LifetimeEntitlementCacheConfiguration.resolve()
+        let recordStore = KeychainLifetimeEntitlementRecordStore(service: config.keychainService)
+        return EntitlementStore(
+            client: StoreKitPremiumClient(), logger: logger,
+            lifetimeCache: LifetimeEntitlementCache(store: recordStore, environment: config.environment, logger: logger)
+        )
+        #endif
+    }()
+    /// 付费功能判断；Pro 入口隐藏时不加锁。
+    lazy var premiumGate = PremiumGate(entitlements: entitlementStore)
+    lazy var localBookLibrary = LocalBookLibrary()
+    /// One settings/backup view model for the whole app: pages no longer rebuild
+    /// it (and re-run its summary queries) every time they open.
+    lazy var meViewModel = MeViewModel(
+        sourceRepository: sourceRepository, cacheRepository: cacheRepository,
+        progressRepository: progressRepository, coverStore: coverStore,
+        fetchSearchHistoryUseCase: fetchSearchHistoryUseCase, saveSearchHistoryUseCase: saveSearchHistoryUseCase,
+        fetchBookDetailUseCase: fetchBookDetailUseCase, fetchChapterListUseCase: fetchChapterListUseCase,
+        fetchChapterContentUseCase: fetchChapterContentUseCase, appLogger: logger,
+        bookDataStore: backupBookDataStore, premiumGate: premiumGate,
+        skinStore: skinStore
+    )
+    lazy var iCloudBackupController: ICloudBackupController = {
+        ICloudBackupController(library: localBookLibrary, gate: premiumGate, makeViewModel: { [unowned self] in self.meViewModel })
+    }()
+    lazy var localBackupController = LocalBackupController(library: localBookLibrary, makeViewModel: { [unowned self] in
+        self.meViewModel
+    }, annotationRepository: self.bookAnnotationRepository)
+
+    // MARK: - Eager (lightweight, needed for bookshelf display)
+
+    let cryptoBridge: CryptoBridge
+    let cookieManager: CookieManager
+    let urlNormalizer: URLNormalizer
+    let pageGuard: PageGuard
+    let htmlXPathParser: HTMLXPathParser
+    let jsonPathParser: JSONPathParser
+    let contentCleaner: ContentCleaner
+    let deduplicator: SearchResultDeduplicator
+    let xbsDecoder: XBSDecoder
+    private lazy var legadoHTTPTransport: LegadoHTTPTransport = {
+        LegadoHTTPTransport(
+            timeout: environment.requestTimeout,
+            cookieManager: cookieManager,
+            trustsInvalidCertificates: environment.allowsInsecureCertificates,
+            slowRequestLog: { [logger] line in logger.logRuntime(line, category: "network", level: .info) }
+        )
+    }()
+
+    /// Internal access for opt-in performance profiles; runtime behavior is
+    /// unchanged unless a test attaches a diagnostic observer.
+    var diagnosticLegadoHTTPTransport: LegadoHTTPTransport { legadoHTTPTransport }
+
+    let saveReadingProgressUseCase: SaveReadingProgressUseCase
+    let saveComicProgressUseCase: SaveComicProgressUseCase
+    let promoteBookToBookshelfUseCase: PromoteBookToBookshelfUseCase
+    let syncReadingProgressFromReadAloudUseCase: SyncReadingProgressFromReadAloudUseCase
+    lazy var removeBookFromBookshelfUseCase = RemoveBookFromBookshelfUseCase(
+        repository: bookshelfRemovalRepository,
+        bookExtraRepository: bookExtraRepository,
+        comicProgressRepository: comicReadingProgressRepository,
+        comicImageCache: ComicImageCache(),
+        prepareSourceRemoval: { [weak self] bookID, catalogURL in
+            await self?.prepareLegadoShelfRemoval(bookID: bookID, catalogURL: catalogURL)
         }
-        guard let online else { return nil }
-        let extra = try await container.bookExtraRepository.fetch(bookID: online.bookID)
-        let custom = extra?.customCover.flatMap(BookCustomCoverFiles.url(for:))?.path
-        let title = extra?.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? online.bookTitle
-        return ReadingWidgetCandidate(book: .init(library: .online, bookID: online.bookID), title: title,
-            chapter: online.chapterTitle.isEmpty ? String(localized: "正文") : online.chapterTitle,
-            fraction: online.locator?.progressPercent, sourceID: ReadingDataHealth.sourceID(from: online.bookID),
-            coverURL: online.coverURL.isEmpty ? nil : online.coverURL,
-            localPath: custom ?? (online.coverLocalPath.isEmpty ? nil : online.coverLocalPath))
+    )
+    let fetchBookshelfUseCase: FetchBookshelfUseCase
+    let fetchSearchHistoryUseCase: FetchSearchHistoryUseCase
+    let saveSearchHistoryUseCase: SaveSearchHistoryUseCase
+    let sanitizeReadingDataUseCase: SanitizeReadingDataUseCase
+
+    func makeBookshelfViewModel() -> BookshelfViewModel {
+        BookshelfViewModel(
+            fetchBookshelfUseCase: fetchBookshelfUseCase,
+            searchBooksUseCase: searchBooksUseCase,
+            fetchBookDetailUseCase: fetchBookDetailUseCase,
+            fetchChapterListUseCase: fetchChapterListUseCase,
+            fetchChapterContentUseCase: fetchChapterContentUseCase,
+            saveReadingProgressUseCase: saveReadingProgressUseCase,
+            progressRepository: progressRepository,
+            removeBookFromBookshelfUseCase: removeBookFromBookshelfUseCase,
+            commitPreparedSourceSwitchUseCase: commitPreparedSourceSwitchUseCase,
+            bookExtraRepository: bookExtraRepository
+        )
+    }
+
+    // MARK: - Lazy (heavy, only needed when doing network/parsing operations)
+
+    lazy var javaScriptRuntime: JSRuntime = {
+        let environment = environment
+        let httpTransport = legadoHTTPTransport
+        let logger = logger
+        let runtime = JSRuntime(
+            environment: environment,
+            cryptoBridge: cryptoBridge,
+            cookieManager: cookieManager,
+            httpTransport: httpTransport,
+            logHandler: { message in
+                logger.logRuntime(message, category: "engine")
+            }
+        )
+        runtime.webViewHandler = { [weak self] webViewRequest in
+            let targetURL = webViewRequest.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let self,
+                  !targetURL.isEmpty else {
+                return JSRuntime.WebViewResult()
+            }
+            let request = Self.webViewDescriptor(for: webViewRequest)
+            do {
+                let response = try await self.webViewRunner.load(request)
+                return JSRuntime.WebViewResult(
+                    source: response.text ?? "",
+                    finalURL: response.finalURL,
+                    overrideURL: response.overrideURL ?? ""
+                )
+            } catch {
+                logger.logRuntime("js webview bridge failed: \(error.localizedDescription)", category: "engine")
+                return JSRuntime.WebViewResult()
+            }
+        }
+        runtime.refreshTocURLHandler = { [weak self] sourceKey, bookURL, book in
+            guard let self else { return nil }
+            let semaphore = DispatchSemaphore(value: 0)
+            let refreshedURLBox = LockedStringBox()
+            Task { @MainActor in
+                defer {
+                    semaphore.signal()
+                }
+                do {
+                    let (detail, _) = try await self.fetchBookDetailUseCase.execute(
+                        sourceID: sourceKey,
+                        detailURL: bookURL,
+                        book: book
+                    )
+                    let value = detail.chapterListUrl ?? detail.url
+                    refreshedURLBox.set(value?.trimmingCharacters(in: .whitespacesAndNewlines))
+                } catch {
+                    self.logger.log("refreshTocUrl failed: \(error.localizedDescription)", category: "engine", storeInMemory: false)
+                }
+            }
+            if semaphore.wait(timeout: .now() + .seconds(15)) == .timedOut {
+                self.logger.log("refreshTocUrl timed out: \(sourceKey) \(bookURL)", category: "engine", storeInMemory: false)
+                return nil
+            }
+            let output = refreshedURLBox.get()
+            guard let output, !output.isEmpty else {
+                return nil
+            }
+            return output
+        }
+        // 用主队列而不是各自的 Task 切回主线程：主队列先进先出，
+        // 脚本连续发出的提示（“正在登录中…”→“登录成功”）才能保持顺序。
+        runtime.toastHandler = { [weak self] request in
+            DispatchQueue.main.async {
+                self?.sourceScriptToastCenter.post(request)
+            }
+        }
+        return runtime
+    }()
+
+    lazy var legadoImageDecoder: LegadoImageDecoder = {
+        LegadoImageDecoder(
+            javaScriptRuntime: javaScriptRuntime,
+            htmlXPathParser: htmlXPathParser,
+            jsonPathParser: jsonPathParser,
+            urlNormalizer: urlNormalizer,
+            logger: logger
+        )
+    }()
+
+    // K1：ParserExecutor 回到 frozen blob（cddd1f6e），不再直接依赖具体
+    // AppLogger。parser 诊断进导出的事由后续 Observability Sink 边界统一做，
+    // 不能为日志改 frozen 内核（见 review §15–17）。
+    lazy var parserExecutor: ParserExecutor = {
+        ParserExecutor(
+            htmlXPathParser: htmlXPathParser,
+            jsonPathParser: jsonPathParser,
+            javaScriptRuntime: javaScriptRuntime
+        )
+    }()
+
+    lazy var webViewRunner: WebViewRunner = {
+        WebViewRunner(environment: environment, logger: logger, cookieManager: cookieManager, dataStores: webDataStores)
+    }()
+
+    lazy var responseLoader: ResponseLoader = {
+        ResponseLoader(
+            environment: environment,
+            logger: logger,
+            webViewRunner: webViewRunner,
+            cookieManager: cookieManager,
+            httpTransport: legadoHTTPTransport
+        )
+    }()
+
+    lazy var legadoAccessActionService: LegadoAccessActionService = {
+        LegadoAccessActionService(
+            responseLoader: responseLoader,
+            htmlXPathParser: htmlXPathParser,
+            jsonPathParser: jsonPathParser,
+            javaScriptRuntime: javaScriptRuntime,
+            urlNormalizer: urlNormalizer,
+            cookieManager: cookieManager,
+            environment: environment
+        )
+    }()
+
+    lazy var requestBuilder: RequestBuilder = {
+        RequestBuilder(environment: environment, javaScriptRuntime: javaScriptRuntime, urlNormalizer: urlNormalizer)
+    }()
+
+    lazy var sourceActionRunner: SourceActionRunner = {
+        SourceActionRunner(
+            environment: environment,
+            requestBuilder: requestBuilder,
+            responseLoader: responseLoader,
+            parserExecutor: parserExecutor,
+            javaScriptRuntime: javaScriptRuntime,
+            urlNormalizer: urlNormalizer,
+            pageGuard: pageGuard,
+            contentCleaner: contentCleaner,
+            logger: logger
+        )
+    }()
+
+    /// 香色书源的原始字典（新内核读原始字段，不经过有损的 `SourceAction` 投影）。
+    lazy var xbsSourceRegistry: XBSSourceRegistry = {
+        XBSSourceRegistry(lookup: XBSRepositorySourceLookup(repository: sourceRepository))
+    }()
+
+    lazy var xbsKernelService: XBSKernelService = {
+        XBSKernelService(
+            transport: XBSTransport(
+                loader: responseLoader,
+                cache: .shared,
+                webView: XBSWebViewLoader(runner: webViewRunner, environment: environment, cookieManager: cookieManager, logger: logger),
+                cookieManager: cookieManager
+            ),
+            cookieManager: cookieManager
+        )
+    }()
+
+    /// 清除指定书源（含同站同步的新增 XBS 书源）在 XBS 磁盘缓存中的历史响应，避免登录后复用未登录态响应。
+    func invalidateXBSResponseCache(for sources: [StoredSource]) {
+        for source in sources where SourceRuntimeEngine.isNativeXiangse(source.normalized.ruleEngine) {
+            xbsKernelService.transport.invalidateAllCache(forCookieOwnerKey: source.cookiePartitionKey)
+        }
+    }
+
+    /// 搜索框联想词（原生香色书源的 `relatedWord`）。
+    lazy var xbsRelatedWordProvider: XBSRelatedWordProvider = {
+        let repository = sourceRepository
+        return XBSRelatedWordProvider(
+            sources: { (try? await repository.fetchSearchCandidates()) ?? [] },
+            loadSource: { try? await repository.loadSearchSource($0) },
+            registry: xbsSourceRegistry,
+            kernel: xbsKernelService
+        )
+    }()
+
+    /// 单文件 JS 书源（mainJs）的分流：有 mainJs 的源走 JS 引擎，其余原样交给 sourceActionRunner。
+    /// 原生香色源在准入闸门内再分一次流（`XBSSourceActionRunner`，开关见 `XBSKernelRollout`）。
+    /// 书源检测直接用它；用户路径在它外面再套“登录失效”观察。
+    ///
+    /// 引擎的期限比规则脚本长得多：JS 源的 search / getChapters 等函数里自己发网络请求，
+    /// 整个函数都在脚本内执行。各用例有自己的整体超时，取消也会一路传到这里。
+    lazy var jsSourceAwareRunner: SourceActionRunning = {
+        // 声明式链路先过准入闸门：它的规则脚本在调用线程上同步跑，不限并发会占满协作线程池
+        // （搜索/换源卡死的根因，见 docs/KERNEL_MIGRATION_AND_HANG_AUDIT_2026-10-24.md）。
+        // JS 源不进闸门——它们在 JSSourceExecution 的专用队列上执行。
+        let logger = logger
+        SourcePipelineAdmission.shared.setLogSink { message in
+            logger.logRuntime(message, category: "engine")
+        }
+        return JSSourceActionRunner(
+            base: AdmissionControlledSourceActionRunner(base: XBSSourceActionRunner(
+                base: sourceActionRunner,
+                rollout: .current,
+                registry: xbsSourceRegistry,
+                kernel: xbsKernelService,
+                logger: logger
+            )),
+            engine: JSSourceEngine(
+                htmlXPathParser: htmlXPathParser,
+                jsonPathParser: jsonPathParser,
+                javaScriptRuntime: javaScriptRuntime,
+                urlNormalizer: urlNormalizer,
+                timeout: max(environment.javaScriptTimeout, 60)
+            ),
+            javaScriptRuntime: javaScriptRuntime
+        )
+    }()
+
+    /// 用户触发的搜索 / 发现 / 详情 / 目录 / 正文：请求被拒绝时标记“登录失效”。
+    /// 书源检测用 jsSourceAwareRunner，不计入。
+    lazy var userFacingSourceActionRunner: SourceActionRunning = {
+        SourceLoginRejectionObservingRunner(base: jsSourceAwareRunner, rejections: sourceLoginRejections)
+    }()
+
+    lazy var discoverEntryResolver: DiscoverEntryResolver = {
+        DiscoverEntryResolver(
+            htmlXPathParser: htmlXPathParser,
+            jsonPathParser: jsonPathParser,
+            javaScriptRuntime: javaScriptRuntime,
+            urlNormalizer: urlNormalizer,
+            logger: logger
+        )
+    }()
+
+    lazy var importSourcesUseCase: ImportSourcesUseCase = {
+        ImportSourcesUseCase(
+            validator: validator,
+            normalizer: normalizer,
+            repository: sourceRepository,
+            logger: logger,
+            xbsDecoder: xbsDecoder,
+            jsSourceExtractor: JSSourceConfigExtractor(
+                runtime: javaScriptRuntime,
+                timeout: environment.javaScriptTimeout
+            )
+        )
+    }()
+
+    lazy var builtinSampleBooks = BuiltinSampleBooks(
+        importer: importSourcesUseCase, sources: sourceRepository,
+        extras: bookExtraRepository, promote: promoteBookToBookshelfUseCase
+    )
+
+    lazy var searchBooksUseCase: SearchBooksUseCase = {
+        let searchRunner: any SourceActionRunning
+        #if DEBUG
+        searchRunner = C15SearchFixtureRunner.isEnabled
+            ? C15SearchFixtureRunner(base: userFacingSourceActionRunner) as any SourceActionRunning
+            : userFacingSourceActionRunner
+        #else
+        searchRunner = userFacingSourceActionRunner
+        #endif
+        return SearchBooksUseCase(
+            environment: environment,
+            sourceRepository: sourceRepository,
+            runner: searchRunner,
+            deduplicator: deduplicator,
+            appLogger: logger,
+            progressRepository: progressRepository,
+            healthStore: .shared,
+            mirrorStore: .shared
+        )
+    }()
+
+    lazy var searchBookCoversUseCase: SearchBookCoversUseCase = {
+        SearchBookCoversUseCase(
+            searchBooksUseCase: searchBooksUseCase,
+            sourceRepository: sourceRepository,
+            coverStore: coverStore,
+            legadoImageDecoder: legadoImageDecoder
+        )
+    }()
+
+    lazy var sourceCheckService: SourceCheckService = {
+        SourceCheckService(
+            sourceRepository: sourceRepository,
+            runner: jsSourceAwareRunner,
+            timeout: 60
+        )
+    }()
+
+    lazy var sourceCheckQuickService: SourceCheckService = {
+        SourceCheckService(
+            sourceRepository: sourceRepository,
+            runner: jsSourceAwareRunner,
+            defaultKeyword: "我的",
+            timeout: 25,
+            options: SourceCheckOptions(mode: .quick)
+        )
+    }()
+
+    lazy var sourceCheckReadingService: SourceCheckService = {
+        SourceCheckService(
+            sourceRepository: sourceRepository,
+            runner: jsSourceAwareRunner,
+            timeout: 45,
+            options: SourceCheckOptions(mode: .reading)
+        )
+    }()
+
+    lazy var sourceCheckJobRepository: SQLiteSourceCheckJobRepository = {
+        SQLiteSourceCheckJobRepository(database: database)
+    }()
+
+    lazy var sourceCheckCoordinator: SourceCheckCoordinator = {
+        SourceCheckCoordinator(
+            checkService: sourceCheckService,
+            quickCheckService: sourceCheckQuickService,
+            readingCheckService: sourceCheckReadingService,
+            sourceRepository: sourceRepository,
+            jobRepository: sourceCheckJobRepository,
+            logger: logger
+        )
+    }()
+
+    lazy var fetchBookDetailUseCase: FetchBookDetailUseCase = {
+        FetchBookDetailUseCase(
+            sourceRepository: sourceRepository,
+            runner: userFacingSourceActionRunner
+        )
+    }()
+
+    lazy var fetchChapterListUseCase: FetchChapterListUseCase = {
+        FetchChapterListUseCase(
+            sourceRepository: sourceRepository,
+            cacheRepository: cacheRepository,
+            runner: userFacingSourceActionRunner,
+            logger: logger
+        )
+    }()
+
+    /// 漫画目录解析：闭包注入两个查询，避免容器持有自身造成循环引用。
+    lazy var comicCatalogResolver: ComicCatalogResolver = {
+        let detail = fetchBookDetailUseCase
+        let chapters = fetchChapterListUseCase
+        return ComicCatalogResolver(
+            fetchDetail: { sourceID, detailURL, bookContext in
+                try await detail.execute(
+                    sourceID: sourceID,
+                    detailURL: detailURL,
+                    book: bookContext
+                ).0
+            },
+            fetchChapterList: { sourceID, chapterListURL, bookContext in
+                try await chapters.execute(
+                    sourceID: sourceID,
+                    chapterListURL: chapterListURL,
+                    bookContext: bookContext
+                )
+            }
+        )
+    }()
+
+    lazy var fetchChapterContentUseCase: FetchChapterContentUseCase = {
+        FetchChapterContentUseCase(
+            environment: environment,
+            sourceRepository: sourceRepository,
+            cacheRepository: cacheRepository,
+            runner: userFacingSourceActionRunner,
+            contentCleaner: contentCleaner,
+            logger: logger
+        )
+    }()
+
+    /// manga PR-3：漫画图片加载管线（下载/鉴权/解码/磁盘+内存缓存/并发预加载）。
+    lazy var comicImagePipeline: ComicImagePipeline = {
+        ComicImagePipeline(
+            transport: ResponseLoaderTransport(loader: responseLoader),
+            bytesDecoder: LegadoScriptImageDecoder(decoder: legadoImageDecoder),
+            diskCache: ComicImageCache()
+        )
+    }()
+
+    /// manga PR-6：漫画离线下载（与阅读预加载分离的独立任务）。
+    lazy var comicOfflineManager: ComicOfflineManager = {
+        ComicOfflineManager(pipeline: comicImagePipeline)
+    }()
+
+    /// manga PR-2：漫画章节清单获取（复用正文抓取，解析期关闭内联图片解码）。
+    lazy var fetchComicChapterUseCase: FetchComicChapterUseCase = {
+        FetchComicChapterUseCase(
+            chapterContent: fetchChapterContentUseCase,
+            sourceRepository: sourceRepository,
+            manifestRepository: comicManifestRepository
+        )
+    }()
+
+    lazy var sourceCandidatesCache = SourceCandidatesCache(defaults: .standard)
+
+    lazy var switchBookSourceUseCase: SwitchBookSourceUseCase = {
+        SwitchBookSourceUseCase(
+            fetchBookDetailUseCase: fetchBookDetailUseCase,
+            fetchChapterListUseCase: fetchChapterListUseCase,
+            fetchChapterContentUseCase: fetchChapterContentUseCase,
+            searchBooksUseCase: searchBooksUseCase,
+            sourceRepository: sourceRepository,
+            appLogger: logger,
+            candidatesCache: sourceCandidatesCache
+        )
+    }()
+
+    lazy var commitPreparedSourceSwitchUseCase: CommitPreparedSourceSwitchUseCase = {
+        CommitPreparedSourceSwitchUseCase(
+            migrationRepository: sourceSwitchMigrationRepository,
+            progressRepository: progressRepository,
+            bookExtraRepository: bookExtraRepository
+        )
+    }()
+
+    lazy var fetchSourceBookWorldUseCase: FetchSourceBookWorldUseCase = {
+        FetchSourceBookWorldUseCase(
+            sourceRepository: sourceRepository,
+            runner: userFacingSourceActionRunner,
+            requestTimeout: environment.requestTimeout
+        )
+    }()
+
+    let sourceSwitchMigrationRepository: SQLiteSourceSwitchMigrationRepository
+
+    /// Cookie 归属任务（v1 → v2 按书源分区，以及隔离开着时补跑的 `.ownerRuntime` 轮次）。
+    /// 隔离关着时旧 API 读写的是合并视图，迁移前后行为一样，异步跑是安全的。隔离开着时，
+    /// 属主 API 靠 `CookieManager.beginPendingOwnerAttribution()` 登记的闸门等这个任务，
+    /// 登记发生在 `init` 返回之前，见 `startCookieAttribution`。
+    private(set) var legacyCookieJarMigration: Task<Void, Never>?
+
+    init(
+        environment: AppEnvironment = .current,
+        databaseFilename: String = "mtsk.sqlite",
+        cookieManager: CookieManager = .shared,
+        readingWidgets: ReadingWidgetPublisher? = nil,
+        onReadingDataChange: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+        #if !SELF_SIGNED_FULL_ACCESS
+        self.readingWidgets = readingWidgets
+        #endif
+        self.environment = environment
+        self.logger = AppLogger()
+        let perfLogger = self.logger
+        PerfTrace.install { line in perfLogger.logRuntime(line, category: "diagnostic", level: .info) }
+        PerfTrace.markOnce("coldStart.containerBegin")
+        self.database = Database(filename: databaseFilename)
+        self.coverStore = CoverStore()
+        let contentFileStore = ChapterContentFileStore()
+        self.sourceRepository = SQLiteSourceRepository(database: database, fileStore: contentFileStore)
+        // 全量解码过的书源会留着复用（见 `SQLiteSourceRepository.cachedAll`，SE 上约 70 MB），
+        // 内存告急或进入后台时让出来。
+        MemoryPressureCoordinator.shared.registerHandler(name: "SQLiteSourceRepository.decodedSourceList") { [weak sourceRepository = self.sourceRepository] in
+            Task { await sourceRepository?.dropDecodedSourceList() }
+        }
+        #if canImport(UIKit)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { [weak sourceRepository = self.sourceRepository] _ in
+            Task { await sourceRepository?.dropDecodedSourceList() }
+        }
+        #endif
+        self.cacheRepository = SQLiteCacheRepository(database: database, fileStore: contentFileStore)
+        #if SELF_SIGNED_FULL_ACCESS
+        let progressChanged = onReadingDataChange
+        self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged)
+        #else
+        let progressChanged: @MainActor @Sendable () -> Void = {
+            onReadingDataChange?()
+            readingWidgets?.refresh()
+        }
+        self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged,
+            didRemove: { readingWidgets?.refresh() })
+        #endif
+        self.readAloudProgressRepository = SQLiteReadAloudProgressRepository(database: database)
+        self.comicManifestRepository = SQLiteComicManifestRepository(database: database)
+        self.comicReadingProgressRepository = SQLiteComicReadingProgressRepository(database: database, didSaveProgress: progressChanged)
+        self.bookExtraRepository = SQLiteBookExtraRepository(database: database)
+        self.bookmarkRepository = SQLiteBookmarkRepository(database: database)
+        self.bookAnnotationRepository = SQLiteBookAnnotationRepository(database: database, didSave: onReadingDataChange)
+        self.readingStatsRepository = SQLiteReadingStatsRepository(database: database)
+        self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(database: database)
+        self.sourceSwitchMigrationRepository = SQLiteSourceSwitchMigrationRepository(database: database)
+        self.validator = SourceValidator(environment: environment)
+        self.normalizer = SourceNormalizer()
+        self.cryptoBridge = CryptoBridge()
+        self.cookieManager = cookieManager
+        self.urlNormalizer = URLNormalizer()
+        self.pageGuard = PageGuard()
+        self.htmlXPathParser = HTMLXPathParser()
+        self.jsonPathParser = JSONPathParser()
+        self.contentCleaner = ContentCleaner()
+        self.deduplicator = SearchResultDeduplicator()
+        self.xbsDecoder = XBSDecoder()
+
+        // Eager: only what bookshelf needs for first paint
+        self.saveReadingProgressUseCase = SaveReadingProgressUseCase(
+            progressRepository: progressRepository,
+            coverStore: coverStore
+        )
+        self.saveComicProgressUseCase = SaveComicProgressUseCase(
+            readingProgress: self.saveReadingProgressUseCase,
+            comicProgressRepository: self.comicReadingProgressRepository
+        )
+        self.syncReadingProgressFromReadAloudUseCase = SyncReadingProgressFromReadAloudUseCase(
+            progressRepository: progressRepository
+        )
+        self.promoteBookToBookshelfUseCase = PromoteBookToBookshelfUseCase(
+            progressRepository: progressRepository
+        )
+        self.fetchBookshelfUseCase = FetchBookshelfUseCase(
+            progressRepository: progressRepository,
+            coverStore: coverStore,
+            cacheRepository: cacheRepository,
+            bookExtraRepository: bookExtraRepository,
+            sourceRepository: sourceRepository
+        )
+        self.fetchSearchHistoryUseCase = FetchSearchHistoryUseCase()
+        self.saveSearchHistoryUseCase = SaveSearchHistoryUseCase()
+        self.sanitizeReadingDataUseCase = SanitizeReadingDataUseCase(
+            cacheRepository: cacheRepository,
+            progressRepository: progressRepository,
+            logger: logger
+        )
+        // Heavy objects (JSRuntime, WebViewRunner, SourceActionRunner, network UseCases)
+        // are lazy — initialized on first access when user navigates to discover/search/reader.
+        let sourceRepository = self.sourceRepository
+        self.legacyCookieJarMigration = Self.startCookieAttribution(
+            cookieManager: cookieManager,
+            logger: logger,
+            loadSourceKeys: { @Sendable in try await sourceRepository.fetchSourceURLs() }
+        )
+        // Per-source WebKit stores (WebViewRunner, login page, source browser) log
+        // their opening and sign-out wipes; ids and counts only.
+        webDataStores.logger = logger
+        webDataStores.startLegacyDefaultStoreCleanup()
+    }
+
+    /// Each source's WebKit website data store; shared with the login page and
+    /// the source browser, which use `SourceWebsiteDataStoreProvider.shared` directly.
+    var webDataStores: SourceWebsiteDataStoreProvider { .shared }
+
+    private func prepareLegadoShelfRemoval(
+        bookID: String,
+        catalogURL: String?
+    ) async -> (@MainActor @Sendable () -> Void)? {
+        let sourceID = ReadingDataHealth.sourceID(from: bookID)
+        guard let bookURL = ReadingDataHealth.detailURL(from: bookID),
+              let stored = try? await sourceRepository.fetchSource(alias: sourceID),
+              let source = stored.normalized.legadoSource, source.hasContentEventListener,
+              let progress = try? await progressRepository.fetch(bookID: bookID),
+              progress.isInBookshelf else { return nil }
+
+        let summary = try? await cacheRepository.fetchBookshelfCatalogSummary(bookID: bookID)
+        let tocURL = ReadingDataHealth.trustedChapterListURL(catalogURL)
+            ?? ReadingDataHealth.trustedChapterListURL(summary?.catalogURL)
+            ?? ReadingDataHealth.trustedChapterListURL(summary?.cacheChapterListURL)
+        var context = ["bookUrl": bookURL, "name": progress.bookTitle, "author": progress.author]
+        context["tocUrl"] = tocURL
+        let service = legadoAccessActionService
+        return { [context] in
+            service.enqueueBookshelfEvent(.delBookShelf, source: source, book: context)
+        }
+    }
+
+    /// The WebView request a script's `java.webView` call turns into. It reads
+    /// and writes the calling source's cookie partition.
+    nonisolated static func webViewDescriptor(for webViewRequest: JSRuntime.WebViewRequest) -> RequestDescriptor {
+        let targetURL = webViewRequest.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let script = webViewRequest.js.trimmingCharacters(in: .whitespacesAndNewlines)
+        let html = webViewRequest.html.trimmingCharacters(in: .whitespacesAndNewlines)
+        return RequestDescriptor(
+            url: targetURL,
+            method: .get,
+            headers: [CookieManager.cookieJarHeader: "1"],
+            queryItems: [:],
+            bodyParams: [:],
+            bodyData: nil,
+            forbidCookie: false,
+            forbidCache: false,
+            cacheTime: nil,
+            sourceRegex: webViewRequest.sourceRegex,
+            useWebView: true,
+            webViewHTML: html.isEmpty ? nil : html,
+            webViewJs: script.isEmpty ? "document.documentElement.outerHTML" : script,
+            webViewJsDelay: 0,
+            webViewSkipUrls: [],
+            webViewSkipUrlsUnless: [],
+            webViewFinishOnCommit: false,
+            overrideURLRegex: webViewRequest.overrideURLRegex,
+            // Not an AnalyzeURL request; the owner only picks the cookie partition.
+            cookieOwnerKey: webViewRequest.sourceKey
+        )
+    }
+
+    /// Starts the cookie attribution this launch needs and returns its task.
+    ///
+    /// - Switch off (`isolatesByOwner == false`): only PR1's `.legacyJar` stage,
+    ///   exactly as before. No gate is registered, so nothing waits.
+    /// - Switch on: the `.ownerRuntime` stage, which attributes what the
+    ///   owner-less APIs wrote after PR1's pass. The gate is registered here,
+    ///   synchronously, before the task is created, so no `owner:` call can run
+    ///   ahead of the attribution; it is released when the task ends, whether it
+    ///   succeeded, could not list the sources or could not persist. A failure
+    ///   leaves the stage where it was and the next launch retries.
+    ///
+    /// A stage that is already reached starts nothing and registers nothing.
+    @discardableResult
+    static func startCookieAttribution(
+        cookieManager: CookieManager,
+        logger: AppLogger,
+        loadSourceKeys: @escaping @Sendable () async throws -> [String]
+    ) -> Task<Void, Never> {
+        let isolated = cookieManager.isolatesByOwner
+        let stage: LegacyCookieJarAttributionStage = isolated ? .ownerRuntime : .legacyJar
+        let reached = isolated ? cookieManager.hasAttributedForOwnerRuntime : cookieManager.hasMigratedLegacyCookieJar
+        // Only the first launch after the upgrade pays for loading every source.
+        guard !reached else { return Task {} }
+
+        let pending = isolated ? cookieManager.beginPendingOwnerAttribution() : nil
+        return Task.detached(priority: .utility) {
+            defer { pending?.finish() }
+            let sourceKeys: [String]
+            do {
+                sourceKeys = try await loadSourceKeys()
+            } catch {
+                logger.logRuntime("cookie jar attribution deferred: source list unavailable", level: .warning)
+                return
+            }
+            // Counts only; never cookie names or values.
+            let report = cookieManager.migrateLegacyCookieJar(sourceKeys: sourceKeys, stage: stage)
+            logger.logRuntime(
+                "cookie jar attribution stage=\(stage) \(report.status): sameOrigin=\(report.sameOriginCookies) "
+                    + "writeLedger=\(report.writeLedgerCookies) unscoped=\(report.unscopedCookies) "
+                    + "ownerCopies=\(report.ownerCopies) sources=\(sourceKeys.count)",
+                level: .info
+            )
+        }
     }
 }
-#endif
+
+private final class LockedStringBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+
+    func set(_ newValue: String?) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> String? {
+        lock.lock()
+        defer {
+            lock.unlock()
+        }
+        return value
+    }
+}

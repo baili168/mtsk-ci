@@ -148,7 +148,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
 
     func testReaderTailFetchesMoreAndUsesRelocatedCurrentChapter() async throws {
         var calls = 0
-        let (store, runner, _) = try await reader(seed: [chapters[1]], loader: { _, _ in [chapters[1]] },
+        let (store, runner, _) = try await reader(seed: [chapters[1]], loader: { _, _ in [self.chapters[1]] },
             resultLoader: { _, _, target in
                 calls += 1
                 if calls == 1 {
@@ -181,7 +181,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
 
     func testForcedReaderCatalogRefreshDoesNotPassOpeningTarget() async throws {
         var observedTarget: ReaderCatalogSessionStore.Target?
-        let (store, _, _) = try await reader(seed: [chapters[1]], loader: { _, _ in chapters },
+        let (store, _, _) = try await reader(seed: [chapters[1]], loader: { _, _ in self.chapters },
             resultLoader: { forceRefresh, _, target in
                 XCTAssertTrue(forceRefresh)
                 observedTarget = target

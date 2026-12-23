@@ -24,6 +24,16 @@ enum DatabaseTransientGuardViolation: Error {
     case targetBlockedByBookshelf(String)
 }
 
+/// Keeps the operation error available when transaction cleanup also fails.
+private struct DatabaseRollbackFailure: LocalizedError {
+    let originalError: any Error
+    let rollbackMessage: String
+
+    var errorDescription: String? {
+        "\(originalError.localizedDescription); additionally, transaction rollback failed: \(rollbackMessage)"
+    }
+}
+
 struct SQLiteStatement {
     let sql: String
     let bindings: [SQLiteValue]
@@ -71,8 +81,18 @@ actor Database {
                 return
             }
             do {
-                sqlite3_exec(pointer, "PRAGMA foreign_keys = ON;", nil, nil, nil)
-                sqlite3_exec(pointer, "PRAGMA journal_mode = WAL;", nil, nil, nil)
+                let busyTimeoutResult = sqlite3_busy_timeout(pointer, 5_000)
+                guard busyTimeoutResult == SQLITE_OK else {
+                    throw ReaderError.storageFailure("setting sqlite busy timeout failed: \(String(cString: sqlite3_errmsg(pointer)))")
+                }
+                try Self.execute("PRAGMA foreign_keys = ON;", dbPointer: pointer)
+                guard try Self.pragmaInteger("foreign_keys", dbPointer: pointer) == 1 else {
+                    throw ReaderError.storageFailure("sqlite foreign_keys pragma did not become enabled")
+                }
+                let journalMode = try Self.pragmaText("journal_mode = WAL", dbPointer: pointer)
+                guard journalMode.caseInsensitiveCompare("wal") == .orderedSame else {
+                    throw ReaderError.storageFailure("sqlite WAL mode unavailable (actual journal_mode: \(journalMode))")
+                }
                 try Self.runMigrations(dbPointer: pointer)
                 try Self.repairLegacySourceMetadata(dbPointer: pointer)
                 try Self.repairLegacyVideoSourceTypes(dbPointer: pointer)
@@ -1261,6 +1281,25 @@ actor Database {
         }
     }
 
+    private static func pragmaInteger(_ pragma: String, dbPointer: OpaquePointer) throws -> Int32 {
+        let statement = try prepare("PRAGMA \(pragma);", dbPointer: dbPointer)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw ReaderError.storageFailure("reading sqlite pragma \(pragma) failed: \(String(cString: sqlite3_errmsg(dbPointer)))")
+        }
+        return sqlite3_column_int(statement, 0)
+    }
+
+    private static func pragmaText(_ pragma: String, dbPointer: OpaquePointer) throws -> String {
+        let statement = try prepare("PRAGMA \(pragma);", dbPointer: dbPointer)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let value = sqlite3_column_text(statement, 0) else {
+            throw ReaderError.storageFailure("reading sqlite pragma \(pragma) failed: \(String(cString: sqlite3_errmsg(dbPointer)))")
+        }
+        return String(cString: value)
+    }
+
     private static func withTransaction<T>(
         dbPointer: OpaquePointer,
         operation: () throws -> T
@@ -1271,8 +1310,14 @@ actor Database {
             try execute("COMMIT TRANSACTION;", dbPointer: dbPointer)
             return result
         } catch {
-            sqlite3_exec(dbPointer, "ROLLBACK TRANSACTION;", nil, nil, nil)
-            throw error
+            let originalError = error
+            do {
+                try execute("ROLLBACK TRANSACTION;", dbPointer: dbPointer)
+            } catch {
+                let rollbackMessage = error.localizedDescription
+                throw DatabaseRollbackFailure(originalError: originalError, rollbackMessage: rollbackMessage)
+            }
+            throw originalError
         }
     }
 
