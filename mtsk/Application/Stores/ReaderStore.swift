@@ -1,3166 +1,4263 @@
 //
-//  RootView.swift
+//  ReaderStore.swift
 //  mtsk
 //
 //  Created by Codex on 2026/3/19.
 //
 
-import SwiftUI
-import UniformTypeIdentifiers
-import CoreSpotlight
-#if canImport(UIKit)
-import UIKit
-#endif
+import Combine
+import Foundation
+import OSLog
 
-/// iOS 15/16+ navigation compatibility boundary.
-///
-/// Keep call sites on this wrapper instead of scattering NavigationView/
-/// NavigationStack branches across feature views.
-struct CompatibleNavigationRoot<Sidebar: View, Content: View>: View {
-    private let prefersSplitNavigation: Bool
-    private let sidebar: Sidebar
-    private let content: Content
+private let readerPrefetchLogger = Logger(subsystem: "com.mantou.mtsk", category: "reader.prefetch")
 
-    init(
-        prefersSplitNavigation: Bool,
-        @ViewBuilder sidebar: () -> Sidebar,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.prefersSplitNavigation = prefersSplitNavigation
-        self.sidebar = sidebar()
-        self.content = content()
-    }
-
-    var body: some View {
-        if #available(iOS 16.0, *) {
-            if prefersSplitNavigation {
-                NavigationSplitView {
-                    sidebar
-                } detail: {
-                    NavigationStack {
-                        content.enablesInteractivePopGesture()
-                    }
-                }
-            } else {
-                NavigationStack {
-                    content.enablesInteractivePopGesture()
-                }
-            }
-        } else {
-            NavigationView {
-                content
-            }
-            .navigationViewStyle(StackNavigationViewStyle())
-        }
-    }
+enum ReaderIssueContext: String {
+    case initialLoad
+    case reloadCurrentChapter
+    case retryCurrentChapter
+    case previousChapter
+    case nextChapter
+    case jumpChapter
+    case catalogLoad
 }
 
-extension CompatibleNavigationRoot where Sidebar == EmptyView {
-    init(@ViewBuilder content: () -> Content) {
-        self.init(
-            prefersSplitNavigation: false,
-            sidebar: { EmptyView() },
-            content: content
-        )
-    }
-}
-
-private enum QuickGroupMoveTarget: Equatable, Identifiable {
-    case online(String)
-    case local(String)
-
-    var id: String {
-        switch self {
-        case .online(let id): return "online:\(id)"
-        case .local(let id): return "local:\(id)"
-        }
-    }
-}
-
-private enum HomeMode: String, CaseIterable, Identifiable {
-    case bookshelf = "书架"
-    case discover = "发现"
+enum ReaderRecoveryAction: String, Identifiable {
+    case retryFailedLoad = "重试正文"
+    case skipFailedChapter = "跳过该章"
+    case reloadCatalog = "重试目录"
+    case openCatalog = "打开目录"
+    case switchSource = "换源"
+    case recoverFirstChapter = "转到首章"
+    case openLogin = "打开登录"
+    case verifySite = "原站验证"
+    case openPayment = "打开购买"
+    case dismiss = "继续阅读"
+    case closeReader = "返回上一级"
+    case returnToShelf = "返回书架"
+    case copyDiagnostics = "复制诊断"
 
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        // Own keys: the header switch is narrow, so English uses a shorter word than the shelf title.
-        case .bookshelf: String(localized: "home.mode.bookshelf", defaultValue: "书架")
-        case .discover: String(localized: "home.mode.discover", defaultValue: "发现")
-        }
-    }
 }
 
-private struct RootHomeHeaderMetrics {
-    let screenWidth: CGFloat
+typealias ReaderChapterListLoader = (_ forceRefresh: Bool, _ refreshContext: ChapterListRefreshContext?) async throws -> [ChapterItem]
+struct ReaderChapterListLoadResult {
+    let chapters: [ChapterItem]
+    let report: SourceRunReport?
 
-    private var normalizedWidth: CGFloat {
-        max(screenWidth, 320)
-    }
-
-    private var isCompactPhone: Bool {
-        normalizedWidth < 390
-    }
-
-    var touchTarget: CGFloat { 44 }
-    var iconSpacing: CGFloat { isCompactPhone ? 2 : 6 }
-    var textButtonSpacing: CGFloat { isCompactPhone ? 8 : 14 }
-    var folderIconSize: CGFloat { isCompactPhone ? 21 : 22 }
-    var actionIconSize: CGFloat { isCompactPhone ? 20 : 21 }
-    var backIconSize: CGFloat { isCompactPhone ? 19 : 20 }
-    var textButtonSize: CGFloat { isCompactPhone ? 16 : 17 }
-    var discoverTitleSize: CGFloat { isCompactPhone ? 17 : 18 }
-    /// 香色首页导航栏：UIKit 标准 44pt，图标贴边 8pt（加 44pt 点击区后视觉边距约 16pt）。
-    var bookshelfHorizontalPadding: CGFloat { 8 }
-    var bookshelfTopPadding: CGFloat { 0 }
-    var bookshelfBottomPadding: CGFloat { 0 }
-    var bookshelfMinHeight: CGFloat { AppControlMetrics.homeBarHeight }
-    /// 发现页两侧是文字按钮（没有 44pt 图标框），直接留出 16pt 视觉边距。
-    var discoverHorizontalPadding: CGFloat { 16 }
-    var discoverTopPadding: CGFloat { 0 }
-    var discoverBottomPadding: CGFloat { 0 }
-    var discoverMinHeight: CGFloat { AppControlMetrics.homeBarHeight }
-
-    var modePickerWidth: CGFloat {
-        let reservedSideWidth = touchTarget * 2 + iconSpacing
-        let available = normalizedWidth - bookshelfHorizontalPadding * 2 - reservedSideWidth * 2 - 4
-        return min(Self.modePickerPreferredWidth, max(104, available))
-    }
-
-    /// 120pt fits the two-character Chinese titles; longer localized titles may take
-    /// whatever room the header has left (clamped by `available` above).
-    private static let modePickerPreferredWidth: CGFloat = {
-        let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        let widest = HomeMode.allCases
-            .map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
-            .max() ?? 0
-        return max(120, (widest + 24) * 2)
-    }()
-
-    var discoverTitleMaxWidth: CGFloat {
-        let reservedSideWidth = touchTarget * 2 + textButtonSpacing
-        let available = screenWidth - discoverHorizontalPadding * 2 - reservedSideWidth * 2 - 10
-        return max(0, available)
-    }
+    var state: ChapterCatalogState { report?.isPartialChapterList == true ? .truncated : .complete }
 }
+typealias ReaderChapterListResultLoader = (_ forceRefresh: Bool, _ refreshContext: ChapterListRefreshContext?, _ openingTarget: ReaderCatalogSessionStore.Target?) async throws -> ReaderChapterListLoadResult
 
-/// 导航路由使用全局 AppRoute（支持书源感知、工作流上下文与类型安全序列化）
+struct ReaderIssue: Identifiable {
+    enum Presentation {
+        case blocking
+        case banner
+    }
 
-private struct SourcePickerSectionModel: Identifiable {
-    let id: String
+    let id = UUID()
     let title: String
-    let sources: [SourceSummary]
+    let message: String
+    let recoverySuggestion: String
+    let presentation: Presentation
+    let actions: [ReaderRecoveryAction]
+    let context: ReaderIssueContext
+    let chapterTitle: String?
+    let failedChapterID: String?
+    let failedChapterURL: String?
+    let errorCategory: String?
+    let underlyingMessage: String
 }
 
-private struct HistoryLocalReaderPresentation: Identifiable {
-    let book: LocalBook
-    let epubSpineLayout: EPUBPublicationParser.SpineLayout
-    let isComic: Bool
+enum ReaderProgressDisplay: Equatable {
+    case catalog(current: Int, total: Int)
+    case catalogSyncing
+    case catalogNeedsRefresh
 
-    var id: String { book.id }
+    var text: String {
+        switch self {
+        case .catalog(let current, let total):
+            return "\(current)/\(total)"
+        case .catalogSyncing:
+            return "目录同步中"
+        case .catalogNeedsRefresh:
+            return "目录待刷新"
+        }
+    }
+
+    static func resolve(
+        chapterPosition: Int,
+        totalChapters: Int,
+        hasUsableCatalog: Bool,
+        catalogNotice: String?
+    ) -> ReaderProgressDisplay {
+        guard totalChapters > 1, hasUsableCatalog else {
+            if let catalogNotice,
+               catalogNotice.contains("失败")
+                   || catalogNotice.contains("为空")
+                   || catalogNotice.contains("重试目录") {
+                return .catalogNeedsRefresh
+            }
+            return .catalogSyncing
+        }
+        return .catalog(current: min(max(chapterPosition, 1), totalChapters), total: totalChapters)
+    }
 }
 
-struct RootView: View {
-    let container: DependencyContainer
-    @ObservedObject private var skinStore: AppSkinStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @StateObject private var bookshelfViewModel: BookshelfViewModel
-    @StateObject private var discoverViewModel: DiscoverViewModel
-    @StateObject private var sourceLibraryViewModel: SourceLibraryViewModel
-    @StateObject private var searchViewModelHolder: RootSearchViewModelHolder
-
-    private var searchViewModel: SearchViewModel {
-        searchViewModelHolder.searchViewModel
-    }
-
-    @State private var homeMode: HomeMode = .bookshelf
-    @Namespace private var dengxiaModeNamespace
-    /// 书架删除先确认：移出会连带删掉阅读进度、书签和自定义封面，没有撤销。
-    @State private var pendingBookshelfDeletion: BookshelfItemViewData?
-    /// 过滤规则被自动停用的提示。多半发生在阅读页里：主页那条 toast 在导航栈内容里，
-    /// 会被推入的阅读页盖住，所以单独挂在导航栈外层。
-    @State private var filterRuleToast: String?
-    @GestureState private var isDrawerGestureActive = false
-    @State private var drawerOffset: CGFloat = 0
-    @State private var drawerDragStartOffset: CGFloat = 0
-    @State private var drawerDragAnchorX: CGFloat = 0
-    @State private var drawerMenuWidth: CGFloat = 320
-    @State private var isDrawerHorizontalDrag = false
-    @State private var drawerAxisDecision: BookshelfDrawerPolicy.AxisDecision = .undecided
-    @StateObject private var navigationCoordinator = RootNavigationCoordinator<AppRoute>()
-    @State private var routedReaderSourceSwitchItem: BookshelfItemViewData?
-    @State private var historyLocalReader: HistoryLocalReaderPresentation?
-    @State private var historyLocalOpeningBookID: String?
-    @State private var historyTrialReaderItem: ReadingHistoryItem?
-    @State private var historyDetailItem: ReadingHistoryItem?
-    @State private var historyRefreshRevision = 0
-    @StateObject private var appState = RootAppStateController()
-    @ObservedObject private var checkJobs: SourceCheckCoordinator
-    @ObservedObject private var readAloudSession: ReadAloudSessionStore = .shared
-    @ObservedObject private var audioBookSession: AudioBookSessionStore = .shared
-    @ObservedObject private var miniPillDismissal: ListeningMiniPillDismissal = .shared
-    @ObservedObject private var voicePackCoordinator: VoicePackImportCoordinator = .shared
-    @State private var sourcePickerSearchText = ""
-    @State private var pendingDiscoverSourceAlias: String?
-    /// 切换书源页最近一次关闭的时刻（`ProcessInfo.systemUptime`），给 DiscoverBackGuard 用。
-    @State private var sourcePickerClosedAt: TimeInterval?
-    @State private var isBookshelfEditing = false
-    @State private var quickGroupMoveTarget: QuickGroupMoveTarget?
-    @State private var didBootstrap = false
-    @State private var didCompleteBootstrap = false
-    @State private var didAttemptStartupAutoResume = false
-    @State private var pendingSpotlightIdentifier: String?
-    #if SELF_SIGNED_FULL_ACCESS
-    private var widgetTrialItem: BookshelfItemViewData? { nil }
-    #else
-    @State private var pendingWidgetLink: ReadingWidgetLink?
-    @State private var widgetOpeningTask: Task<Void, Never>?
-    @State private var widgetTrialItem: BookshelfItemViewData?
-    #endif
-    @StateObject private var localBookLibrary: LocalBookLibrary
-    @State private var showsDocumentImport = false
-    /// The shelf header offers separate import entries; the picker narrows its
-    /// allowed types so "导入本地书籍" cannot silently pick a source file.
-    private enum ShelfImportScope { case all, books, sources }
-    @State private var shelfImportScope: ShelfImportScope = .all
-    @State private var pickedDocuments: [URL] = []
-    @State private var showsWiFiTransfer = false
-    @State private var externalSourceFiles: [(url: URL, didAccess: Bool, kind: ExternalFileImportKind)] = []
-    @State private var chapterRuleURL: URL?
-    @State private var showsChapterRuleImport = false
-    @State private var externalSourceImportTask: Task<Void, Never>?
-    @StateObject private var sharedSources: SharedSourcePresenter
-    @Environment(\.scenePhase) private var scenePhase
-    @SceneStorage("root.navigation.path.snapshot") private var rootNavigationPathSnapshot = ""
-    private let isUITesting: Bool = {
-        #if DEBUG
-        return ProcessInfo.processInfo.arguments.contains("-ui-testing")
-        #else
-        return false
-        #endif
-    }()
-    private let usesDiscoverUITestFixture: Bool = {
-        #if DEBUG
-        let processInfo = ProcessInfo.processInfo
-        let databaseName = processInfo.environment["MTSK_UI_TEST_DATABASE"]
-            .map { URL(fileURLWithPath: $0).lastPathComponent }
-        return processInfo.arguments.contains("-ui-testing")
-            && (processInfo.arguments.contains("-ui-test-discover-fixture")
-                || processInfo.arguments.contains(C15EarlyShelfFixture.argument))
-            && databaseName?.hasPrefix("mtsk-discover-") == true
-            && databaseName?.hasSuffix(".sqlite") == true
-        #else
-        return false
-        #endif
-    }()
-    private let usesReadingUITestFixture: Bool = {
-        #if DEBUG
-        let processInfo = ProcessInfo.processInfo
-        return processInfo.arguments.contains("-ui-testing")
-            && processInfo.arguments.contains(C15ReadingFlowFixture.argument)
-        #else
-        return false
-        #endif
-    }()
-    private var usesAnyUITestFixture: Bool {
-        usesDiscoverUITestFixture || usesReadingUITestFixture
-            || usesComicUITestFixture || usesAliceHouseToastUITestFixture
-    }
-    private let usesComicUITestFixture: Bool = {
-        #if DEBUG
-        let processInfo = ProcessInfo.processInfo
-        return processInfo.arguments.contains("-ui-testing")
-            && processInfo.arguments.contains(C15ComicReaderFixture.argument)
-        #else
-        return false
-        #endif
-    }()
-    private let usesAliceHouseToastUITestFixture: Bool = {
-        #if DEBUG
-        let processInfo = ProcessInfo.processInfo
-        return processInfo.arguments.contains("-ui-testing")
-            && processInfo.arguments.contains(C15AliceHouseToastFixture.argument)
-        #else
-        return false
-        #endif
-    }()
-    @AppStorage("bookshelf.display.mode") private var bookshelfDisplayModeRaw = BookshelfDisplayMode.list.rawValue
-    /// 书架顶部“快速检测中 N/M”进度条。默认隐藏，设置里可以打开；隐藏时只在检测完成后提示一下。
-    @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
-    @AppStorage("bookshelf.active.shelf") private var selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
-    @AppStorage(BookshelfCustomGroups.storageKey) private var customGroupsJSON = ""
-    @AppStorage("autoRead") private var autoReadAtLaunch = false
-
-    init(container: DependencyContainer) {
-        self.container = container
-        _sharedSources = StateObject(wrappedValue: SharedSourcePresenter(container: container))
-        _localBookLibrary = StateObject(wrappedValue: container.localBookLibrary)
-        _skinStore = ObservedObject(wrappedValue: container.skinStore)
-        _checkJobs = ObservedObject(wrappedValue: container.sourceCheckCoordinator)
-        _bookshelfViewModel = StateObject(wrappedValue: container.makeBookshelfViewModel())
-        _discoverViewModel = StateObject(
-            wrappedValue: DiscoverViewModel(
-                sourceRepository: container.sourceRepository,
-                fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-                discoverEntryResolver: container.discoverEntryResolver,
-                appLogger: container.logger,
-                onInvalidateResponseCache: { container.invalidateXBSResponseCache(for: [$0]) }
-            )
-        )
-        _sourceLibraryViewModel = StateObject(
-            wrappedValue: SourceLibraryViewModel(
-                importSourcesUseCase: container.importSourcesUseCase,
-                sourceRepository: container.sourceRepository,
-                logger: container.logger,
-                fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-                discoverEntryResolver: container.discoverEntryResolver,
-                sourceCheckService: container.sourceCheckService,
-                checkCoordinator: container.sourceCheckCoordinator
-            )
-        )
-        _searchViewModelHolder = StateObject(
-            wrappedValue: RootSearchViewModelHolder(
-                SearchViewModel(
-                    searchBooksUseCase: container.searchBooksUseCase,
-                    fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
-                    saveSearchHistoryUseCase: container.saveSearchHistoryUseCase,
-                    logger: container.logger
-                )
-            )
-        )
-    }
-
-    private var bookshelfDisplayMode: BookshelfDisplayMode {
-        BookshelfDisplayMode(rawValue: bookshelfDisplayModeRaw) ?? .list
-    }
-
-    private var selectedShelf: BookshelfShelfSelection {
-        let selection = BookshelfShelfSelection(rawValue: selectedShelfRaw) ?? .primary
-        if case .custom(let id) = selection,
-           !customGroups.contains(where: { $0.id == id }) { return .primary }
-        return selection
-    }
-
-    private var customGroups: [BookshelfCustomGroup] {
-        BookshelfCustomGroups.decode(customGroupsJSON)
-    }
-
-    private var shelfCounts: (defaultCount: Int, customCounts: [String: Int]) {
-        BookshelfCustomGroups.shelfCounts(
-            onlineBooks: bookshelfViewModel.books,
-            localBooks: localBookLibrary.books,
-            groups: customGroups
-        )
-    }
-
-    private var sourcePickerSections: [SourcePickerSectionModel] {
-        let filteredSources = discoverViewModel.sources.filter(sourceMatchesPickerQuery(_:))
-        return [
-            SourcePickerSectionModel(
-                id: "text",
-                title: String(localized: "文本/小说"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "text" }
-            ),
-            SourcePickerSectionModel(
-                id: "comic",
-                title: String(localized: "图片/漫画/壁纸"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "comic" }
-            ),
-            SourcePickerSectionModel(
-                id: "audio",
-                title: String(localized: "音频/音乐/听书"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "audio" }
-            ),
-            SourcePickerSectionModel(
-                id: "video",
-                title: String(localized: "视频/电影/电视剧"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "video" }
-            )
-        ]
-    }
-
-    private static func sourcePickerSymbol(_ id: String) -> String {
-        switch id {
-        case "comic": return "photo.on.rectangle"
-        case "audio": return "headphones"
-        case "video": return "play.rectangle"
-        default: return "book.closed"
-        }
-    }
-
-    private var discoverSourceName: String {
-        let name = discoverViewModel.selectedSource?.source.sourceName
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? String(localized: "未选择书源") : name
-    }
-
-    private var discoverSourceIdentifier: String {
-        guard let alias = discoverViewModel.selectedSource?.alias, !alias.isEmpty else {
-            return "discover.source.none"
-        }
-        return "discover.source.\(alias)"
-    }
-
-    /// Split out of `body`: the merged Home stage is large enough that a single
-    /// expression made Swift's type checker time out in Release.
-    private var homeStage: some View {
-            GeometryReader { geo in
-                // 参考截图实测：抽屉占 338/428（约 79%），右侧露出约 90pt 书架。
-                let visibleRightStrip: CGFloat = 90
-                let menuWidth = BookshelfDrawerPolicy.menuWidth(windowWidth: geo.size.width,
-                    isModern: AppSkinLayout.active.rootDrawer.isInk, classicVisibleStrip: visibleRightStrip)
-
-                ZStack(alignment: .leading) {
-                    if AppSkinLayout.active.rootDrawer.isInk {
-                        // 新版：纸色打底；抽屉拉出时书架页后退，露出的地方随进度渐变成抽屉的墨色。
-                        ZStack {
-                            if HomeHeaderAppearanceKind.active.usesPaperBackdrop {
-                                // 灯下：山水底铺满整屏（含状态栏和底部指示条），书架和发现页本身透明。
-                                DengxiaBackdrop()
-                            } else {
-                                InkPaper.canvas
-                            }
-                            LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
-                                           startPoint: .top, endPoint: .bottom)
-                                .opacity(homeMode == .bookshelf && menuWidth > 0
-                                    ? min(max(drawerOffset / menuWidth, 0), 1) : 0)
-                        }
-                        .ignoresSafeArea()
-                    } else {
-                        Color(.systemBackground)
-                            .ignoresSafeArea()
-                    }
-
-                    // 全 App 唯一的登录/验证呈现入口；产品页只发 request。
-                    SourceAuthenticationHost(
-                        coordinator: container.sourceAuthCoordinator,
-                        service: container.legadoAccessActionService,
-                        toastCenter: container.sourceScriptToastCenter,
-                        loginRejections: container.sourceLoginRejections,
-                        sourceRepository: container.sourceRepository,
-                        onInvalidateSourceCache: { sources in
-                            container.invalidateXBSResponseCache(for: sources)
-                        }
-                    )
-
-                    homeRootPage(screenSize: geo.size, menuWidth: menuWidth,
-                                 bottomSafeAreaInset: geo.safeAreaInsets.bottom)
-                        // 只刷新首页内容。导航栈、登录宿主和根弹窗必须保持身份，避免旧栈关闭时回写路由。
-                        .id(skinStore.renderIdentity)
-                        .animation(!HomeHeaderAppearanceKind.active.animatesModeSwitch ? nil
-                                   : AppMotion.navigation(reduceMotion: reduceMotion), value: homeMode)
-                        .overlay(alignment: .leading) {
-                            if homeMode == .discover,
-                               !discoverViewModel.isSourceSheetPresented,
-                               !container.sourceAuthCoordinator.isPrompting {
-                                Color.clear
-                                    .frame(width: 24)
-                                    .frame(maxHeight: .infinity)
-                                    .contentShape(Rectangle())
-                                    .highPriorityGesture(discoverBackGesture)
-                            }
-                        }
-
-                    if let toastMessage = appState.toastMessage {
-                        VStack {
-                            Spacer()
-                            AppToastBanner(message: toastMessage)
-                                .padding(.bottom, 28)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
-                    }
-
-                    if showSourceCheckBanner, let checkLine = checkJobs.bannerLine {
-                        VStack {
-                            Button {
-                                navigationCoordinator.present(.siteManager)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(checkLine)
-                                        .appFont(size: 12, weight: .semibold)
-                                        .foregroundStyle(Color.primary)
-                                        .lineLimit(1)
-                                    Text("查看")
-                                        .appFont(size: 12, weight: .semibold)
-                                        .foregroundStyle(Color.teal)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(Color(uiColor: .systemBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous))
-                                .shadow(color: .black.opacity(0.12), radius: 10, y: 5)
-                            }
-                            .padding(.top, AppSpacing.small)
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                    }
-                }
-                .ignoresSafeArea(.keyboard)
-            }
-    }
-
-    /// Keep each root subview under the compiler's type-check limit.
-    private var navigationShell: some View {
-            CompatibleNavigationRoot {
-                homeStage
-            .hidesNavigationBarCompat(isNavigationRoot: true)
-            .onChangeCompat(of: checkJobs.display) { display in
-                // 进度条默认隐藏：检测跑完只提示一下，两秒后自动消失（toast 自带）。
-                if let summary = display.completionSummary {
-                    appState.showToast(summary)
-                }
-            }
-            .compatibleNavigationDestination(item: $navigationCoordinator.route) { route in
-                switch route {
-                case .siteManager:
-                    SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
-                        .environmentObject(container)
-                case .sourceDetail(let alias):
-                    SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
-                        .environmentObject(container)
-                case .meSettings(let initialDestination):
-                    MeTabView(
-                        viewModel: container.meViewModel,
-                        initialDestination: initialDestination,
-                        localLibrary: localBookLibrary
-                    )
-                case .readingHistory:
-                    makeReadingHistoryView()
-                case .cloudBackup:
-                    #if SELF_SIGNED_FULL_ACCESS
-                    LocalBackupPage(controller: container.localBackupController)
-                    #else
-                    CloudBackupPage(viewModel: container.meViewModel, localLibrary: localBookLibrary)
-                    #endif
-                case .announcement:
-                    AnnouncementPage()
-                case .about:
-                    AboutPage()
-                case .shelfGroups:
-                    let counts = shelfCounts
-                    BookshelfGroupManagerView(
-                        selectedShelf: selectedShelf,
-                        defaultShelfCount: counts.defaultCount,
-                        customShelfCounts: counts.customCounts,
-                        onSelectShelf: { shelf in
-                            homeMode = .bookshelf
-                            selectedShelfRaw = shelf.rawValue
-                        },
-                        onDeleteGroup: { groupID in
-                            await deleteCustomGroup(groupID)
-                        }
-                    )
-                case .search(let query, let scopeID):
-                    SearchView(
-                        viewModel: searchViewModel,
-                        currentSourceID: scopeID ?? discoverViewModel.currentSearchSourceID,
-                        initialQuery: query,
-                        initialScope: scopeID.map { .single(sourceID: $0, sourceName: sourceDisplayName(for: $0)) },
-                        detailFactory: { makeBookDetailView($0) }
-                    )
-                case .discoverSourcePicker:
-                    sourcePickerPage
-                case .bookDetail(let sourceID, let detailURL, let bookID):
-                    makeBookDetailView(sourceID: sourceID, detailURL: detailURL, bookID: bookID)
-                case .chapterList(let sourceID, let detailURL, let bookID):
-                    makeChapterListView(sourceID: sourceID, detailURL: detailURL, bookID: bookID)
-                case .reader(let bookID, let sourceID, let locator):
-                    makeReaderView(bookID: bookID, sourceID: sourceID, locator: locator)
-                }
-            }
-        }
-    }
-
-    /// Root ZStack: the navigation shell plus the floating mini-pill and undo layers.
-    /// Split out of `body` so each stage stays small enough to type-check.
-    private var rootBase: some View {
-        ZStack(alignment: .topLeading) {
-            // iPad 与 iPhone 共用香色外壳（头部 + 抽屉）：系统分栏侧栏在 iOS 26 竖屏会浮在
-            // 内容和阅读器之上，功能又和抽屉重复。
-                navigationShell
-
-        let activeMiniPill = AudioBookSessionStore.resolveActiveMiniPill(
-            readAloudVisible: readAloudSession.isMiniPillVisible && !readAloudSession.isFullPlayerPresented
-                && !miniPillDismissal.isSuppressing(.readAloud),
-            readAloudActive: readAloudSession.isMiniPillActivelyPlaying,
-            readAloudSequence: readAloudSession.miniPillActivationSequence,
-            audioBookVisible: audioBookSession.isMiniPillVisible && !miniPillDismissal.isSuppressing(.audioBook),
-            audioBookActive: audioBookSession.isMiniPillActivelyPlaying,
-            audioBookSequence: audioBookSession.miniPillActivationSequence
-        )
-        if activeMiniPill == .readAloud {
-            GeometryReader { pillGeo in
-                ReadAloudMiniPillBar(
-                    sessionStore: readAloudSession,
-                    containerSize: pillGeo.size,
-                    safeAreaInsets: pillGeo.safeAreaInsets
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-                .zIndex(9999)
-            }
-        } else if activeMiniPill == .audioBook, let activeAudioVM = audioBookSession.activeViewModel {
-            GeometryReader { pillGeo in
-                AudioBookMiniPillBar(
-                    sessionStore: audioBookSession,
-                    viewModel: activeAudioVM,
-                    containerSize: pillGeo.size,
-                    safeAreaInsets: pillGeo.safeAreaInsets
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-                .zIndex(9999)
-            }
-        }
-        // 关闭悬浮胶囊后的撤销条（听书 L3）：几秒内可撤销，过时才真正停止听书。
-        if let pending = miniPillDismissal.pending {
-            GeometryReader { undoGeo in
-                ListeningMiniPillUndoBar(pending: pending) {
-                    withAnimation(AppMotion.standard) { miniPillDismissal.undo() }
-                }
-                .padding(.horizontal, AppSpacing.extraLarge)
-                .padding(.bottom, max(16, undoGeo.safeAreaInsets.bottom + 12))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-            .zIndex(9999)
-        }
-        }
-        .onChangeCompat(of: skinStore.revision) { _ in
-            // 旧手势的宿主被替换时可能没有 onEnded，根部的 @State 和跨行门禁却还在。
-            // 保留当前导航、导入队列、播放和授权会话，仅撤销首页瞬态操作。
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                closeDrawer(animated: false)
-                BookshelfSwipeGate.isBlockingDrawer = false
-                isBookshelfEditing = false
-                pendingBookshelfDeletion = nil
-            }
-        }
-    }
-
-    /// Root base plus the theme, voice-pack and local-file presentation group.
-    private var rootDialogs: some View {
-        rootBase
-        // 主题导入确认页在稳定的根宿主上，关闭后再推进导入队列。
-        .sheet(item: $skinStore.pendingImport, onDismiss: skinStore.importPresentationDidDismiss) { request in
-            ThemeImportPreviewView(store: skinStore, request: request)
-        }
-        .sheet(item: Binding(
-            get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.pendingImport },
-            set: { voicePackCoordinator.pendingImport = $0 }
-        )) { pending in
-            VoicePackImportPreviewSheet(coordinator: voicePackCoordinator, pending: pending)
-        }
-        .premiumPaywallSheet(feature: Binding(
-            get: { voicePackCoordinator.isPresentedInManager ? nil : voicePackCoordinator.paywallFeature },
-            set: { voicePackCoordinator.paywallFeature = $0 }
-        ))
-        .onChangeCompat(of: voicePackCoordinator.toastMessage) { message in
-            guard let message else { return }
-            appState.showToast(message)
-            voicePackCoordinator.toastMessage = nil
-        }
-        .onChangeCompat(of: voicePackCoordinator.errorMessage) { message in
-            guard let message else { return }
-            appState.showToast(message)
-            voicePackCoordinator.errorMessage = nil
-        }
-        // UI 测试：夹具书源是启动后异步导入的。导入完成前不让首页进无障碍树，
-        // 否则测试抢在导入前搜索会得到「没有找到匹配结果」（以前共享库里有旧书源，掩盖了这个竞态）。
-        .accessibilityHidden(usesAnyUITestFixture && !didCompleteBootstrap)
-        // 书源脚本提示的根宿主：登录弹窗关闭后，未显示完的提示（如“登录成功”）在这里继续显示。
-        .sheet(isPresented: $showsDocumentImport, onDismiss: {
-            // 等文件选择器完全收起再导航，避免书源预览与选择器竞争展示。
-            pickedDocuments = []
-            shelfImportScope = .all
-            // The document picker can still be finishing its dismissal while
-            // scenePhase is not active yet. Retry once after it settles.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                processExternalSourceFilesIfNeeded()
-            }
-        }) {
-            LocalDocumentImportPicker(
-                allowedContentTypes: {
-                    switch shelfImportScope {
-                    case .books: return LocalBook.importTypes
-                    case .sources: return [.json, .javaScript, SourceExportBuilder.xbsType]
-                    case .all: return LocalBook.importTypes + [.javaScript, SourceExportBuilder.xbsType]
-                    }
-                }(),
-                allowsMultipleSelection: true,
-                onPick: { result in
-                    switch result {
-                    case .success(let urls):
-                        pickedDocuments = []
-                        // Handle here, while the picker still owns its
-                        // security-scoped URLs; onDismiss can race with state
-                        // propagation for large EPUB files.
-                        for url in urls { handleOpenURL(normalizedLocalImportURL(url)) }
-                    case .failure(let error): appState.showToast(String(localized: "文件选择失败：\(error.localizedDescription)"))
-                    }
-                    showsDocumentImport = false
-                }, onCancel: { showsDocumentImport = false })
-        }
-        .sheet(isPresented: $showsChapterRuleImport) {
-            if let chapterRuleURL {
-                CompatibleNavigationRoot {
-                    LocalBookSettingsView(library: container.localBookLibrary, initialRuleURL: chapterRuleURL)
-                }
-            }
-        }
-        .sheet(isPresented: $showsWiFiTransfer) {
-            LocalWiFiTransferSheet(
-                initialTab: .book,
-                localLibrary: localBookLibrary
-            )
-        }
-        .alert("本地书籍", isPresented: Binding(get: { localBookLibrary.errorMessage != nil }, set: { if !$0 { localBookLibrary.errorMessage = nil } })) {
-            Button("确定", role: .cancel) { localBookLibrary.errorMessage = nil }
-        } message: { Text(localBookLibrary.errorMessage ?? "") }
-    }
-
-    /// Dialogs plus the full-screen player covers and the source-script toast host.
-    private var rootModalHosts: some View {
-        rootDialogs
-        .task {
-            await localBookLibrary.load()
-            #if DEBUG
-            if isUITesting && ProcessInfo.processInfo.arguments.contains("-ui-test-local-reading-fixture") {
-                do { try await AppSkinLocalReadingFixture.seed(into: localBookLibrary) }
-                catch { localBookLibrary.errorMessage = "本地阅读测试数据加载失败：\(error.localizedDescription)" }
-            }
-            #endif
-            openPendingSpotlightItem()
-            scheduleSpotlightReindex()
-        }
-        .sourceScriptToastHost(container.sourceScriptToastCenter)
-        .fullScreenCover(item: $historyLocalReader, onDismiss: { historyRefreshRevision += 1 }) { presentation in
-            localReader(for: presentation)
-        }
-        .fullScreenCover(isPresented: $readAloudSession.isFullPlayerPresented) {
-            AudioBookPlayerModalView(sessionStore: readAloudSession)
-                .environmentObject(container)
-        }
-        .fullScreenCover(isPresented: $audioBookSession.isFullPlayerPresented) {
-            if let activeAudioVM = audioBookSession.activeViewModel {
-                CompatibleNavigationRoot {
-                    AudioBookPlayerView(viewModel: activeAudioVM)
-                }
-                .environmentObject(container)
-            }
-        }
-    }
-
-    /// Modal hosts plus the one-time bootstrap task.
-    private var rootBootstrapTask: some View {
-        rootModalHosts
-        .task {
-                guard !didBootstrap else { return }
-                didBootstrap = true
-                defer {
-                    didCompleteBootstrap = true
-                    sharedSources.enable()
-                    processExternalSourceFilesIfNeeded()
-                    #if DEBUG && targetEnvironment(simulator)
-                    if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-external-source-queue") {
-                        exerciseExternalSourceQueueFixture()
-                    }
-                    #endif
-                    openPendingSpotlightItem()
-                    scheduleStartupAutoResumeIfNeeded()
-                    scheduleSpotlightReindex()
-                }
-                if isUITesting, ProcessInfo.processInfo.arguments.contains("-ui-test-reset-navigation") {
-                    // Background/foreground UI cases persist SceneStorage independently
-                    // of their isolated databases. Only those fixtures request a reset.
-                    rootNavigationPathSnapshot = ""
-                } else {
-                    navigationCoordinator.restorePath(from: rootNavigationPathSnapshot)
-                }
-                // 进度修复要扫一遍全部进度行；和首次读书架同时跑，书架不用等它。
-                // 修复通常为 0（只修旧版本留下的坏数据），真修了再重读一次书架。
-                let sanitizeUseCase = container.sanitizeReadingDataUseCase
-                async let repairs = isUITesting ? 0 : sanitizeUseCase.executeCriticalProgressRepairs()
-                await bookshelfViewModel.load()
-                let criticalProgressRepairCount = await repairs
-                if criticalProgressRepairCount > 0 {
-                    await bookshelfViewModel.load()
-                }
-                // 对标安卓 SearchViewModel.init：从书架加载匹配键集合
-                searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
-                if isUITesting {
-                    if usesDiscoverUITestFixture {
-                        await loadDiscoverUITestFixture()
-                    }
-                    if usesReadingUITestFixture {
-                        await loadReadingUITestFixture()
-                        #if DEBUG
-                        let args = ProcessInfo.processInfo.arguments
-                        if let index = args.firstIndex(of: "-ui-test-feedback-shelf-count"), index + 1 < args.count,
-                           let count = Int(args[index + 1]), (1...40).contains(count) {
-                            do {
-                                try await C15ReadingFlowFixture.seedFeedbackShelf(count: count, repository: container.progressRepository)
-                                await bookshelfViewModel.load()
-                            } catch { appState.showToast(String(localized: "反馈测试书架加载失败")) }
-                        }
-                        #endif
-                    }
-                    if usesComicUITestFixture {
-                        await loadComicUITestFixture()
-                    }
-                    if usesAliceHouseToastUITestFixture {
-                        await loadAliceHouseToastUITestFixture()
-                    }
-                    searchViewModel.loadHistories()
-                    return
-                }
-                Task { [weak container] in
-                    guard let container else { return }
-                    #if !SELF_SIGNED_FULL_ACCESS
-                    do {
-                        // 真装了示例书时 PromoteBookToBookshelfUseCase 会发 bookshelfDidChange 触发重载；
-                        // 已装过时什么都没变，不再无条件重载（冷启动多出一次全量加载）。
-                        try await container.builtinSampleBooks.installIfNeeded()
-                    } catch {
-                        container.logger.log("builtin samples failed: \(error.localizedDescription)", category: "bookshelf")
-                        appState.showToast(String(localized: "示例书籍安装失败，不影响导入和阅读其他书籍"))
-                    }
-                    #endif
-                    searchViewModel.loadHistories()
-                }
-                Task { [weak container] in
-                    guard let container else { return }
-                    let cleanupReport = await container.sanitizeReadingDataUseCase.execute()
-                    let combinedReport = ReadingDataCleanupReport(
-                        repairedProgressCount: cleanupReport.repairedProgressCount + criticalProgressRepairCount,
-                        repairedCacheCount: cleanupReport.repairedCacheCount,
-                        removedCacheCount: cleanupReport.removedCacheCount
-                    )
-                    guard let message = combinedReport.toastMessage else { return }
-                    await MainActor.run {
-                        appState.showToast(message)
-                    }
-                }
-            }
-    }
-
-    /// Bootstrap stage plus the home, navigation and shelf observers.
-    private var rootObservers: some View {
-        rootBootstrapTask
-        .onChangeCompat(of: homeMode) { mode in
-            AppHaptics.selection()
-            if mode == .bookshelf {
-                discoverViewModel.cancelActiveLoads()
-            } else {
-                isBookshelfEditing = false
-                closeDrawer(animated: false)
-            }
-        }
-        // 对标安卓：书架数据变化时同步更新搜索页的 bookshelf 匹配集合
-        .onChangeCompat(of: bookshelfViewModel.books.count) { _ in
-            searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
-        }
-        // 书源库变化（删除/导入/启用）后同步刷新发现页书源列表，
-        // 否则切换书源里还留着已删除的书源
-        .onReceive(sourceLibraryViewModel.$sources.dropFirst()) { _ in
-            guard discoverViewModel.hasLoadedSourceCatalog else { return }
-            Task {
-                await discoverViewModel.refreshSourceCatalog()
-            }
-        }
-        .onChangeCompat(of: discoverViewModel.isSourceSheetPresented) { isPresented in
-            guard isPresented else { return }
-            guard canOpenDiscoverAction else {
-                discoverViewModel.isSourceSheetPresented = false
-                return
-            }
-            pendingDiscoverSourceAlias = discoverViewModel.selectedSource?.alias
-            navigationCoordinator.present(.discoverSourcePicker)
-        }
-        .onChangeCompat(of: navigationCoordinator.route) { _ in
-            rootNavigationPathSnapshot = navigationCoordinator.encodedPathSnapshot()
-        }
-        .onChangeCompat(of: scenePhase) { phase in
-            guard phase == .active else { return }
-            sharedSources.enable()
-            processExternalSourceFilesIfNeeded()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            sharedSources.enable()
-            processExternalSourceFilesIfNeeded()
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            guard isUITesting, didCompleteBootstrap else { return }
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-home-share-json") {
-                exerciseHomeShareFixture()
-            } else if ProcessInfo.processInfo.arguments.contains("-ui-test-share-xbs-in-catalog") {
-                exerciseCatalogShareFixture()
-            }
-        }
-        #endif
-        .onContinueUserActivity(CSSearchableItemActionType) { activity in
-            handleSpotlightActivity(activity)
-        }
-        .onChangeCompat(of: bookshelfViewModel.booksRevision) { _ in
-            scheduleSpotlightReindex()
-        }
-    }
-
-    /// Root observers plus notification and transient toast handlers.
-    private var rootNotificationObservers: some View {
-        rootObservers
-        .onChangeCompat(of: localBookLibrary.books) { _ in
-            scheduleSpotlightReindex()
-        }
-        .sheet(item: $quickGroupMoveTarget) { target in
-            BookshelfGroupNameEditor(
-                title: String(localized: "新建分组"),
-                saveTitle: String(localized: "创建并移入"),
-                onSave: { name in try await createGroupAndMove(name: name, target: target) }
-            )
-        }
-        .onAppear { PerfTrace.markOnce("coldStart.rootAppear") }
-        .onReceive(NotificationCenter.default.publisher(for: ReaderContentFilterStore.didAutoDisableRulesNotification)) { note in
-            guard let names = note.userInfo?["names"] as? [String], !names.isEmpty else { return }
-            let message = ReaderContentFilterStore.autoDisabledMessage(names: names)
-            withAnimation(AppMotion.standard) { filterRuleToast = message }
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                guard filterRuleToast == message else { return }
-                withAnimation(AppMotion.standard) { filterRuleToast = nil }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if let filterRuleToast {
-                AppToastBanner(message: filterRuleToast)
-                    .padding(.bottom, 28)
-                    .padding(.horizontal, 16)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            PerfTrace.mark("memoryWarning")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            PerfTrace.mark("background")
-        }
-        .pageLifecycleLog("RootView") {
-            "mode=\(homeMode.rawValue) books=\(bookshelfViewModel.books.count) sources=\(discoverViewModel.sources.count)"
-        }
-    }
-
-    /// Notification handlers plus application-level event observers.
-    private var rootEventObservers: some View {
-        rootNotificationObservers
-        // ★ t7: 接收 JSRuntime 发出的禁用/删除书源通知，执行实际数据库操作
-        .onReceive(NotificationCenter.default.publisher(for: .legadoDisableSourceRequested)) { notification in
-            appState.handleSourceMutationNotification(
-                notification,
-                action: .disable,
-                container: container,
-                sourceLibraryViewModel: sourceLibraryViewModel,
-                discoverViewModel: discoverViewModel
-            )
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .legadoDeleteSourceRequested)) { notification in
-            appState.handleSourceMutationNotification(
-                notification,
-                action: .delete,
-                container: container,
-                sourceLibraryViewModel: sourceLibraryViewModel,
-                discoverViewModel: discoverViewModel
-            )
-        }
-        #if !SELF_SIGNED_FULL_ACCESS
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if #available(iOS 16.1, *) { ListeningActivityController.shared.foregrounded() }
-        }
-        #endif
-        .onReceive(NotificationCenter.default.publisher(for: .portableBackupDidRestore)) { _ in
-            searchViewModel.loadHistories()
-            Task { await sourceLibraryViewModel.loadSources() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { _ in
-            #if !SELF_SIGNED_FULL_ACCESS
-            container.readingWidgets?.refresh()
-            #endif
-            bookshelfViewModel.requestReload {
-                searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
-                container.logger.log(
-                    "bookshelfDidChange reloaded books=\(bookshelfViewModel.books.count)",
-                    category: "bookshelf"
-                )
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .mtskOpenAppDeepLink)) { notification in
-            guard let url = notification.object as? URL else { return }
-            handleOpenURL(url)
-        }
-    }
-
-    var body: some View {
-        rootEventObservers
-        .environment(\.appSkin, skinStore.skin)
-        .environment(\.appTheme, skinStore.theme)
-        // Observe the selected theme here so controls update without relaunching.
-        .tint(skinStore.theme.palette.optional(.appTint))
-        .readerSystemStatusBarHost(
-            defaultColorScheme: nil,
-            isFullPlayerPresented: readAloudSession.isFullPlayerPresented || audioBookSession.isFullPlayerPresented
-        )
-        .overlay(alignment: .bottomLeading) {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-skin-state") {
-                RootSkinStateDiagnosticProbe(
-                    bookshelfViewModel: bookshelfViewModel,
-                    searchViewModel: searchViewModel,
-                    rootObjectIDs: [
-                        ObjectIdentifier(bookshelfViewModel), ObjectIdentifier(discoverViewModel),
-                        ObjectIdentifier(sourceLibraryViewModel), ObjectIdentifier(searchViewModel),
-                        ObjectIdentifier(navigationCoordinator), ObjectIdentifier(appState),
-                        ObjectIdentifier(localBookLibrary)
-                    ].map { String(describing: $0) },
-                    listeningSessionID: String(describing: ObjectIdentifier(readAloudSession))
-                )
-            }
-            #endif
-        }
-        // Receive documents outside navigation, sheets and the reader's appearance
-        // host. A cold handoff must not wait for shelf loading or data repairs.
-        .background(SharedSourceWindowAnchor(presenter: sharedSources).frame(width: 1, height: 1).allowsHitTesting(false))
-        .onAppear { sharedSources.configure(library: sourceLibraryViewModel) }
-        .onOpenURL { handleOpenURL($0) }
-        .onReceive(NotificationCenter.default.publisher(for: LocalTXTChapterDefaults.receivedSharedFileNotification)) { note in
-            guard let url = note.object as? URL else { return }
-            presentChapterRuleImport(from: url)
-        }
-    }
-
-    private func homeRootPage(screenSize: CGSize, menuWidth: CGFloat, bottomSafeAreaInset: CGFloat) -> some View {
-        let counts = shelfCounts
-        let themeRevision = skinStore.revision
-        let drawerVisible = homeMode == .bookshelf && drawerOffset > 0.5
-        return ZStack(alignment: .leading) {
-            VStack(spacing: 0) {
-                homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
-                if HomeHeaderAppearanceKind.active.showsHeaderDivider {
-                    Divider()
-                        .overlay(Color(.separator))
-                        .inkHairlineIfRefined()
-                }
-
-                ZStack {
-                    BookshelfHomePane(
-                        viewModel: bookshelfViewModel,
-                        localLibrary: localBookLibrary,
-                        viewportWidth: screenSize.width,
-                        bottomSafeAreaInset: bottomSafeAreaInset,
-                        displayMode: bookshelfDisplayMode,
-                        selectedShelf: selectedShelf,
-                        customGroups: customGroups,
-                        isEditing: $isBookshelfEditing,
-                        navigationResetRevision: navigationCoordinator.resetRevision,
-                        onOpenDiscover: {
-                            homeMode = .discover
-                        },
-                        onShowPrimaryShelf: {
-                            selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
-                        },
-                        onToast: { appState.showToast($0) },
-                        onToggleDisplayMode: {
-                            bookshelfDisplayModeRaw = (bookshelfDisplayMode == .cover ? BookshelfDisplayMode.list : .cover).rawValue
-                        },
-                        onImport: { showsDocumentImport = true },
-                        onNewShelf: { navigationCoordinator.present(.shelfGroups) },
-                        onManageShelf: { navigationCoordinator.present(.shelfGroups) },
-                        onImportLocalBooks: {
-                            shelfImportScope = .books
-                            showsDocumentImport = true
-                        },
-                        onImportSources: {
-                            shelfImportScope = .sources
-                            showsDocumentImport = true
-                        },
-                        onCreateGroupAndMoveOnline: { bookID in
-                            quickGroupMoveTarget = .online(bookID)
-                        },
-                        onCreateGroupAndMoveLocal: { bookID in
-                            quickGroupMoveTarget = .local(bookID)
-                        },
-                        detailFactory: { item, opensSourceSwitch, onSourceSwitchCompleted in
-                            makeBookshelfDetailView(
-                                item,
-                                autoPresentSourceSwitch: opensSourceSwitch,
-                                onSourceSwitchCompleted: onSourceSwitchCompleted
-                            )
-                        },
-                        readerFactory: { item, onSourceSwitch in
-                            readerDestination(for: item, onSourceSwitch: onSourceSwitch)
-                        },
-                        opensOutsideNavigation: { item in
-                            presentAudioBookIfNeeded(item)
-                        },
-                        onDelete: { item in
-                            pendingBookshelfDeletion = item
-                        }
-                    )
-                    .alert(
-                        "从书架删除《\(pendingBookshelfDeletion?.title ?? "")》？",
-                        isPresented: Binding(
-                            get: { pendingBookshelfDeletion != nil },
-                            set: { if !$0 { pendingBookshelfDeletion = nil } }
-                        ),
-                        presenting: pendingBookshelfDeletion
-                    ) { item in
-                        Button("取消", role: .cancel) { pendingBookshelfDeletion = nil }
-                        Button("删除", role: .destructive) {
-                            pendingBookshelfDeletion = nil
-                            Task { await bookshelfViewModel.remove(bookID: item.bookID) }
-                        }
-                    } message: { _ in
-                        Text("阅读进度、书签、自定义封面与简介会一起删除，且无法恢复。")
-                    }
-                    .opacity(homeMode == .bookshelf ? 1 : 0)
-                    .accessibilityHidden(homeMode != .bookshelf)
-                    .allowsHitTesting(homeMode == .bookshelf && !drawerVisible && !isDrawerHorizontalDrag)
-
-                    if homeMode == .discover {
-                        DiscoverView(
-                            viewModel: discoverViewModel,
-                            bottomSafeAreaInset: bottomSafeAreaInset,
-                            onManageSources: { if canOpenDiscoverAction { navigationCoordinator.present(.siteManager) } },
-                            onOpenSourceSettings: { if canOpenDiscoverAction { navigationCoordinator.present(.sourceDetail(alias: $0)) } },
-                            onSearch: { query, sourceID in presentSearch(query: query, sourceID: sourceID) },
-                            detailFactory: { makeBookDetailView($0) }
-                        )
-                    }
-                }
-            }
-            .frame(width: screenSize.width, height: screenSize.height)
-            .background(HomeHeaderAppearanceKind.active.hasTransparentPageBackground ? Color.clear : InkPaper.pageCanvas)
-            .modifier(InkDrawerPushEffect(
-                progress: homeMode == .bookshelf && menuWidth > 0 ? min(max(drawerOffset / menuWidth, 0), 1) : 0
-            ))
-            .offset(x: homeMode == .bookshelf ? drawerOffset : 0)
-
-            if drawerVisible {
-                // 参考截图里露出的书架是原色（#FAFAFA），香色抽屉不压暗，只拦截点击用来收起（对标 CWMaskView）。
-                Color.clear
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .offset(x: drawerOffset)
-                    .allowsHitTesting(!isDrawerHorizontalDrag)
-                    .onTapGesture {
-                        closeDrawer(animated: true)
-                    }
-                    .accessibilityLabel("关闭菜单")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityIdentifier("root.drawer.dismiss")
-                    .transition(.identity)
-            }
-
-            DrawerSidebar(
-                isCoverMode: bookshelfDisplayMode == .cover,
-                selectedShelf: selectedShelf,
-                defaultShelfCount: counts.defaultCount,
-                customGroups: customGroups,
-                customShelfCounts: counts.customCounts,
-                revealProgress: menuWidth > 0 ? min(max(drawerOffset / menuWidth, 0), 1) : 1,
-                onTapItem: handleDrawerItem
-            )
-            .frame(width: menuWidth, height: screenSize.height)
-            .offset(x: drawerOffset - menuWidth)
-            .accessibilityHidden(!drawerVisible)
-            .allowsHitTesting(drawerVisible && !isDrawerHorizontalDrag)
-        }
-        .frame(width: screenSize.width, height: screenSize.height, alignment: .leading)
-        .contentShape(Rectangle())
-        .modifier(drawerGesture(menuWidth: menuWidth))
-        .onAppear {
-            syncDrawerState(menuWidth: menuWidth)
-        }
-        .onChangeCompat(of: menuWidth) { updated in
-            syncDrawerState(menuWidth: updated)
-        }
-        .onChangeCompat(of: isDrawerGestureActive) { active in
-            guard !active else { return }
-            // SwiftUI can cancel a drag when a child scroll view takes the touch.
-            // onEnded is then skipped; never leave the menu at a partial offset.
-            Task { @MainActor in
-                await Task.yield()
-                guard themeRevision == skinStore.revision, !isDrawerGestureActive else { return }
-                drawerAxisDecision = .undecided
-                drawerDragAnchorX = 0
-                guard isDrawerHorizontalDrag else {
-                    BookshelfSwipeGate.isDrawerDragging = false
-                    return
-                }
-                let deltaX = drawerOffset - drawerDragStartOffset
-                settleDrawer(menuWidth: menuWidth, translation: deltaX, predicted: deltaX)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func homeHeader(menuWidth: CGFloat, screenWidth: CGFloat) -> some View {
-        let metrics = RootHomeHeaderMetrics(screenWidth: screenWidth)
-
-        if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
-            dengxiaHomeHeader(metrics: metrics, menuWidth: menuWidth)
-        } else if homeMode == .discover {
-            discoverHomeHeader(metrics: metrics)
-        } else {
-            ZStack {
-                if HomeHeaderAppearanceKind.active.usesInkControls {
-                    InkSegmentedControl(
-                        options: HomeMode.allCases.map { (value: $0, title: $0.title) },
-                        selection: $homeMode,
-                        accessibilityIdentifier: "home.mode.picker",
-                        providesSelectionFeedback: false
-                    )
-                    .frame(width: metrics.modePickerWidth)
-                } else {
-                    Picker("", selection: $homeMode) {
-                        ForEach(HomeMode.allCases) { mode in
-                            Text(mode.title)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                                .tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: metrics.modePickerWidth)
-                    .accessibilityIdentifier("home.mode.picker")
-                }
-
-                HStack(spacing: metrics.iconSpacing) {
-                    homeHeaderLeading(metrics: metrics, menuWidth: menuWidth)
-                    Spacer()
-                    homeHeaderTrailing(metrics: metrics)
-                }
-            }
-            .frame(minHeight: metrics.bookshelfMinHeight)
-            .padding(.horizontal, metrics.bookshelfHorizontalPadding)
-            .padding(.top, metrics.bookshelfTopPadding)
-            .padding(.bottom, metrics.bookshelfBottomPadding)
-        }
-    }
-
-    @ViewBuilder
-    private func discoverHomeHeader(metrics: RootHomeHeaderMetrics) -> some View {
-        if HomeHeaderAppearanceKind.active.usesInkControls {
-            inkDiscoverHeader(metrics: metrics)
-        } else {
-            classicDiscoverHeader(metrics: metrics)
-        }
-    }
-
-    /// 新版发现页顶栏：圆形返回、居中书源名胶囊（点开切换书源）、右侧圆形搜索与登录。
-    private func inkDiscoverHeader(metrics: RootHomeHeaderMetrics) -> some View {
-        ZStack {
-            Button {
-                discoverViewModel.isSourceSheetPresented = true
-            } label: {
-                HStack(spacing: 6) {
-                    Text(discoverSourceName.replacingOccurrences(of: "🦁", with: ""))
-                        .modifier(InkDiscoverTitleFont())
-                        .foregroundStyle(InkPaper.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(InkPaper.inkSecondary)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(Capsule(style: .continuous).fill(Self.inkHeaderFill))
-                .frame(maxWidth: metrics.discoverTitleMaxWidth)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("当前书源\(discoverSourceName)，切换书源")
-            .accessibilityIdentifier(discoverSourceIdentifier)
-
-            HStack(spacing: 8) {
-                inkHeaderCircle("chevron.left", label: String(localized: "返回书架"), identifier: "root.discover.back.button") {
-                    guard !isDiscoverBackGuarded(trigger: "button") else { return }
-                    homeMode = .bookshelf
-                }
-                Spacer()
-                inkHeaderCircle("magnifyingglass", label: String(localized: "搜索"), identifier: "root.search.button") {
-                    presentSearch()
-                }
-                DiscoverSourceLoginButton(
-                    source: discoverViewModel.selectedSource,
-                    container: container,
-                    viewModel: discoverViewModel,
-                    authCoordinator: container.sourceAuthCoordinator
-                ) { source in
-                    SourceLoginStatusLabel(source: source, iconOnly: true)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(InkPaper.ink)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Self.inkHeaderFill))
-                        .contentShape(Rectangle())
-                }
-            }
-        }
-        .frame(minHeight: metrics.discoverMinHeight)
-        .padding(.horizontal, metrics.discoverHorizontalPadding)
-        .padding(.top, metrics.discoverTopPadding)
-        .padding(.bottom, metrics.discoverBottomPadding)
-        .background(InkPaper.canvas)
-    }
-
-    /// 纸墨的顶栏按钮底；灯下不铺底，只留图标和字。
-    private static var inkHeaderFill: Color {
-        HomeHeaderAppearanceKind.active.headerButtonFill
-    }
-
-    /// 灯下顶栏：左菜单、中间「书架 / 发现」胶囊、右搜索；书架和发现两页共用，铺在山水底上。
-    private func dengxiaHomeHeader(metrics: RootHomeHeaderMetrics, menuWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Button {
-                if homeMode != .bookshelf {
-                    homeMode = .bookshelf
-                    Task { @MainActor in
-                        await Task.yield()
-                        toggleDrawer(menuWidth: menuWidth)
-                    }
-                } else {
-                    toggleDrawer(menuWidth: menuWidth)
-                }
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 19, weight: .regular))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("打开菜单")
-            .accessibilityIdentifier("root.drawer.button")
-            Spacer(minLength: 8)
-            dengxiaModeSwitch
-            Spacer(minLength: 8)
-            Button { presentSearch() } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("搜索")
-            .accessibilityIdentifier("root.search.button")
-        }
-        .frame(minHeight: 50)
-        .padding(.horizontal, 10)
-        .padding(.top, 2)
-    }
-
-    /// 「书架 / 发现」胶囊：选中项白底轻投影。
-    private var dengxiaModeSwitch: some View {
-        HStack(spacing: 0) {
-            ForEach(HomeMode.allCases) { mode in
-                let selected = homeMode == mode
-                Button {
-                    withAnimation(AppSkinTokens.active.standard.animation) { homeMode = mode }
-                } label: {
-                    Text(mode.title)
-                        .appFont(size: 15, weight: selected ? .medium : .regular)
-                        .foregroundStyle(selected ? InkPaper.ink : InkPaper.inkSecondary)
-                        .padding(.horizontal, 20)
-                        .frame(height: 34)
-                        .background {
-                            if selected {
-                                Capsule().fill(InkPaper.surface)
-                                    .shadow(color: .black.opacity(0.10), radius: 1.5, x: 0, y: 1)
-                                    .matchedGeometryEffect(id: "dengxia.mode", in: dengxiaModeNamespace)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("home.mode.\(mode == .bookshelf ? "bookshelf" : "discover")")
-            }
-        }
-        .padding(3)
-        .background(Capsule().fill(InkPaper.surface.opacity(0.6)))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.mode.picker")
-    }
-
-    private func inkHeaderCircle(_ systemImage: String, label: String, identifier: String,
-                                 action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(InkPaper.ink)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(Self.inkHeaderFill))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(AppPressableButtonStyle())
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
-    }
-
-    private func classicDiscoverHeader(metrics: RootHomeHeaderMetrics) -> some View {
-        ZStack {
-            // Center title: the source name as imported.
-            Button {
-                discoverViewModel.isSourceSheetPresented = true
-            } label: {
-                Text(discoverSourceName)
-                    .appFont(size: metrics.discoverTitleSize, weight: .bold)
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                // Reserve both action areas; the overlaid title must not draw or receive taps there.
-                .frame(width: metrics.discoverTitleMaxWidth, height: metrics.touchTarget)
-                .clipped()
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("当前书源\(discoverSourceName)，切换书源")
-            .accessibilityIdentifier(discoverSourceIdentifier)
-
-            HStack {
-                // Left: < 返回
-                AppBackButton(title: String(localized: "返回"), tint: AppPalette.navigationTint) {
-                    guard !isDiscoverBackGuarded(trigger: "button") else { return }
-                    homeMode = .bookshelf
-                }
-                .accessibilityLabel("返回书架")
-                .accessibilityIdentifier("root.discover.back.button")
-
-                Spacer()
-
-                // Right: 搜索  登录
-                HStack(spacing: AppSpacing.standard) {
-                    Button {
-                        presentSearch()
-                    } label: {
-                        Text("搜索")
-                            .appFont(size: 17, weight: .regular)
-                            .foregroundStyle(AppPalette.navigationTint)
-                            .frame(minHeight: metrics.touchTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityLabel("搜索")
-                    .accessibilityIdentifier("root.search.button")
-
-                    // 点书源名已经能切换书源，这里放登录入口（原「切换」按钮）。
-                    DiscoverSourceLoginButton(
-                        source: discoverViewModel.selectedSource,
-                        container: container,
-                        viewModel: discoverViewModel,
-                        authCoordinator: container.sourceAuthCoordinator
-                    ) { source in
-                        SourceLoginStatusLabel(source: source, iconOnly: true)
-                            .font(.system(size: 17, weight: .regular))
-                            .foregroundStyle(AppPalette.navigationTint)
-                            .frame(minWidth: metrics.touchTarget, minHeight: metrics.touchTarget)
-                            .contentShape(Rectangle())
-                    }
-                }
-            }
-        }
-        .frame(minHeight: metrics.discoverMinHeight)
-        .padding(.horizontal, metrics.discoverHorizontalPadding)
-        .padding(.top, metrics.discoverTopPadding)
-        .padding(.bottom, metrics.discoverBottomPadding)
-        .background(Color(.systemBackground))
-    }
-
-    @ViewBuilder
-    private func homeHeaderLeading(metrics: RootHomeHeaderMetrics, menuWidth: CGFloat) -> some View {
-        if homeMode == .bookshelf {
-            AppTopBarIconButton(
-                systemImage: HomeHeaderAppearanceKind.active.drawerButtonSymbol,
-                accessibilityLabel: String(localized: "打开菜单"),
-                accessibilityIdentifier: "root.drawer.button",
-                iconSize: metrics.folderIconSize
-            ) {
-                toggleDrawer(menuWidth: menuWidth)
-            }
-        } else {
-            Color.clear
-                .frame(width: metrics.touchTarget, height: metrics.touchTarget)
-                .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder
-    private func homeHeaderTrailing(metrics: RootHomeHeaderMetrics, tint: Color = AppPalette.navigationTint) -> some View {
-        AppTopBarIconButton(
-            systemImage: "magnifyingglass",
-            accessibilityLabel: String(localized: "搜索"),
-            accessibilityIdentifier: "root.search.button",
-            tint: tint,
-            iconSize: metrics.actionIconSize
-        ) {
-            presentSearch()
-        }
-
-        if homeMode == .bookshelf {
-            Menu {
-                Button { showsDocumentImport = true } label: { Label("导入书籍或书源", systemImage: "square.and.arrow.down") }
-                Button { showsWiFiTransfer = true } label: { Label("WiFi 传书与字体", systemImage: "wifi") }
-                Button { navigationCoordinator.present(.siteManager) } label: { Label("管理书源", systemImage: "globe") }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: metrics.actionIconSize + 1, weight: .regular))
-                    .foregroundStyle(tint)
-                    .frame(width: metrics.touchTarget, height: metrics.touchTarget)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("导入与书源管理")
-            .accessibilityIdentifier("root.siteManager.button")
-        }
-    }
-
-    private var sourcePickerPage: some View {
-        DiscoverSourcePickerView(
-            sections: sourcePickerSections.map {
-                DiscoverSourcePickerView.Section(id: $0.id, title: $0.title, symbol: Self.sourcePickerSymbol($0.id), sources: $0.sources)
-            },
-            current: sourcePickerSearchText.isEmpty ? discoverViewModel.selectedSource.map(SourceSummary.init) : nil,
-            selectedAlias: pendingDiscoverSourceAlias,
-            isSearching: !sourcePickerSearchText.isEmpty
-        ) { source in
-            pendingDiscoverSourceAlias = source.alias
-            // 选中就关页，不等新书源加载完：书源慢时选择页停着不动，用户会去点左上角「<」，
-            // 选择页自己关掉的瞬间这一下就落到发现页同一位置的「< 返回」上，直接回了书架。
-            sourcePickerClosedAt = ProcessInfo.processInfo.systemUptime
-            discoverViewModel.isSourceSheetPresented = false
-            navigationCoordinator.dismissPresentedRoute()
-            discoverViewModel.startSourceSwitch(source)
-        }
-        .searchable(text: $sourcePickerSearchText, prompt: String(localized: "搜索名称与 host"))
-        .navigationTitle("切换书源")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            pendingDiscoverSourceAlias = discoverViewModel.selectedSource?.alias
-        }
-        .onDisappear {
-            discoverViewModel.isSourceSheetPresented = false
-            // 点「<」或左滑关掉也一样记下：保护期从选择页真正离开屏幕时算起。
-            sourcePickerClosedAt = ProcessInfo.processInfo.systemUptime
-        }
-    }
-
-    /// 切换书源页刚关上的一小会儿里，发现页不回书架，见 DiscoverBackGuard。
-    /// 挡下时记一行日志，误触回书架这类问题能直接从 app.log 里对上。
-    private func isDiscoverBackGuarded(trigger: String) -> Bool {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard let closedAt = sourcePickerClosedAt,
-              !DiscoverBackGuard.allowsBack(now: now, pickerClosedAt: closedAt) else { return false }
-        container.logger.log(
-            "discover back ignored trigger=\(trigger) sincePickerClosed=\(String(format: "%.2f", now - closedAt))s",
-            category: "page"
-        )
-        return true
-    }
-
-    private func handleDrawerItem(_ item: DrawerMenuItem) {
-        closeDrawer(animated: true)
-        switch item {
-        case .readingHistory:
-            navigationCoordinator.present(.readingHistory)
-        case .cloudBackup:
-            navigationCoordinator.present(.cloudBackup)
-        case .siteManager:
-            navigationCoordinator.present(.siteManager)
-        case .coverMode:
-            isBookshelfEditing = false
-            let nextMode: BookshelfDisplayMode = (bookshelfDisplayMode == .cover ? .list : .cover)
-            bookshelfDisplayModeRaw = nextMode.rawValue
-            appState.showToast(String(localized: "已切换到\(nextMode.title)模式"))
-        case .defaultShelf:
-            homeMode = .bookshelf
-            selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
-        case .customShelf(let group):
-            homeMode = .bookshelf
-            selectedShelfRaw = BookshelfShelfSelection.custom(group.id).rawValue
-        case .selectBooks:
-            homeMode = .bookshelf
-            isBookshelfEditing = true
-        case .manageGroups:
-            navigationCoordinator.present(.shelfGroups)
-        case .announcement:
-            navigationCoordinator.present(.announcement)
-        case .about:
-            navigationCoordinator.present(.about)
-        case .settings:
-            navigationCoordinator.present(.meSettings(initialDestination: nil))
-        }
-    }
-
-    @MainActor
-    private func createGroupAndMove(name: String, target: QuickGroupMoveTarget) async throws {
-        var groups = try BookshelfCustomGroups(json: customGroupsJSON)
-        let created = try groups.add(name: name)
-        customGroupsJSON = try groups.encoded()
-        do {
-            switch target {
-            case .online(let bookID):
-                try await bookshelfViewModel.move(bookID: bookID, toGroupID: created.id)
-            case .local(let bookID):
-                try await localBookLibrary.move(id: bookID, toGroupID: created.id)
-            }
-        } catch {
-            if var latest = try? BookshelfCustomGroups(json: customGroupsJSON) {
-                latest.remove(id: created.id)
-                if let restored = try? latest.encoded() { customGroupsJSON = restored }
-            }
-            throw error
-        }
-        appState.showToast(String(localized: "已新建「\(created.name)」并移入书籍"))
-    }
-
-    @MainActor
-    private func deleteCustomGroup(_ groupID: String) async {
-        if case .custom(let activeID) = BookshelfShelfSelection(rawValue: selectedShelfRaw),
-           activeID == groupID {
-            selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
-        }
-        try? await bookshelfViewModel.clearGroupID(groupID)
-        try? await localBookLibrary.clearGroupID(groupID)
-    }
-
-    private func handleOpenURL(_ url: URL) {
-        #if !SELF_SIGNED_FULL_ACCESS
-        if let link = ReadingWidgetLink(url: url) {
-            widgetOpeningTask?.cancel()
-            pendingWidgetLink = link
-            openPendingWidgetItem()
-            return
-        }
-        if url.scheme == "mtsk", url.host == "listening", url.pathComponents.count == 2,
-           #available(iOS 16.1, *), let owner = ListeningActivityController.shared.activeOwner(sessionID: url.lastPathComponent) {
-            if owner.kind == .audioBook { audioBookSession.openFullPlayer() }
-            else { readAloudSession.isFullPlayerPresented = true }
-            return
-        }
-        #endif
-        if url.isFileURL {
-            guard !externalSourceFiles.contains(where: { $0.url == url }) else { return }
-            let access = url.startAccessingSecurityScopedResource()
-            if ExternalFileImportKind(fileURL: url) == .chapterRules {
-                presentChapterRuleImport(from: url)
-                if access { url.stopAccessingSecurityScopedResource() }
-                return
-            }
-            if SharedSourceDocument.accepts(url) {
-                sharedSources.configure(library: sourceLibraryViewModel)
-                sharedSources.acceptDocument(SharedSourceDocument(url, didAccess: access))
-                return
-            }
-            #if SELF_SIGNED_FULL_ACCESS
-            if [LocalBackupArchive.fileExtension, "mtskbackup"].contains(url.pathExtension.lowercased()) {
-                sharedSources.enqueueBackup(url, didAccess: access)
-                return
-            }
-            #endif
-            guard let kind = ExternalFileImportKind(fileURL: url) else {
-                if access { url.stopAccessingSecurityScopedResource() }
-                appState.showToast(String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。"))
-                return
-            }
-            externalSourceFiles.append((url, access, kind))
-            processExternalSourceFilesIfNeeded()
-            return
-        }
-        if VoicePackImportParser.isSupportedVoicePackDeepLink(url) {
-            Task { @MainActor in
-                await voicePackCoordinator.importFromDeepLink(url)
-            }
-            return
-        }
-        let routeKey = (url.host ?? url.pathComponents.dropFirst().first ?? "").lowercased()
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let queryItems = components?.queryItems ?? []
-        func queryValue(for keys: [String]) -> String? {
-            for key in keys {
-                if let item = queryItems.first(where: { $0.name.lowercased() == key.lowercased() }),
-                   let value = item.value, !value.isEmpty {
-                    return value
-                }
-            }
+enum ReaderFailedChapterSkipResolver {
+    static func targetIndex(
+        failedIndex: Int,
+        context: ReaderIssueContext,
+        chapterCount: Int,
+        isReadable: (Int) -> Bool = { _ in true }
+    ) -> Int? {
+        let step: Int
+        switch context {
+        case .previousChapter:
+            step = -1
+        case .nextChapter, .jumpChapter:
+            step = 1
+        case .initialLoad, .reloadCurrentChapter, .retryCurrentChapter, .catalogLoad:
             return nil
         }
-
-        switch routeKey {
-        case "bookshelf", "shelf":
-            homeMode = .bookshelf
-            navigationCoordinator.resetPath()
-        case "discover":
-            homeMode = .discover
-            navigationCoordinator.resetPath()
-        case "search":
-            let query = queryValue(for: ["q", "query", "keyWord", "keyword"])
-            let scopeID = queryValue(for: ["source", "sourceID", "scopeID", "scope"])
-            presentSearch(query: query, sourceID: scopeID, external: true)
-        case "book", "bookdetail", "detail":
-            if let sourceID = queryValue(for: ["source", "sourceID"]),
-               let detailURL = queryValue(for: ["detailUrl", "url", "detailURL"]) {
-                let bookID = queryValue(for: ["bookID", "bookId", "id"])
-                navigationCoordinator.present(.bookDetail(sourceID: sourceID, detailURL: detailURL, bookID: bookID))
-            }
-        case "chapterlist", "toc", "catalog":
-            if let sourceID = queryValue(for: ["source", "sourceID"]),
-               let detailURL = queryValue(for: ["detailUrl", "url", "detailURL"]) {
-                let bookID = queryValue(for: ["bookID", "bookId", "id"])
-                navigationCoordinator.present(.chapterList(sourceID: sourceID, detailURL: detailURL, bookID: bookID))
-            }
-        case "reader", "read":
-            if let bookID = queryValue(for: ["bookID", "bookId", "id"]),
-               let sourceID = queryValue(for: ["source", "sourceID"]) {
-                presentReaderRoute(bookID: bookID, sourceID: sourceID)
-            }
-        case "import":
-            // `mtsk://import?src=https://…/书源.json`：下载、解析，弹出预览由用户确认，不会直接写入。
-            guard let src = queryValue(for: ["src", "url"]) else {
-                appState.showToast(String(localized: "导入链接缺少书源地址。"))
-                return
-            }
-            let links = SourceQRLinks.parse(url.absoluteString)
-            sharedSources.enqueue(links: links.isEmpty ? src : links.joined(separator: "\n"), library: sourceLibraryViewModel)
-        case "sources", "site", "site-manager":
-            navigationCoordinator.present(.siteManager)
-        case "settings":
-            navigationCoordinator.present(.meSettings(initialDestination: nil))
-        case "reading-history", "reading_history", "history", "footprint":
-            navigationCoordinator.present(.readingHistory)
-        case "cloudbackup", "cloud-backup", "cloud_backup":
-            navigationCoordinator.present(.cloudBackup)
-        case "about":
-            navigationCoordinator.present(.about)
-        case "announcement", "announcements":
-            navigationCoordinator.present(.announcement)
-        default:
-            break
-        }
-    }
-
-    /// Spotlight 搜索 PR5：系统搜索结果点击后回调。只认 SpotlightBookIdentifier 编码过的
-    /// identifier；解不出来（比如书已经被删、或来自其它来源的活动）就提示一下，不静默失败。
-    private func handleSpotlightActivity(_ activity: NSUserActivity) {
-        pendingSpotlightIdentifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String
-        openPendingSpotlightItem()
-    }
-
-    #if !SELF_SIGNED_FULL_ACCESS
-    private func openPendingWidgetItem() {
-        guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce, let link = pendingWidgetLink else { return }
-        pendingWidgetLink = nil
-        widgetOpeningTask = Task { @MainActor in
-            do {
-                switch link.library {
-                case .local:
-                    await localBookLibrary.load()
-                    guard !Task.isCancelled else { return }
-                    if let book = localBookLibrary.books.first(where: { ReadingWidgetLink.digest($0.id) == link.token }) {
-                        audioBookSession.isFullPlayerPresented = false
-                        readAloudSession.isFullPlayerPresented = false
-                        openLocalBook(bookID: book.id, replacingCurrent: true)
-                        return
-                    }
-                case .online:
-                    guard let entry = try await container.progressRepository.widgetEntry(token: link.token) else { break }
-                    let item = await container.fetchBookshelfUseCase.itemForResuming(entry)
-                    guard !Task.isCancelled else { return }
-                    historyLocalOpeningBookID = nil
-                    historyLocalReader = nil
-                    readAloudSession.isFullPlayerPresented = false
-                    if readerDestinationKind(for: item) == .audio {
-                        audioBookSession.presentFullPlayer(with: bookshelfViewModel.makeAudioPlayerViewModel(for: item, isInBookshelf: entry.isInBookshelf))
-                    } else {
-                        audioBookSession.isFullPlayerPresented = false
-                        widgetTrialItem = entry.isInBookshelf ? nil : item
-                        navigationCoordinator.present(.reader(bookID: entry.bookID, sourceID: item.sourceID, locator: entry.locator))
-                    }
-                    return
-                }
-                if !Task.isCancelled { appState.showToast(String(localized: "这本书的阅读记录已移除")) }
-            } catch {
-                if !Task.isCancelled { appState.showToast(String(localized: "无法读取这本书的进度")) }
-            }
-        }
-    }
-
-    #endif
-
-    private func openPendingSpotlightItem() {
-        #if !SELF_SIGNED_FULL_ACCESS
-        openPendingWidgetItem()
-        #endif
-        guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce, let identifier = pendingSpotlightIdentifier else { return }
-        pendingSpotlightIdentifier = nil
-        if let bookID = SpotlightBookIdentifier.onlineBookID(from: identifier) {
-            guard let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) else {
-                appState.showToast(String(localized: "这本书可能已被移出书架"))
-                return
-            }
-            presentReaderRoute(bookID: item.bookID, sourceID: item.sourceID)
-            return
-        }
-        if let bookID = SpotlightBookIdentifier.localBookID(from: identifier) {
-            openLocalBook(bookID: bookID)
-        }
-    }
-
-    private var hasPendingStartupExternalOpen: Bool {
-        if pendingSpotlightIdentifier != nil { return true }
-        #if !SELF_SIGNED_FULL_ACCESS
-        if pendingWidgetLink != nil || widgetOpeningTask != nil { return true }
-        #endif
-        return !externalSourceFiles.isEmpty || externalSourceImportTask != nil
-    }
-
-    /// 启动自动续读：等启动导航/深链/本地书架都落定后再决定，且只尝试一次。
-    private func scheduleStartupAutoResumeIfNeeded() {
-        guard autoReadAtLaunch, !didAttemptStartupAutoResume else { return }
-        didAttemptStartupAutoResume = true
-        Task { @MainActor in
-            // 给 SceneStorage 恢复和外部打开留出一拍；期间如果已有路由则不抢。
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard StartupAutoResumePolicy.shouldAttempt(
-                enabled: autoReadAtLaunch,
-                alreadyAttempted: false,
-                hasRestoredNavigation: navigationCoordinator.route != nil || !navigationCoordinator.path.isEmpty,
-                hasPendingExternalOpen: hasPendingStartupExternalOpen
-            ) else { return }
-
-            await localBookLibrary.load()
-            let snapshots = (try? await container.progressRepository.fetchAllProgress(limit: 1)) ?? []
-            let localBook: LocalBook?
-            do {
-                localBook = try await localBookLibrary.lastReadBook()
-            } catch {
-                localBook = nil
-            }
-            guard let target = StartupAutoResumePolicy.preferredTarget(
-                online: snapshots.first?.entry,
-                localBook: localBook
-            ) else { return }
-            guard navigationCoordinator.route == nil, navigationCoordinator.path.isEmpty,
-                  !hasPendingStartupExternalOpen else { return }
-
-            switch target {
-            case .online(let bookID, let sourceID, let locator):
-                if bookshelfViewModel.books.contains(where: { $0.bookID == bookID }) {
-                    presentReaderRoute(bookID: bookID, sourceID: sourceID, locator: locator)
-                } else {
-                    let sourceType = BookRuntimeKindStore.shared.sourceType(
-                        sourceID: sourceID,
-                        urls: [locator?.chapterURL].compactMap { $0 }
-                    )
-                    guard ReaderDestinationKind(sourceType: sourceType) == .text else { return }
-                    navigationCoordinator.present(.reader(bookID: bookID, sourceID: sourceID, locator: locator))
-                }
-            case .local(let bookID):
-                openLocalBook(bookID: bookID)
-            }
-        }
-    }
-
-    /// Spotlight 搜索 PR5：书架或本地书库变化后调用；内部自带防抖，连续触发只会在
-    /// 最后一次改动后真正索引一次。
-    private func scheduleSpotlightReindex() {
-        guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce,
-              !bookshelfViewModel.isShowingProvisionalBooks else { return }
-        SpotlightBookIndexer.shared.scheduleReindex(
-            bookshelfItems: bookshelfViewModel.books,
-            localBooks: localBookLibrary.books,
-            coverStore: container.coverStore
-        )
-    }
-
-    #if DEBUG && targetEnvironment(simulator)
-    private func exerciseHomeShareFixture() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("共享书源 (1).JSON")
-        do {
-            let data = Data(#"[{"bookSourceName":"主界面分享","bookSourceUrl":"https://home-share.invalid/"}]"#.utf8)
-            try data.write(to: url, options: .atomic)
-            handleOpenURL(url)
-        } catch { appState.showToast(error.localizedDescription) }
-    }
-
-    private func exerciseCatalogShareFixture() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("catalog-share.xbs")
-        do {
-            let json = Data(#"{"目录分享测试":{"sourceName":"目录分享测试","sourceUrl":"https://catalog-share.invalid","sourceType":"text","searchBook":{"validConfig":true,"requestInfo":"https://catalog-share.invalid/search","parserID":"DOM","list":"//li","bookName":"//a/text()","detailUrl":"//a/@href"}}}"#.utf8)
-            try XBSEncoder.encode(json).write(to: url, options: .atomic)
-            handleOpenURL(url)
-        } catch { appState.showToast(error.localizedDescription) }
-    }
-
-    private func exerciseExternalSourceQueueFixture() {
-        Task { @MainActor in
-            guard let link = URL(string: "mtsk://import?src=https%3A%2F%2Fqueue-fail.invalid%2Fsources.json") else { return }
-            handleOpenURL(link)
-            do {
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("queue-fixture-\(UUID())", isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-                for index in 1...2 {
-                    let url = folder.appendingPathComponent("source-\(index).json")
-                    let object = ["bookSourceName": "队列书源\(index)", "bookSourceUrl": "https://queue-book.invalid/\(index)"]
-                    try JSONSerialization.data(withJSONObject: object).write(to: url)
-                    handleOpenURL(url)
-                }
-            } catch { appState.showToast(error.localizedDescription) }
-        }
-    }
-    #endif
-
-    /// Some providers hand back a copied EPUB URL without its filename
-    /// extension. Recover it from the resource content type before routing.
-    private func normalizedLocalImportURL(_ url: URL) -> URL {
-        let ext = url.pathExtension.lowercased()
-        if ["pdf", "epub", "txt"].contains(ext) { return url }
-        guard let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType,
-              let preferredExtension = contentType.preferredFilenameExtension else {
-            return url
-        }
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("local-import-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let baseName = url.deletingPathExtension().lastPathComponent
-        let target = folder.appendingPathComponent(
-            (baseName.isEmpty ? "book" : baseName) + "." + preferredExtension
-        )
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        do {
-            try FileManager.default.copyItem(at: url, to: target)
-            return target
-        } catch {
-            return url
-        }
-    }
-
-    private func processExternalSourceFilesIfNeeded() {
-        guard didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
-              scenePhase == .active || UIApplication.shared.applicationState == .active else { return }
-        externalSourceImportTask = Task { @MainActor in
-            defer { externalSourceImportTask = nil }
-            while let file = externalSourceFiles.first {
-                closeDrawer(animated: false)
-                let kind = file.kind
-                if kind == .chapterRules {
-                    let temp = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("chapter-rules-\(UUID().uuidString).json")
-                    try? FileManager.default.copyItem(at: file.url, to: temp)
-                    chapterRuleURL = temp
-                    showsChapterRuleImport = true
-                } else if kind == .appTheme {
-                    // 先确认再安装：确认页会列出主题信息，或把校验问题列出来供复制给 AI。
-                    // 读取在后台进行；外部文件的安全访问在本循环末尾才结束，读完前一直有效。
-                    await skinStore.readImport(from: file.url)
-                } else if kind == .voicePack {
-                    appState.showToast("正在解析语音包…")
-                    await voicePackCoordinator.importFromFileURL(file.url)
-                } else if kind == .appearance {
-                    do {
-                        let isTheme = file.url.pathExtension.lowercased() == "xms"
-                        let result = try await ReaderAppearanceLibrary.shared.importAndSelectSharedFile(file.url)
-                        if isTheme {
-                            appState.showToast(String(localized: "主题已导入并设为当前阅读主题。"))
-                        } else if let font = result.font {
-                            appState.showToast(result.isNew ? String(localized: "已导入并应用字体：\(font.title)") : String(localized: "已切换为字体：\(font.title)"))
-                        } else {
-                            appState.showToast(String(localized: "字体已导入并设为正文字体。"))
-                        }
-                    } catch { appState.showToast(error.localizedDescription) }
-                } else {
-                    appState.showToast(String(localized: "正在导入 \(file.url.lastPathComponent)…"))
-                    do {
-                        let count = localBookLibrary.books.count
-                        try await localBookLibrary.importFile(file.url)
-                        container.logger.log("local publication import completed format=\(file.url.pathExtension.lowercased()) duplicate=\(localBookLibrary.books.count == count)", category: "storage")
-                        homeMode = .bookshelf
-                        selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
-                        navigationCoordinator.resetPath()
-                        appState.showToast(localBookLibrary.books.count == count ? String(localized: "本地书架已存在这本书。") : String(localized: "已导入本地书架，可离线阅读。"))
-                    } catch {
-                        container.logger.log("local publication import failed: \(error.localizedDescription)", category: "storage", level: .error)
-                        let message = "\(file.url.lastPathComponent)：\(error.localizedDescription)"
-                        localBookLibrary.errorMessage = [localBookLibrary.errorMessage, message].compactMap { $0 }.joined(separator: "\n")
-                        appState.showToast(message)
-                    }
-                }
-                if file.didAccess { file.url.stopAccessingSecurityScopedResource() }
-                externalSourceFiles.removeFirst()
-            }
-        }
-    }
-
-    private func presentChapterRuleImport(from url: URL) {
-        let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("chapter-rules-\(UUID().uuidString).json")
-        try? FileManager.default.copyItem(at: url, to: temp)
-        chapterRuleURL = temp
-        showsChapterRuleImport = true
-    }
-
-    private func syncDrawerState(menuWidth: CGFloat) {
-        drawerMenuWidth = menuWidth
-        if drawerOffset > menuWidth {
-            drawerOffset = menuWidth
-        }
-        if drawerDragStartOffset > menuWidth {
-            drawerDragStartOffset = menuWidth
-        }
-    }
-
-    private func toggleDrawer(menuWidth: CGFloat) {
-        syncDrawerState(menuWidth: menuWidth)
-        let target: CGFloat = drawerOffset < menuWidth * 0.5 ? menuWidth : 0
-        AppHaptics.light()
-        withAnimation(AppMotion.drawer(reduceMotion: reduceMotion)) {
-            drawerOffset = target
-        }
-        drawerDragStartOffset = target
-    }
-
-    private func closeDrawer(animated: Bool) {
-        if animated {
-            withAnimation(AppMotion.drawer(reduceMotion: reduceMotion)) {
-                drawerOffset = 0
-            }
-        } else {
-            drawerOffset = 0
-        }
-        drawerDragStartOffset = 0
-        drawerDragAnchorX = 0
-        isDrawerHorizontalDrag = false
-        drawerAxisDecision = .undecided
-        BookshelfSwipeGate.isDrawerDragging = false
-    }
-
-    private func drawerGesture(menuWidth: CGFloat) -> BookshelfHorizontalDrag {
-        // SwiftUI 与 UIKit 的旧手势都可能在换肤后才收到取消/结束回调。
-        let themeRevision = skinStore.revision
-        return BookshelfHorizontalDrag(isActive: $isDrawerGestureActive, canBegin: { velocity in
-            themeRevision == skinStore.revision && homeMode == .bookshelf && BookshelfDrawerPolicy.classifyDrawerDrag(
-                drawerOffset: drawerOffset, translation: velocity,
-                isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer) == .horizontal
-        }, onChanged: { value in
-                guard themeRevision == skinStore.revision, homeMode == .bookshelf else { return }
-                if drawerAxisDecision == .undecided {
-                    let decision = BookshelfDrawerPolicy.classifyDrawerDrag(
-                        drawerOffset: drawerOffset,
-                        translation: value.translation,
-                        isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer
-                    )
-                    drawerAxisDecision = decision
-                    if decision == .horizontal {
-                        isDrawerHorizontalDrag = true
-                        drawerDragStartOffset = drawerOffset
-                        drawerDragAnchorX = value.translation.width
-                        BookshelfSwipeGate.isDrawerDragging = true
-                    }
-                }
-
-                guard drawerAxisDecision == .horizontal, isDrawerHorizontalDrag else { return }
-                let deltaX = value.translation.width - drawerDragAnchorX
-                let newOffset = drawerDragStartOffset + deltaX
-                drawerOffset = min(max(newOffset, 0), menuWidth)
-        }, onEnded: { value in
-                guard themeRevision == skinStore.revision else { return }
-                let wasHorizontal = drawerAxisDecision == .horizontal && isDrawerHorizontalDrag
-                let anchorX = drawerDragAnchorX
-                drawerAxisDecision = .undecided
-                drawerDragAnchorX = 0
-                guard homeMode == .bookshelf, wasHorizontal else {
-                    isDrawerHorizontalDrag = false
-                    BookshelfSwipeGate.isDrawerDragging = false
-                    return
-                }
-                settleDrawer(
-                    menuWidth: menuWidth,
-                    translation: value.translation.width - anchorX,
-                    predicted: value.predictedEndTranslation.width - anchorX
-                )
-        })
-    }
-
-    private func settleDrawer(menuWidth: CGFloat, translation: CGFloat, predicted: CGFloat) {
-        let target = BookshelfDrawerPolicy.target(width: menuWidth, start: drawerDragStartOffset,
-                                                  translation: translation, predicted: predicted)
-        drawerAxisDecision = .undecided
-        drawerDragAnchorX = 0
-        isDrawerHorizontalDrag = false
-        BookshelfSwipeGate.isDrawerDragging = false
-        BookshelfSwipeGate.noteHorizontalDragEnded()
-        withAnimation(AppMotion.drawer(reduceMotion: reduceMotion)) { drawerOffset = target }
-        drawerDragStartOffset = target
-    }
-
-    /// Discover is a home mode rather than a pushed navigation destination.
-    /// Its edge gesture follows the same route as its existing back button.
-    private var discoverBackGesture: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .onEnded { value in
-                guard homeMode == .discover,
-                      value.translation.width >= 72,
-                      value.translation.width > abs(value.translation.height) * 1.5,
-                      !discoverViewModel.isSourceSheetPresented,
-                      !container.sourceAuthCoordinator.isPrompting,
-                      !isDiscoverBackGuarded(trigger: "edgeSwipe") else { return }
-                withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
-                    homeMode = .bookshelf
-                }
-            }
-    }
-
-    private func showRootToast(_ message: String) {
-        appState.showToast(message)
-    }
-
-    private func loadDiscoverUITestFixture() async {
-        let fixture = """
-        {
-          "ui-test-discover": {
-            "sourceName": "发现测试书源",
-            "sourceUrl": "https://10.255.255.1",
-            "sourceType": "text",
-            "enable": 1,
-            "weight": "100",
-            "searchBook": {
-              "actionID": "searchBook",
-              "parserID": "DOM",
-              "host": "https://10.255.255.1",
-              "requestInfo": "https://10.255.255.1/search?q=%@keyWord",
-              "responseFormatType": "html",
-              "list": "//li",
-              "bookName": "//a/text()",
-              "detailUrl": "//a/@href"
-            },
-            "bookDetail": {
-              "actionID": "bookDetail",
-              "parserID": "DOM",
-              "host": "https://10.255.255.1",
-              "requestInfo": "https://10.255.255.1/book/1",
-              "responseFormatType": "html",
-              "title": "//h1/text()",
-              "chapterListUrl": "//a/@href"
-            },
-            "chapterList": {
-              "actionID": "chapterList",
-              "parserID": "DOM",
-              "host": "https://10.255.255.1",
-              "requestInfo": "https://10.255.255.1/book/1/list",
-              "responseFormatType": "html",
-              "list": "//a",
-              "title": "//text()",
-              "url": "//@href"
-            },
-            "chapterContent": {
-              "actionID": "chapterContent",
-              "parserID": "DOM",
-              "host": "https://10.255.255.1",
-              "requestInfo": "https://10.255.255.1/book/1/1",
-              "responseFormatType": "html",
-              "content": "//div[@id='content']"
-            },
-            "bookWorld": {
-              "category": {
-                "actionID": "category",
-                "parserID": "DOM",
-                "host": "https://10.255.255.1",
-                "requestInfo": "https://10.255.255.1/category?page=%@page",
-                "responseFormatType": "html",
-                "list": "//li",
-                "bookName": "//a/text()",
-                "detailUrl": "//a/@href",
-                "moreKeys": {
-                  "legadoDisplayName": "分类",
-                  "requestFilters": "[{'key':'cat','title':'分类','items':[{'title':'全部','value':''},{'title':'玄幻','value':'1'},{'title':'奇幻','value':'2'},{'title':'武侠','value':'3'},{'title':'仙侠','value':'4'},{'title':'都市','value':'5'},{'title':'现实','value':'6'},{'title':'军事','value':'7'},{'title':'历史','value':'8'},{'title':'游戏','value':'9'},{'title':'体育','value':'10'},{'title':'科幻','value':'11'},{'title':'诸天无限','value':'12'},{'title':'悬疑','value':'13'},{'title':'轻小说','value':'14'},{'title':'短篇','value':'15'}]},{'key':'size','title':'字数','items':[{'title':'全部','value':''},{'title':'30万字以下','value':'1'},{'title':'30-50万字','value':'2'},{'title':'50-100万字','value':'3'},{'title':'100-200万字','value':'4'},{'title':'200万字以上','value':'5'}]},{'key':'status','title':'状态','items':[{'title':'全部','value':''},{'title':'连载','value':'1'},{'title':'完本','value':'2'}]},{'key':'vip','title':'属性','items':[{'title':'全部','value':''},{'title':'免费','value':'1'},{'title':'VIP','value':'2'}]},{'key':'sign','title':'品质','items':[{'title':'全部','value':''},{'title':'签约作品','value':'1'},{'title':'精品小说','value':'2'}]},{'key':'period','title':'更新','items':[{'title':'更新时间','value':''},{'title':'三日内','value':'1'},{'title':'七日内','value':'2'},{'title':'半月内','value':'3'},{'title':'一月内','value':'4'}]},{'key':'order','title':'排序','items':[{'title':'人气排序','value':''},{'title':'总收藏','value':'1'},{'title':'总字数','value':'2'},{'title':'总推荐票','value':'3'},{'title':'月推荐票','value':'4'},{'title':'周推荐票','value':'5'}]}]"
-                }
-              },
-              "ranking": {
-                "actionID": "ranking",
-                "parserID": "DOM",
-                "host": "https://10.255.255.1",
-                "requestInfo": "https://10.255.255.1/ranking?page=%@page",
-                "responseFormatType": "html",
-                "list": "//li",
-                "bookName": "//a/text()",
-                "detailUrl": "//a/@href",
-                "moreKeys": {
-                  "legadoDisplayName": "榜单"
-                }
-              }
-            }
-          }
-        }
-        """
-
-        do {
-            let rawJSON: String
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-discover-category-index"),
-               var sources = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as? [String: [String: Any]],
-               let sample = sources["ui-test-discover"] {
-                for index in 1...15 {
-                    var source = sample
-                    source["sourceName"] = "文本测试来源 \(index)"
-                    source["sourceUrl"] = "https://text-\(index).example"
-                    sources["ui-test-discover-text-\(index)"] = source
-                }
-                var audio = sample
-                audio["sourceName"] = "音频测试来源"
-                audio["sourceUrl"] = "https://audio.example"
-                audio["sourceType"] = "audio"
-                sources["ui-test-discover-audio"] = audio
-                rawJSON = String(decoding: try JSONSerialization.data(withJSONObject: sources), as: UTF8.self)
-            } else if ProcessInfo.processInfo.arguments.contains(C15EarlyShelfFixture.argument) {
-                rawJSON = C15EarlyShelfFixture.sourceJSON
-            } else {
-                rawJSON = fixture
-            }
-            let report = try await container.importSourcesUseCase.execute(rawJSON: rawJSON)
-            guard report.failedCount == 0 else {
-                throw ReaderError.invalidSource("UI test discover fixture import failed")
-            }
-            await sourceLibraryViewModel.loadSources()
-            await discoverViewModel.loadSourceCatalogIfNeeded()
-        } catch {
-            container.logger.log(
-                "discover UI fixture failed: \(error.localizedDescription)",
-                category: "test"
-            )
-            appState.showToast(String(localized: "发现测试数据加载失败"))
-        }
-    }
-
-    private func loadComicUITestFixture() async {
-        #if DEBUG
-        do {
-            let report = try await container.importSourcesUseCase.execute(
-                rawJSON: C15ComicReaderFixture.sourceJSON
-            )
-            container.logger.log(
-                "comic UI fixture imported=\(report.importedCount) failed=\(report.failedCount)",
-                category: "test"
-            )
-        } catch {
-            container.logger.log(
-                "comic UI fixture failed: \(error.localizedDescription)",
-                category: "test"
-            )
-        }
-        #endif
-    }
-
-    private func loadAliceHouseToastUITestFixture() async {
-        #if DEBUG
-        do {
-            let report = try await container.importSourcesUseCase.execute(
-                rawJSON: C15AliceHouseToastFixture.sourceJSON
-            )
-            guard report.failedCount == 0 else {
-                throw ReaderError.invalidSource("Alice House toast UI fixture import failed")
-            }
-            container.logger.log(
-                "Alice House toast UI fixture imported=\(report.importedCount) updated=\(report.updatedCount)",
-                category: "test"
-            )
-            await sourceLibraryViewModel.loadSources()
-        } catch {
-            container.logger.log(
-                "Alice House toast UI fixture failed: \(error.localizedDescription)",
-                category: "test"
-            )
-            appState.showToast(String(localized: "重试提示测试数据加载失败"))
-        }
-        #endif
-    }
-
-    private func loadReadingUITestFixture() async {
-        #if DEBUG
-        do {
-            let report = try await container.importSourcesUseCase.execute(
-                rawJSON: C15ReadingFlowFixture.sourceJSON
-            )
-            let reportDetails = report.reports.map { item in
-                "\(item.sourceAlias): passed=\(item.passed), errors=\(item.errors.joined(separator: ";")), warnings=\(item.warnings.joined(separator: ";"))"
-            }.joined(separator: " | ")
-            container.logger.log(
-                "reading flow UI fixture report imported=\(report.importedCount) updated=\(report.updatedCount) failed=\(report.failedCount) details=\(reportDetails)",
-                category: "test"
-            )
-            guard report.failedCount == 0 else {
-                throw ReaderError.invalidSource("UI test reading fixture import failed")
-            }
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-widget-trial") {
-                try await C15ReadingFlowFixture.seedWidgetTrial(repository: container.progressRepository)
-            }
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-catalog-cache-marks") {
-                try await C15ReadingFlowFixture.cacheSecondChapter(using: container.fetchChapterContentUseCase)
-            }
-            if ProcessInfo.processInfo.arguments.contains("-ui-test-saved-listening-position") {
-                try await C15ReadingFlowFixture.seedSavedListeningPosition(repository: container.readAloudProgressRepository)
-            }
-            await sourceLibraryViewModel.loadSources()
-        } catch {
-            container.logger.log(
-                "reading flow UI fixture failed: \(error.localizedDescription)",
-                category: "test"
-            )
-            appState.showToast(String(localized: "阅读闭环测试数据加载失败"))
-        }
-        #endif
-    }
-
-    private var canOpenDiscoverAction: Bool {
-        !container.sourceAuthCoordinator.isPrompting && navigationCoordinator.route == nil
-    }
-
-    private func presentSearch(query: String? = nil, sourceID: String? = nil, external: Bool = false) {
-        // A second tap during presentation must not reset an active search or
-        // tear down discovery underneath a pending login. Keep deep links intact.
-        guard external || canOpenDiscoverAction else { return }
-        discoverViewModel.cancelActiveLoads()
-        let effectiveSourceID: String?
-        if let sourceID, !sourceID.isEmpty {
-            effectiveSourceID = sourceID
-        } else if homeMode == .discover, let currentID = discoverViewModel.selectedSource?.id, !currentID.isEmpty {
-            effectiveSourceID = currentID
-        } else {
-            effectiveSourceID = nil
-        }
-        if let effectiveSourceID {
-            searchViewModel.prepareForPresentation(
-                sourceID: effectiveSourceID,
-                sourceName: sourceDisplayName(for: effectiveSourceID)
-            )
-        } else {
-            searchViewModel.prepareForPresentation(source: nil)
-        }
-        navigationCoordinator.present(.search(query: query, scopeID: effectiveSourceID))
-    }
-
-    private func sourceMatchesPickerQuery(_ source: SourceSummary) -> Bool {
-        let query = sourcePickerSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return true }
-
-        let haystacks = [
-            source.name,
-            source.sourceURL,
-            source.alias
-        ]
-        let normalizedQuery = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        return haystacks.contains {
-            $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-                .contains(normalizedQuery)
-        }
-    }
-
-    private func normalizedSourceType(_ source: SourceSummary) -> String {
-        source.sourceType
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-    }
-
-    private func makeBookDetailView(
-        _ item: SearchBookItem,
-        preferredBookID: String? = nil,
-        autoPresentSourceSwitch: Bool = false,
-        onSourceSwitchCompleted: ((PreparedSourceSwitch) -> Void)? = nil
-    ) -> BookDetailView {
-        BookDetailView(
-            viewModel: BookDetailViewModel(
-                item: item,
-                searchBooksUseCase: container.searchBooksUseCase,
-                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
-                fetchChapterListUseCase: container.fetchChapterListUseCase,
-                fetchChapterContentUseCase: container.fetchChapterContentUseCase,
-                saveReadingProgressUseCase: container.saveReadingProgressUseCase,
-                progressRepository: container.progressRepository,
-                bookExtraRepository: container.bookExtraRepository,
-                removeBookFromBookshelfUseCase: container.removeBookFromBookshelfUseCase,
-                sourceRepository: container.sourceRepository,
-                switchBookSourceUseCase: container.switchBookSourceUseCase,
-                commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase,
-                preferredBookID: preferredBookID,
-                appLogger: container.logger,
-                comicProgressRepository: container.comicReadingProgressRepository
-            ),
-            autoPresentSourceSwitch: autoPresentSourceSwitch,
-            onSourceSwitchCompleted: onSourceSwitchCompleted
-        )
-    }
-
-    private func makeBookDetailView(
-        sourceID: String,
-        detailURL: String,
-        bookID: String? = nil
-    ) -> BookDetailView {
-        let name = sourceDisplayName(for: sourceID)
-        let placeholderItem = SearchBookItem(
-            sourceID: sourceID,
-            sourceName: name,
-            sourceType: nil,
-            weight: 0,
-            bookName: "书籍详情",
-            author: nil,
-            detailUrl: detailURL,
-            url: detailURL,
-            cover: nil,
-            desc: nil,
-            category: nil,
-            status: nil,
-            lastChapterTitle: nil,
-            wordCount: nil
-        )
-        return makeBookDetailView(placeholderItem, preferredBookID: bookID)
-    }
-
-    private func makeChapterListView(
-        sourceID: String,
-        detailURL: String,
-        bookID: String?
-    ) -> ChapterListView {
-        let name = sourceDisplayName(for: sourceID)
-        let resolvedBookID = bookID ?? "\(sourceID)::\(detailURL)"
-        let shelfItem = bookshelfViewModel.books.first { $0.bookID == resolvedBookID }
-        let sourceType = BookRuntimeKindStore.shared.sourceType(sourceID: sourceID, urls: [detailURL])
-            ?? shelfItem?.sourceType ?? sourceLibraryViewModel.sources.first { $0.alias == sourceID }?.sourceType
-        let detail = BookDetailModel(
-            sourceID: sourceID,
-            sourceName: name,
-            title: shelfItem?.title ?? String(localized: "目录"),
-            author: shelfItem?.author,
-            cover: shelfItem?.coverURL,
-            chapterListUrl: detailURL,
-            url: shelfItem?.detailURL ?? detailURL
-        )
-        let vm = ChapterListViewModel(
-            detail: detail,
-            bookID: resolvedBookID,
-            sourceType: sourceType ?? "",
-            isPersistedBookshelfEntry: shelfItem != nil,
-            fetchChapterListUseCase: container.fetchChapterListUseCase,
-            searchBooksUseCase: container.searchBooksUseCase,
-            fetchBookDetailUseCase: container.fetchBookDetailUseCase,
-            fetchChapterContentUseCase: container.fetchChapterContentUseCase,
-            saveReadingProgressUseCase: container.saveReadingProgressUseCase,
-            progressRepository: container.progressRepository,
-            bookExtraRepository: container.bookExtraRepository,
-            switchBookSourceUseCase: container.switchBookSourceUseCase,
-            appLogger: container.logger,
-            commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
-        )
-        return ChapterListView(viewModel: vm)
-    }
-
-    @ViewBuilder
-    private func makeReaderView(
-        bookID: String,
-        sourceID: String,
-        locator: ReaderLocator?
-    ) -> some View {
-        if let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) {
-            readerDestination(for: item, onSourceSwitch: { routedReaderSourceSwitchItem = item })
-                .compatibleNavigationDestination(item: $routedReaderSourceSwitchItem) { switching in
-                    makeBookshelfDetailView(switching, autoPresentSourceSwitch: true) { prepared in
-                        routedReaderSourceSwitchItem = nil
-                        Task { @MainActor in
-                            await bookshelfViewModel.load()
-                            guard bookshelfViewModel.books.contains(where: { $0.bookID == prepared.targetBookID }) else { return }
-                            presentReaderRoute(bookID: prepared.targetBookID, sourceID: prepared.targetSourceID)
-                        }
-                    }
-                }
-        } else if let item = widgetTrialItem, item.bookID == bookID {
-            readerDestination(for: item, isInBookshelf: false)
-        } else {
-            let chapterURL = locator?.chapterURL ?? ""
-            let chapterTitle = locator?.chapterTitle ?? String(localized: "正文")
-            let chapterIndex = locator?.chapterIndex ?? 0
-            let chapter = ChapterItem(
-                sourceID: sourceID,
-                title: chapterTitle,
-                url: chapterURL,
-                detailUrl: ReadingDataHealth.detailURL(from: bookID),
-                bookUrl: ReadingDataHealth.detailURL(from: bookID),
-                index: chapterIndex
-            )
-            let detailURL = ReadingDataHealth.detailURL(from: bookID)
-            let isBookshelf = bookshelfViewModel.books.contains(where: { $0.bookID == bookID })
-            let vm = ReaderViewModel(
-                bookID: bookID,
-                bookTitle: chapterTitle,
-                bookDetailURL: detailURL,
-                chapter: chapter,
-                chapterListLoader: { forceRefresh, refreshContext in
-                    guard let detailURL else { return [] }
-                    let context = ["bookUrl": detailURL, "url": detailURL]
-                    let detail = try await container.fetchBookDetailUseCase.execute(
-                        sourceID: sourceID, detailURL: detailURL, book: context).0
-                    let tocURL = preferredChapterListURL(for: detail, fallback: detailURL)
-                    var tocContext = context
-                    tocContext["tocUrl"] = tocURL
-                    tocContext["chapterListUrl"] = tocURL
-                    tocContext["bookName"] = detail.displayTitle
-                    return try await container.fetchChapterListUseCase.execute(
-                        sourceID: sourceID, chapterListURL: tocURL, forceRefresh: forceRefresh,
-                        refreshContext: refreshContext, bookContext: tocContext).0
-                },
-                searchBooksUseCase: container.searchBooksUseCase,
-                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
-                fetchChapterListUseCase: container.fetchChapterListUseCase,
-                fetchChapterContentUseCase: container.fetchChapterContentUseCase,
-                saveReadingProgressUseCase: container.saveReadingProgressUseCase,
-                progressRepository: container.progressRepository,
-                bookExtraRepository: container.bookExtraRepository,
-                restoreSavedProgress: true,
-                isPersistedBookshelfEntry: isBookshelf,
-                switchBookSourceUseCase: container.switchBookSourceUseCase,
-                commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
-            )
-            ReaderView(viewModel: vm)
-        }
-    }
-
-    @ViewBuilder
-    private func makeReadingHistoryView() -> some View {
-        ReadingHistoryView(
-            viewModel: ReadingHistoryViewModel(
-                progressRepository: container.progressRepository,
-                sourceRepository: container.sourceRepository,
-                bookExtraRepository: container.bookExtraRepository,
-                localBookLibrary: localBookLibrary
-            ),
-            onOpenBook: { item in
-                openReadingHistoryItem(item)
-            },
-            onOpenDetail: { item in
-                openReadingHistoryDetail(item)
-            },
-            refreshRevision: historyRefreshRevision
-        )
-        .compatibleNavigationDestination(item: $historyTrialReaderItem) { item in
-            makeHistoryTrialReaderView(for: item)
-        }
-        .compatibleNavigationDestination(item: $historyDetailItem) { item in
-            makeHistoryDetailView(for: item)
-        }
-    }
-
-    private func localReader(for presentation: HistoryLocalReaderPresentation) -> some View {
-        Group {
-            if presentation.isComic {
-                LocalComicReaderView(book: presentation.book, library: localBookLibrary)
-            } else {
-                LocalBookReaderView(
-                    book: presentation.book,
-                    library: localBookLibrary,
-                    epubSpineLayout: presentation.epubSpineLayout
-                )
-            }
-        }
-        .environment(\.bookCloseAction, BookCloseAction {
-            historyLocalReader = nil
-            return true
-        })
-        .readerSystemStatusBarHost(defaultColorScheme: nil)
-    }
-
-    private func openReadingHistoryItem(_ item: ReadingHistoryItem) {
-        switch item.origin {
-        case .online(let bookID, let sourceID, _, let detailURL, let chapterURL, _, let locator):
-            if bookshelfViewModel.books.contains(where: { $0.bookID == bookID }) {
-                presentReaderRoute(bookID: bookID, sourceID: sourceID, locator: locator)
-                return
-            }
-            let resolvedSourceType = BookRuntimeKindStore.shared.sourceType(
-                sourceID: sourceID,
-                urls: [detailURL, chapterURL].compactMap { $0 }
-            ) ?? item.sourceType
-            let kind = ReaderDestinationKind(sourceType: resolvedSourceType)
-            if kind == .text, !chapterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                historyTrialReaderItem = item
-            } else if let resolvedDetail = detailURL ?? ReadingDataHealth.detailURL(from: bookID),
-                      !resolvedDetail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                historyDetailItem = item
-            } else {
-                appState.showToast(String(localized: "该记录缺少章节或详情链接，无法打开"))
-            }
-
-        case .local(let bookID, _):
-            openLocalBook(bookID: bookID)
-        }
-    }
-
-    /// Spotlight 搜索 PR5：原来只在"阅读足迹"的 `.local` 分支里内联；现在搜索结果点击
-    /// 也要走同一条打开逻辑，抽成独立方法，两处共用、行为不变。
-    private func openLocalBook(bookID: String, replacingCurrent: Bool = false) {
-        guard let book = localBookLibrary.books.first(where: { $0.id == bookID }) else {
-            appState.showToast(String(localized: "本地书籍已被移除"))
-            return
-        }
-        if replacingCurrent { historyLocalOpeningBookID = nil }
-        else if historyLocalOpeningBookID != nil || historyLocalReader != nil { return }
-        guard book.format == .epub else {
-            historyLocalReader = HistoryLocalReaderPresentation(
-                book: book,
-                epubSpineLayout: .unknown,
-                isComic: false
-            )
-            return
-        }
-        let preference = UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool
-        let root = LocalBookReaderView.contentRoot(for: book, in: localBookLibrary)
-        historyLocalOpeningBookID = book.id
-        Task {
-            let (layout, isComic) = await Task.detached(priority: .userInitiated) {
-                let layout = (try? EPUBPublicationParser.spineLayout(in: root)) ?? .unknown
-                let isComic = preference != true && !layout.containsFixedPage && LocalComicPages.isComic(book, root: root)
-                return (layout, isComic)
-            }.value
-            guard historyLocalOpeningBookID == bookID else { return }
-            historyLocalOpeningBookID = nil
-            historyLocalReader = HistoryLocalReaderPresentation(
-                book: book,
-                epubSpineLayout: layout,
-                isComic: isComic
-            )
-        }
-    }
-
-    private func openReadingHistoryDetail(_ item: ReadingHistoryItem) {
-        guard case .online(let bookID, _, _, let detailURL, _, _, _) = item.origin else { return }
-        if let bookshelfItem = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) {
-            let resolvedDetail = bookshelfItem.detailURL ?? detailURL ?? ReadingDataHealth.detailURL(from: bookID)
-            guard let resolvedDetail, !resolvedDetail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                appState.showToast(String(localized: "该书籍缺少详情链接"))
-                return
-            }
-            historyDetailItem = item
-            return
-        }
-        guard let resolvedDetail = detailURL ?? ReadingDataHealth.detailURL(from: bookID),
-              !resolvedDetail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            appState.showToast(String(localized: "该记录缺少详情链接"))
-            return
-        }
-        historyDetailItem = item
-    }
-
-    @ViewBuilder
-    private func makeHistoryTrialReaderView(for item: ReadingHistoryItem) -> some View {
-        if case .online(let bookID, let sourceID, _, let detailURL, let chapterURL, let chapterTitle, let locator) = item.origin {
-            let resolvedDetailURL = detailURL ?? ReadingDataHealth.detailURL(from: bookID)
-            let chapter = ChapterItem(
-                sourceID: sourceID,
-                title: chapterTitle.isEmpty ? String(localized: "正文") : chapterTitle,
-                url: chapterURL,
-                detailUrl: resolvedDetailURL,
-                bookUrl: resolvedDetailURL,
-                index: locator?.chapterIndex ?? 0
-            )
-            let isBookshelf = bookshelfViewModel.books.contains(where: { $0.bookID == bookID })
-            let vm = ReaderViewModel(
-                bookID: bookID,
-                bookTitle: item.title,
-                bookAuthor: item.author == String(localized: "未知作者") ? nil : item.author,
-                bookCoverURL: item.coverURL,
-                bookDetailURL: resolvedDetailURL,
-                sourceType: item.sourceType ?? "text",
-                chapter: chapter,
-                chapterListLoader: { forceRefresh, refreshContext in
-                    guard let resolvedDetailURL else { return [] }
-                    let context = ["bookUrl": resolvedDetailURL, "url": resolvedDetailURL]
-                    let detail = try await container.fetchBookDetailUseCase.execute(
-                        sourceID: sourceID, detailURL: resolvedDetailURL, book: context).0
-                    let tocURL = preferredChapterListURL(for: detail, fallback: resolvedDetailURL)
-                    var tocContext = context
-                    tocContext["tocUrl"] = tocURL
-                    tocContext["chapterListUrl"] = tocURL
-                    tocContext["bookName"] = detail.displayTitle
-                    return try await container.fetchChapterListUseCase.execute(
-                        sourceID: sourceID, chapterListURL: tocURL, forceRefresh: forceRefresh,
-                        refreshContext: refreshContext, bookContext: tocContext).0
-                },
-                searchBooksUseCase: container.searchBooksUseCase,
-                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
-                fetchChapterListUseCase: container.fetchChapterListUseCase,
-                fetchChapterContentUseCase: container.fetchChapterContentUseCase,
-                saveReadingProgressUseCase: container.saveReadingProgressUseCase,
-                progressRepository: container.progressRepository,
-                bookExtraRepository: container.bookExtraRepository,
-                restoreSavedProgress: true,
-                isPersistedBookshelfEntry: isBookshelf,
-                switchBookSourceUseCase: container.switchBookSourceUseCase,
-                commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
-            )
-            ReaderView(viewModel: vm)
-        }
-    }
-
-    @ViewBuilder
-    private func makeHistoryDetailView(for item: ReadingHistoryItem) -> some View {
-        if case .online(let bookID, let sourceID, let sourceName, let detailURL, _, let chapterTitle, _) = item.origin {
-            if let bookshelfItem = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) {
-                makeBookshelfDetailView(bookshelfItem, autoPresentSourceSwitch: false)
-            } else {
-                let resolvedDetailURL = detailURL ?? ReadingDataHealth.detailURL(from: bookID) ?? ""
-                let searchItem = SearchBookItem(
-                    sourceID: sourceID,
-                    sourceName: sourceName,
-                    sourceType: item.sourceType,
-                    weight: 0,
-                    bookName: item.title,
-                    author: item.author == String(localized: "未知作者") ? nil : item.author,
-                    detailUrl: resolvedDetailURL,
-                    url: resolvedDetailURL,
-                    cover: item.coverURL,
-                    desc: nil,
-                    category: nil,
-                    status: nil,
-                    lastChapterTitle: chapterTitle.isEmpty ? nil : chapterTitle,
-                    wordCount: nil
-                )
-                makeBookDetailView(searchItem, preferredBookID: bookID)
-            }
-        }
-    }
-
-    private func readerDestinationKind(for item: BookshelfItemViewData) -> ReaderDestinationKind {
-        ReaderDestinationKind(sourceType: BookRuntimeKindStore.shared.sourceType(
-            sourceID: item.sourceID, urls: [item.detailURL]
-        ) ?? item.sourceType)
-    }
-
-    /// 有声书统一由根视图全屏呈现（与悬浮球、详情页、目录同一入口）。返回 false 时照常推阅读页。
-    private func presentAudioBookIfNeeded(_ item: BookshelfItemViewData) -> Bool {
-        guard readerDestinationKind(for: item) == .audio else { return false }
-        audioBookSession.presentFullPlayer(with: bookshelfViewModel.makeAudioPlayerViewModel(for: item))
-        return true
-    }
-
-    /// 应用内跳转到阅读器：有声书改为全屏播放器，其余照常走 `.reader` 路由。
-    private func presentReaderRoute(bookID: String, sourceID: String, locator: ReaderLocator? = nil) {
-        if let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }),
-           presentAudioBookIfNeeded(item) {
-            return
-        }
-        navigationCoordinator.present(.reader(bookID: bookID, sourceID: sourceID, locator: locator))
-    }
-
-    @ViewBuilder
-    private func readerDestination(
-        for item: BookshelfItemViewData,
-        isInBookshelf: Bool = true,
-        onSourceSwitch: (() -> Void)? = nil
-    ) -> some View {
-        switch readerDestinationKind(for: item) {
-        case .audio:
-            // 兜底：书架、详情、目录和链接都已改走全屏播放器，只有直接恢复的 `.reader` 路由会落到这里。
-            StableViewModelHost(make: {
-                audioBookSession.resolveSession(
-                    with: bookshelfViewModel.makeAudioPlayerViewModel(for: item, isInBookshelf: isInBookshelf)
-                )
-            }) {
-                AudioBookPlayerView(viewModel: $0)
-            }
-            .id(item.bookID)
-        case .comic:
-            ComicReaderBootstrapView(
-                context: ComicLaunchContext(bookshelfItem: item),
-                container: container,
-                bookshelfItem: item,
-                onRequestSourceSwitch: onSourceSwitch
-            )
-        case .video:
-            BookshelfVideoReaderView(item: item, container: container, bookshelfViewModel: bookshelfViewModel, isInBookshelf: isInBookshelf)
-        case .text:
-            StableViewModelHost(make: { bookshelfViewModel.makeReaderViewModel(for: item, isInBookshelf: isInBookshelf) }) {
-                ReaderView(viewModel: $0)
-            }
-            .id(item.bookID)
-        }
-    }
-
-    @ViewBuilder
-    private func makeBookshelfDetailView(
-        _ item: BookshelfItemViewData,
-        autoPresentSourceSwitch: Bool,
-        onSourceSwitchCompleted: ((PreparedSourceSwitch) -> Void)? = nil
-    ) -> some View {
-        if let searchItem = item.asSearchBookItem(sourceName: sourceDisplayName(for: item.sourceID)) {
-            makeBookDetailView(
-                searchItem,
-                preferredBookID: item.bookID,
-                autoPresentSourceSwitch: autoPresentSourceSwitch,
-                onSourceSwitchCompleted: onSourceSwitchCompleted
-            )
-        } else {
-            Text("这本书缺少详情地址，暂时无法打开详情或换源。")
-                .appFont(size: 15)
-                .foregroundStyle(.secondary)
-                .padding()
-        }
-    }
-
-    private func sourceDisplayName(for sourceID: String) -> String {
-        if let name = sourceLibraryViewModel.sources.first(where: { $0.alias == sourceID })?.name,
-           !name.isEmpty {
-            return name
-        }
-        if let name = discoverViewModel.sources.first(where: { $0.alias == sourceID })?.name,
-           !name.isEmpty {
-            return name
-        }
-        return sourceID
-    }
-}
-
-// MARK: - Helper Functions
-
-/// 目的地的 view model 只在首次出现时创建一次。父视图每次刷新都会重新求值导航目的地，
-/// 直接在闭包里 make 会反复构造：文字阅读每次都要按缓存目录重新定位章节；
-/// 有声书页面用 @ObservedObject 持有，会被换成一个没在播放的新播放器。
-private struct StableViewModelHost<Model: ObservableObject, Content: View>: View {
-    @StateObject private var model: Model
-    private let content: (Model) -> Content
-
-    init(make: @escaping () -> Model, @ViewBuilder content: @escaping (Model) -> Content) {
-        _model = StateObject(wrappedValue: make())
-        self.content = content
-    }
-
-    var body: some View { content(model) }
-}
-
-/// 书架保存的是书源别名；与请求执行路径一样解析出书源（网页兜底地址、Cookie 分区），再打开原生播放页。
-private struct BookshelfVideoReaderView: View {
-    let item: BookshelfItemViewData
-    let container: DependencyContainer
-    let bookshelfViewModel: BookshelfViewModel
-    var isInBookshelf = true
-    @State private var playerViewModel: VideoPlayerViewModel?
-
-    var body: some View {
-        Group {
-            if let playerViewModel {
-                VideoPlayerView(viewModel: playerViewModel)
-            } else {
-                ProgressView("正在打开视频…")
-            }
-        }
-        .task(id: item) {
-            guard playerViewModel == nil else { return }
-            let source = try? await container.sourceRepository.resolveBookSource(alias: item.sourceID)
-            guard !Task.isCancelled else { return }
-            let route = VideoReaderRoute(
-                title: item.title,
-                sourceURL: item.detailURL,
-                baseURL: source?.normalized.sourceUrl,
-                coverURL: item.coverURL ?? item.localCoverPath,
-                sourceKey: source?.cookiePartitionKey
-            )
-            playerViewModel = bookshelfViewModel.makeVideoPlayerViewModel(
-                for: item,
-                sourceRepository: container.sourceRepository,
-                webFallback: route,
-                isInBookshelf: isInBookshelf
-            )
-        }
-    }
-}
-
-// MARK: - View Extensions
-
-extension View {
-    @ViewBuilder
-    func compatibleNavigationDestination<Item, Destination: View>(
-        item: Binding<Item?>,
-        @ViewBuilder destination: @escaping (Item) -> Destination
-    ) -> some View {
-        if #available(iOS 16.0, *) {
-            self.navigationDestination(
-                isPresented: Binding(
-                    get: { item.wrappedValue != nil },
-                    set: { isPresented in
-                        if !isPresented {
-                            item.wrappedValue = nil
-                        }
-                    }
-                )
-            ) {
-                if let value = item.wrappedValue {
-                    destination(value)
-                } else {
-                    EmptyView()
-                }
-            }
-        } else {
-            self.background(
-                NavigationLink(
-                    destination: Group {
-                        if let value = item.wrappedValue {
-                            destination(value)
-                        } else {
-                            EmptyView()
-                        }
-                    },
-                    isActive: Binding(
-                        get: { item.wrappedValue != nil },
-                        set: { isPresented in
-                            if !isPresented {
-                                item.wrappedValue = nil
-                            }
-                        }
-                    )
-                ) {
-                    EmptyView()
-                }
-                .allowsHitTesting(false)
-                .frame(width: 0, height: 0)
-                .opacity(0)
-            )
-        }
-    }
-
-    @ViewBuilder
-    func hidesTabBarOnPush() -> some View {
-        if #available(iOS 16.0, *) {
-            toolbar(.hidden, for: .tabBar)
-        } else {
-#if canImport(UIKit)
-            background(
-                LegacyTabBarVisibilityBridge(hidden: true)
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-            )
-#else
-            self
-#endif
-        }
-    }
-
-    @ViewBuilder
-    func hidesNavigationBarCompat(
-        _ hidden: Bool = true,
-        allowsBackGesture: Bool = true,
-        onInterceptedBack: (() -> Void)? = nil,
-        isNavigationRoot: Bool = false,
-        onBodySwipeBack: (() -> Void)? = nil
-    ) -> some View {
-        // 栈底页没有可返回的地方，照旧真隐藏：它的安全区会随首页内容自己变，透明栏的高度校正跟不住。
-        if #available(iOS 26.0, *), hidden, !isNavigationRoot {
-            // iOS 26 起栏一隐藏（或藏掉返回键），系统返回手势（边缘与正文左侧）就收不到触摸，左滑返回整页失效。
-            // 栏和返回键都留着但看不见：NavigationBackGesture 把栏调成全透明、不接触摸，并把栏占的高度退回给页面。
-            toolbar(.visible, for: .navigationBar)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .scrollEdgeEffectHidden(true, for: .top)
-                .background {
-                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          keepsInvisibleBar: true,
-                                          onBodySwipeBack: onBodySwipeBack)
-                }
-        } else if #available(iOS 16.0, *) {
-            toolbar(hidden ? .hidden : .visible, for: .navigationBar)
-                .background {
-                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          onBodySwipeBack: onBodySwipeBack)
-                }
-        } else {
-            navigationBarHidden(hidden)
-                .background {
-                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          onBodySwipeBack: onBodySwipeBack)
-                }
-        }
-    }
-
-    @ViewBuilder
-    private func navigationBackGesture(isEnabled: Bool, onInterceptedBack: (() -> Void)?,
-                                       keepsInvisibleBar: Bool = false,
-                                       onBodySwipeBack: (() -> Void)? = nil) -> some View {
-        #if canImport(UIKit)
-        NavigationBackGesture(isEnabled: isEnabled, onInterceptedBack: onInterceptedBack,
-                              keepsInvisibleBar: keepsInvisibleBar,
-                              onBodySwipeBack: onBodySwipeBack)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        #endif
-    }
-
-    @ViewBuilder
-    func onChangeCompat<Value: Equatable>(
-        of value: Value,
-        perform action: @escaping (Value) -> Void
-    ) -> some View {
-        if #available(iOS 17.0, *) {
-            onChange(of: value) { _, newValue in
-                action(newValue)
-            }
-        } else {
-            onChange(of: value) { newValue in
-                action(newValue)
-            }
-        }
-    }
-}
-
-#if canImport(UIKit)
-private struct LegacyTabBarVisibilityBridge: UIViewRepresentable {
-    let hidden: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        guard hidden, let tabBarController = uiView.nearestTabBarController else {
-            return
-        }
-        context.coordinator.apply(tabBarController)
-    }
-
-    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
-        coordinator.release()
-    }
-
-    final class Coordinator {
-        private weak var tabBarController: UITabBarController?
-        private var isActive = false
-
-        func apply(_ tabBarController: UITabBarController) {
-            guard !isActive else { return }
-            self.tabBarController = tabBarController
-            isActive = true
-            LegacyTabBarVisibilityRegistry.retainHidden(for: tabBarController)
-        }
-
-        func release() {
-            guard isActive else { return }
-            isActive = false
-            LegacyTabBarVisibilityRegistry.releaseHidden(for: tabBarController)
-            tabBarController = nil
-        }
-    }
-}
-
-private enum LegacyTabBarVisibilityRegistry {
-    private static var retainCount = 0
-    private static var originalHiddenState: Bool?
-
-    static func retainHidden(for tabBarController: UITabBarController) {
-        if retainCount == 0 {
-            originalHiddenState = tabBarController.tabBar.isHidden
-        }
-        retainCount += 1
-        setTabBar(hidden: true, for: tabBarController)
-    }
-
-    static func releaseHidden(for tabBarController: UITabBarController?) {
-        retainCount = max(0, retainCount - 1)
-        guard retainCount == 0, let tabBarController else { return }
-        setTabBar(hidden: originalHiddenState ?? false, for: tabBarController)
-        originalHiddenState = nil
-    }
-
-    private static func setTabBar(hidden: Bool, for tabBarController: UITabBarController) {
-        guard tabBarController.tabBar.isHidden != hidden else { return }
-        tabBarController.tabBar.isHidden = hidden
-        tabBarController.view.setNeedsLayout()
-        tabBarController.view.layoutIfNeeded()
-    }
-}
-
-private extension UIView {
-    var nearestTabBarController: UITabBarController? {
-        var view: UIView? = self
-        while let currentView = view {
-            var responder: UIResponder? = currentView
-            while let currentResponder = responder {
-                if let tabBarController = currentResponder as? UITabBarController {
-                    return tabBarController
-                }
-                responder = currentResponder.next
-            }
-            view = currentView.superview
+        var index = failedIndex + step
+        while index >= 0, index < chapterCount {
+            if isReadable(index) { return index }
+            index += step
         }
         return nil
     }
 }
-#endif
 
-/// 发现页顶栏书源名：纸墨圆体粗字，灯下宋体。
-private struct InkDiscoverTitleFont: ViewModifier {
-    func body(content: Content) -> some View {
-        if HomeHeaderAppearanceKind.active.usesSerifDiscoverTitle {
-            content.dengxiaSerif(size: 17, bold: true)
-        } else {
-            content.appFont(size: 15.5, weight: .semibold)
+enum ReaderCatalogRepairPolicy {
+    static func shouldAttempt(
+        errorCategory: String,
+        failedChapterIsReadable: Bool,
+        hasUsableCatalog: Bool,
+        chapterCount: Int,
+        canLoadCatalog: Bool
+    ) -> Bool {
+        guard canLoadCatalog else { return false }
+        if !failedChapterIsReadable {
+            return true
+        }
+        guard errorCategory == "parserFailure" || errorCategory == "invalidChapter" else {
+            return false
+        }
+        return chapterCount <= 1 || !hasUsableCatalog
+    }
+}
+
+struct ReaderCatalogRefreshPolicy {
+    static func shouldScheduleBackgroundSync(
+        hasUsableCatalog: Bool,
+        currentIndex: Int,
+        totalChapters: Int,
+        lastRefreshAt: Date?,
+        now: Date = Date()
+    ) -> Bool {
+        ChapterListRefreshPolicy.shouldScheduleBackgroundSync(
+            hasUsableCatalog: hasUsableCatalog,
+            currentIndex: currentIndex,
+            totalChapters: totalChapters,
+            lastRefreshAt: lastRefreshAt,
+            now: now
+        )
+    }
+}
+
+struct ReaderChapterFailureTracker {
+    private struct Record {
+        var count: Int
+        var cooldownUntil: Date?
+        var category: String
+    }
+
+    static let deterministicFailureCategories: Set<String> = ["parserFailure", "invalidChapter", "sourceMissing"]
+    static let maxNetworkFailuresBeforeCooldown = 3
+    static let cooldownDuration: TimeInterval = 5 * 60
+
+    private var records: [String: Record] = [:]
+
+    func shouldSuppressAutomaticLoad(key: String, now: Date = Date()) -> Bool {
+        guard let record = records[key] else { return false }
+        return record.cooldownUntil.map { now < $0 } ?? false
+    }
+
+    mutating func recordFailure(key: String, category: String, now: Date = Date()) {
+        var record = records[key] ?? Record(count: 0, cooldownUntil: nil, category: category)
+        if let until = record.cooldownUntil, now >= until { record.count = 0; record.cooldownUntil = nil }
+        record.count += 1
+        record.category = category
+        if Self.deterministicFailureCategories.contains(category)
+            || record.count >= Self.maxNetworkFailuresBeforeCooldown {
+            record.cooldownUntil = now.addingTimeInterval(Self.cooldownDuration)
+        }
+        records[key] = record
+    }
+
+    mutating func recordSuccess(key: String) {
+        records[key] = nil
+    }
+
+    mutating func clear(key: String) {
+        records[key] = nil
+    }
+
+    mutating func reset() {
+        records.removeAll()
+    }
+}
+
+private enum ReaderIssueCategory {
+    case parserFailure
+    case invalidChapter
+    /// 书架里的书引用的书源已被删除：重试/重拉目录都不会成功，只能换源。
+    case sourceMissing
+    case networkFailure
+    case blocked
+    case unknown
+
+    var diagnosticName: String {
+        switch self {
+        case .parserFailure:
+            return "parserFailure"
+        case .invalidChapter:
+            return "invalidChapter"
+        case .sourceMissing:
+            return "sourceMissing"
+        case .networkFailure:
+            return "networkFailure"
+        case .blocked:
+            return "blocked"
+        case .unknown:
+            return "unknown"
         }
     }
 }
 
-/// 持有 `SearchViewModel` 生命周期但不向 `RootView.body` 转发 `@Published` 变更，
-/// 避免全书源搜索每 0.65s 进度刷新时连带重算主页与发现页顶栏。
-private final class RootSearchViewModelHolder: ObservableObject {
-    let searchViewModel: SearchViewModel
+private enum ReaderRetryOperation {
+    case loadCurrentChapter(context: ReaderIssueContext)
+    case loadSpecificChapter(ChapterItem, offset: Double, context: ReaderIssueContext)
+    case reloadCatalog
+}
 
-    init(_ searchViewModel: SearchViewModel) {
-        self.searchViewModel = searchViewModel
+/// 失败操作记录：绑定失败时的书籍与导航代次。登录后只恢复仍有效的
+/// 失败项；用户已切换书籍或再次导航后，旧记录失效，不得恢复
+/// （见 retryLastFailedOperation）。
+private struct FailedOperationRecord {
+    let operation: ReaderRetryOperation
+    let bookID: String
+    let generation: UInt64
+}
+
+struct ReaderAdjacentChapterPageCandidate: Identifiable, Equatable {
+    let id: String
+    let bookID: String
+    let chapter: ChapterItem
+    let chapterIndex: Int
+    let contentRevision: String
+    let sourceID: String
+    let finalURL: String?
+    let cleanContent: String
+    var contentTitle: String = ""
+    var nativeDisplayText: String? = nil
+    var nativeChapterID: String? = nil
+
+    // ChapterItem equality represents source identity, not rendered metadata.
+    // A corrected catalog title must reach observers and the pagination cache.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.bookID == rhs.bookID &&
+            lhs.chapter.id == rhs.chapter.id && lhs.chapter.title == rhs.chapter.title &&
+            lhs.chapterIndex == rhs.chapterIndex && lhs.contentRevision == rhs.contentRevision &&
+            lhs.sourceID == rhs.sourceID && lhs.finalURL == rhs.finalURL &&
+            lhs.cleanContent == rhs.cleanContent && lhs.contentTitle == rhs.contentTitle &&
+            lhs.nativeDisplayText == rhs.nativeDisplayText && lhs.nativeChapterID == rhs.nativeChapterID
     }
 }
 
-#if DEBUG
-private struct RootSkinStateDiagnosticProbe: View {
-    @ObservedObject var bookshelfViewModel: BookshelfViewModel
-    @ObservedObject var searchViewModel: SearchViewModel
-    let rootObjectIDs: [String]
-    let listeningSessionID: String
+private struct ReaderChapterContentSlot {
+    let chapterID: String
+    let chapterURL: String
+    let chapterIndex: Int
+    let content: ChapterContentModel
 
-    var body: some View {
-        Color.clear
-            .frame(width: 1, height: 1)
-            .accessibilityElement()
-            .accessibilityLabel("皮肤状态诊断")
-            .accessibilityValue(AppSkinStateSnapshot(
-                rootObjectIDs: rootObjectIDs,
-                searchKeyword: searchViewModel.keyword,
-                searchResultTitles: searchViewModel.results.map(\.bookName),
-                shelfTitles: bookshelfViewModel.books.map(\.title),
-                listeningSessionID: listeningSessionID
-            ).encoded)
-            .accessibilityIdentifier("app.skin.state")
+    func matches(_ chapter: ChapterItem) -> Bool {
+        content.sourceID == chapter.sourceID
+            && (chapterID == chapter.id || chapterURLMatches(chapterURL, chapter.url))
     }
 }
-#endif
 
-// Shared deep-link notification (previously declared in the removed RSS reader page).
-extension Notification.Name {
-    static let mtskOpenAppDeepLink = Notification.Name("mtsk.openAppDeepLink")
+/// Tracks in-flight progress saves so a source-switch commit can drain them
+/// first. A save that started before the switch must finish before the
+/// migration deletes the previous row; otherwise the resumed save would
+/// recreate the deleted row after the transaction. All methods are
+/// synchronous and never block: `enter`/`leave` bracket the save body (so
+/// `defer` covers cancellation paths), and the drain cooperatively yields
+/// until the counter reaches zero.
+private final class ReaderProgressSaveGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlight = 0
+
+    func enter() {
+        lock.withLock { inFlight += 1 }
+    }
+
+    func leave() {
+        lock.withLock {
+            inFlight = max(inFlight - 1, 0)
+        }
+    }
+
+    func waitUntilDrained() async throws {
+        while true {
+            try Task.checkCancellation()
+            let drained: Bool = lock.withLock { inFlight == 0 }
+            if drained {
+                return
+            }
+            await Task.yield()
+        }
+    }
+}
+
+private struct ReaderProgressSaveSnapshot: Sendable {    let bookID: String
+    let bookTitle: String
+    let bookAuthor: String?
+    let bookCoverURL: String?
+    let chapterURL: String
+    let chapterTitle: String
+    let offset: Double
+    let locator: ReaderLocator
+    let updatedAt: Date
+}
+
+private struct ReaderChapterLoadFailureSnapshot {
+    let bookID: String
+    let sourceID: String
+    let chapterID: String
+    let chapterIndex: Int
+    let title: String
+    let url: String
+    let cacheKey: String
+    let loadGeneration: String
+    let loadMode: String
+    let errorCategory: String
+    let errorMessage: String
+    let catalogCount: Int
+    let contentRevision: String
+    let hasFallbackContent: Bool
+    let timestamp: Date
+
+    var diagnosticLines: [String] {
+        [
+            "失败目标章节：\(title)",
+            "失败目标章节 ID：\(chapterID)",
+            "失败目标章节序号：\(chapterIndex)",
+            "失败目标地址：\(url)",
+            "失败目标来源：\(sourceID)",
+            "失败缓存 Key：\(cacheKey)",
+            "加载代次：\(loadGeneration)",
+            "加载模式：\(loadMode)",
+            "错误分类：\(errorCategory)",
+            "错误信息：\(errorMessage)",
+            "目录数量：\(catalogCount)",
+            "是否保留旧正文：\(hasFallbackContent ? "是" : "否")",
+            "最近正文版本：\(contentRevision)",
+            "失败时间：\(timestamp)"
+        ]
+    }
+}
+
+private struct ReaderPrefetchCandidateResult: @unchecked Sendable {
+    let chapter: ChapterItem
+    let output: ChapterContentModel
+    let wasCached: Bool
+}
+
+@MainActor
+final class ReaderStore: ObservableObject {
+    @Published private(set) var content: ChapterContentModel?
+    /// 正文自带的段评气泡（段评面板在书源没有 ruleReview 时列出它们）。
+    @Published private(set) var inlineParagraphComments: [ReaderInlineMedia.ParagraphComment] = []
+    @Published private(set) var hasInlineParagraphCommentBubbles = false
+    @Published private(set) var contentRevision = "nil"
+    @Published private(set) var isLoading = false
+    @Published private(set) var isRefreshingCatalog = false
+    @Published private(set) var isLoadingSources = false
+    /// 换源候选流式搜索的进度与失败原因（失败不再被吞成"暂无书源"）。
+    @Published private(set) var sourceSearchProgress: CandidateSearchProgress?
+    @Published private(set) var sourceSearchErrorMessage: String?
+    private let candidateSearchRunner = AlternativeSourceSearchRunner()
+    @Published private(set) var isSwitchingSource = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var issue: ReaderIssue?
+    @Published private(set) var catalogNotice: String?
+    @Published private(set) var availableSources: [AlternativeSource] = []
+    @Published var sourceSwitchConflict: SourceSwitchConflict?
+    @Published private(set) var initialOffset: Double = 0
+    @Published private(set) var initialTextOffset: Int = 0
+    @Published private(set) var currentChapter: ChapterItem
+    @Published private(set) var catalogSnapshot: ChapterCatalogSnapshot
+    @Published private(set) var catalogState: ChapterCatalogState
+    var chapters: [ChapterItem] { catalogSnapshot.chapters }
+    @Published private(set) var adjacentPageCandidates: [ReaderAdjacentChapterPageCandidate] = []
+    @Published private(set) var pageWindowCandidates: [ReaderAdjacentChapterPageCandidate] = []
+    @Published private(set) var pageWindowCenterChapterIndex = 0
+    @Published private(set) var chapterReviews: [LegadoChapterReviewItem] = []
+    @Published private(set) var isLoadingChapterReviews = false
+    @Published private(set) var chapterReviewsMessage: String?
+
+    @Published private(set) var bookID: String
+    @Published private(set) var bookTitle: String
+    @Published private(set) var bookAuthor: String?
+    @Published private(set) var bookCoverURL: String?
+    @Published private(set) var bookExtra: BookExtraEntry?
+    private var bookExtraRevision = UUID()
+    private var bookDetailURL: String?
+    var catalogCacheBookURL: String? { bookDetailURL ?? chapterListURL }
+    private(set) var chapterListURL: String?
+    private var initialTocHTML: String?
+    private(set) var sourceType: String
+
+    private var chapterListLoader: ReaderChapterListLoader?
+    private var chapterListResultLoader: ReaderChapterListResultLoader?
+    private var initialCatalogNeedsRefresh: Bool
+    private var catalogBookContext: [String: String]?
+    private var openingSnapshot: ReaderOpeningSnapshot?
+    private var checkpointChapterID: String?
+    /// 从书架直接进入阅读器时没有详情页创建的 trace，由阅读页在加载前补一个，用来拆分首开耗时。
+    var openingTrace: ReaderOpeningTrace?
+    private let searchBooksUseCase: SearchBooksUseCase
+    private let fetchBookDetailUseCase: FetchBookDetailUseCase
+    private let fetchChapterListUseCase: FetchChapterListUseCase
+    private let fetchChapterContentUseCase: FetchChapterContentUseCase
+    private let progressService: ReaderProgressService
+    private let progressRepository: ProgressRepositoryProtocol
+    private let bookExtraRepository: BookExtraRepositoryProtocol?
+    private let restoreSavedProgressOnInitialLoad: Bool
+    private var didBootstrapProgress = false
+    private var prefetchTask: Task<Void, Never>?
+    private var catalogSyncTask: Task<Void, Never>?
+    private var catalogSyncGeneration = UUID()
+    private var automaticPrefetchAnchorIndex: Int?
+    private var automaticPrefetchCount = ReaderPrefetchPolicy.configuredForwardCount()
+    private var automaticPrefetchAttemptedKeys: Set<String> = []
+    private var automaticPrefetchGeneration = UUID()
+    private var automaticChapterWorkPaused = false
+    private var saveTimerTask: Task<Void, Never>?
+    private var debouncedProgressSaveTask: Task<Void, Never>?
+    private var lastSavedOffset: Double = 0
+    private var lastProgressUpdate: ReaderProgressUpdate?
+    // The renderer can be one or more chapters beyond the store's anchor. A
+    // timer must never pair its page with the old chapter, even at page 0/1.
+    private var visibleProgress: ReaderProgressSaveSnapshot?
+    private var lastFailedRecord: FailedOperationRecord?
+    /// 导航代次：每次非重试的章节切换与书籍切换递增。失败记录快照当时的
+    /// 代次；自动恢复（登录后）要求代次仍一致，显式用户重试可 bypass。
+    private var navigationGeneration: UInt64 = 0
+    private var lastChapterLoadFailure: ReaderChapterLoadFailureSnapshot?
+    private let chapterLoadCoordinator = ReaderChapterLoadCoordinator()
+    private var chapterLoadGeneration = UUID()
+    private var lastCatalogRefreshAt: Date?
+    private var chapterFailureTracker = ReaderChapterFailureTracker()
+    private var previousChapterSlot: ReaderChapterContentSlot?
+    private var currentChapterSlot: ReaderChapterContentSlot?
+    private var nextChapterSlot: ReaderChapterContentSlot?
+    private var pageWindowSlots: [Int: ReaderChapterContentSlot] = [:]
+    private var pageWindowRecenterCenter: Int?
+    private var pageWindowRecenterID: UUID?
+    private var pageWindowRecenterTask: Task<Void, Never>?
+    private var priorityNextChapterIndex: Int?
+    private var priorityNextChapterTask: Task<Void, Never>?
+    private var chapterReviewsTask: Task<Void, Never>?
+    private var chapterReviewsKey: String?
+    private let switchBookSourceUseCase: SwitchBookSourceUseCase
+    private let commitPreparedSourceSwitchUseCase: any CommitPreparedSourceSwitchUseCaseProtocol
+    private lazy var sourceSwitchCoordinator = SourceSwitchCoordinator(
+        switchBookSourceUseCase: switchBookSourceUseCase,
+        commitPreparedSourceSwitchUseCase: commitPreparedSourceSwitchUseCase,
+        progressRepository: progressRepository
+    )
+    private var sourceSwitchOperationID: UUID?
+    @Published private(set) var isPersistedBookshelfEntry: Bool
+    @Published private(set) var isAddingToBookshelf = false
+    private let progressSaveGate = ReaderProgressSaveGate()
+    private var progressSavesSuspended = false
+
+    init(
+        bookID: String,
+        bookTitle: String,
+        bookAuthor: String? = nil,
+        bookCoverURL: String? = nil,
+        bookDetailURL: String? = nil,
+        chapterListURL: String? = nil,
+        sourceType: String = "text",
+        chapter: ChapterItem,
+        chapters: [ChapterItem] = [],
+        initialCatalogSnapshot: ChapterCatalogSnapshot? = nil,
+        chapterListLoader: ReaderChapterListLoader? = nil,
+        chapterListResultLoader: ReaderChapterListResultLoader? = nil,
+        initialCatalogNeedsRefresh: Bool = false,
+        catalogBookContext: [String: String]? = nil,
+        openingTrace: ReaderOpeningTrace? = nil,
+        searchBooksUseCase: SearchBooksUseCase,
+        fetchBookDetailUseCase: FetchBookDetailUseCase,
+        fetchChapterListUseCase: FetchChapterListUseCase,
+        fetchChapterContentUseCase: FetchChapterContentUseCase,
+        saveReadingProgressUseCase: SaveReadingProgressUseCase,
+        progressRepository: ProgressRepositoryProtocol,
+        bookExtraRepository: BookExtraRepositoryProtocol? = nil,
+        restoreSavedProgress: Bool = true,
+        initialTocHTML: String? = nil,
+        isPersistedBookshelfEntry: Bool = false,
+        switchBookSourceUseCase: SwitchBookSourceUseCase? = nil,
+        commitPreparedSourceSwitchUseCase: any CommitPreparedSourceSwitchUseCaseProtocol
+    ) {
+        var initialSnapshot: ChapterCatalogSnapshot
+        if let prepared = initialCatalogSnapshot, !prepared.chapters.isEmpty {
+            initialSnapshot = prepared
+        } else {
+            initialSnapshot = ChapterCatalogSnapshot(chapters: chapters.isEmpty ? [chapter] : chapters)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if chapter.sourceID == C15ReadingFlowFixture.alias,
+           ProcessInfo.processInfo.arguments.contains("-ui-test-reader-single-seed") {
+            initialSnapshot = ChapterCatalogSnapshot(chapters: [chapter])
+        }
+        #endif
+        let initialChapters = initialSnapshot.chapters
+        self.bookID = bookID
+        self.bookTitle = bookTitle
+        self.bookAuthor = bookAuthor
+        self.bookCoverURL = bookCoverURL
+        self.sourceType = sourceType
+        self.bookDetailURL = Self.trimmedNonEmptyString(bookDetailURL) ?? ReadingDataHealth.detailURL(from: bookID)
+        let seedURL = Self.trimmedNonEmptyString(chapterListURL) ?? ""
+        // An explicitly supplied catalog URL is authoritative here: it comes from Detail/TOC or
+        // progress, and after a switch it is `PreparedSourceSwitch.targetChapterListURL`, which is
+        // already canonical. Per-chapter `detailUrl` is not trustworthy evidence in this direction -
+        // the app itself stores book-detail URLs in it (`BookshelfViewModel.readerSeed`,
+        // `RootView.makeReaderView`), so promoting a single chapter's `detailUrl` over the caller's
+        // URL turns the reader's catalog URL into the book detail page. The resolver is therefore
+        // consulted only where it adds real consensus (more than one chapter), or as a last resort
+        // when no explicit URL is known at all.
+        let resolvedTOC: String
+        if initialChapters.count > 1 {
+            resolvedTOC = initialSnapshot.resolvedChapterListURL(requestedURL: seedURL)
+        } else if seedURL.isEmpty {
+            resolvedTOC = initialSnapshot.resolvedChapterListURL(requestedURL: "")
+        } else {
+            resolvedTOC = seedURL
+        }
+        self.chapterListURL = resolvedTOC.isEmpty ? nil : resolvedTOC
+        self.initialTocHTML = Self.trimmedNonEmptyString(initialTocHTML)
+        self.currentChapter = chapter
+        let initialState: ChapterCatalogState = initialCatalogNeedsRefresh
+            || (initialSnapshot.chapters.count <= 1 && (chapterListLoader != nil || chapterListResultLoader != nil))
+            ? .prefix : initialSnapshot.state
+        self.catalogSnapshot = ChapterCatalogSnapshot(chapters: initialSnapshot.chapters, state: initialState)
+        self.catalogState = initialState
+        self.chapterListLoader = chapterListLoader
+        self.chapterListResultLoader = chapterListResultLoader
+        self.initialCatalogNeedsRefresh = initialCatalogNeedsRefresh
+        self.catalogBookContext = catalogBookContext
+        self.openingTrace = openingTrace
+        self.searchBooksUseCase = searchBooksUseCase
+        self.fetchBookDetailUseCase = fetchBookDetailUseCase
+        self.fetchChapterListUseCase = fetchChapterListUseCase
+        self.fetchChapterContentUseCase = fetchChapterContentUseCase
+        self.progressRepository = progressRepository
+        self.bookExtraRepository = bookExtraRepository
+        self.restoreSavedProgressOnInitialLoad = restoreSavedProgress
+        self.isPersistedBookshelfEntry = isPersistedBookshelfEntry
+        self.progressService = ReaderProgressService(
+            saveReadingProgressUseCase: saveReadingProgressUseCase,
+            progressRepository: progressRepository
+        )
+        self.switchBookSourceUseCase = switchBookSourceUseCase ?? SwitchBookSourceUseCase(
+            fetchBookDetailUseCase: fetchBookDetailUseCase,
+            fetchChapterListUseCase: fetchChapterListUseCase,
+            fetchChapterContentUseCase: fetchChapterContentUseCase,
+            searchBooksUseCase: searchBooksUseCase,
+            appLogger: fetchChapterListUseCase.logger
+        )
+        self.commitPreparedSourceSwitchUseCase = commitPreparedSourceSwitchUseCase
+        self.pageWindowCenterChapterIndex = self.chapterIndex
+    }
+
+    deinit {
+        prefetchTask?.cancel()
+        catalogSyncTask?.cancel()
+        saveTimerTask?.cancel()
+        debouncedProgressSaveTask?.cancel()
+        pageWindowRecenterTask?.cancel()
+        priorityNextChapterTask?.cancel()
+        chapterReviewsTask?.cancel()
+    }
+
+    private func applyContent(_ output: ChapterContentModel?) {
+        if visibleProgress?.locator.chapterID != currentChapter.id || visibleProgress?.bookID != bookID {
+            visibleProgress = nil
+        }
+        contentRevision = Self.makeContentRevision(for: output, chapterID: currentChapter.id)
+        content = output
+        if let output {
+            currentChapterSlot = makeContentSlot(for: currentChapter, content: output)
+            pageWindowCenterChapterIndex = chapterIndex
+            storePageWindowSlot(output, for: currentChapter)
+            trimChapterSlots(around: currentChapter)
+        } else {
+            currentChapterSlot = nil
+        }
+        refreshAdjacentPageCandidates()
+        refreshPageWindowCandidates()
+    }
+
+    var readerActionBookURL: String {
+        currentChapter.bookUrl ?? bookDetailURL ?? ReadingDataHealth.detailURL(from: bookID) ?? chapterListURL ?? ""
+    }
+
+    var readerFilterBookScope: ReaderFilterBookScope? {
+        ReaderFilterBookScope(sourceID: currentChapter.sourceID, context: readerBookContext(for: currentChapter))
+    }
+
+    var readerBookReviewMetadata: [String: String] {
+        var book = catalogBookContext ?? [:]
+        book["bookName"] = bookTitle
+        book["name"] = bookTitle
+        book["bookUrl"] = readerActionBookURL
+        if let chapterListURL { book["tocUrl"] = chapterListURL }
+        if let bookAuthor { book["author"] = bookAuthor }
+        if let bookCoverURL { book["coverUrl"] = bookCoverURL }
+        return book
+    }
+
+    private static func makeContentRevision(for output: ChapterContentModel?, chapterID: String) -> String {
+        guard let output else {
+            return "\(chapterID)|nil"
+        }
+        return [
+            chapterID,
+            output.sourceID,
+            output.finalURL ?? "nil",
+            ReaderContentFingerprint.make(for: output.cleanContent),
+            ReaderContentFingerprint.make(for: output.title ?? "")
+        ].joined(separator: "|")
+    }
+
+    private func makeContentSlot(for chapter: ChapterItem, content: ChapterContentModel) -> ReaderChapterContentSlot {
+        ReaderChapterContentSlot(
+            chapterID: chapter.id,
+            chapterURL: chapter.url,
+            chapterIndex: chapterCacheIndex(for: chapter),
+            content: ChapterContentModel(
+                sourceID: content.sourceID, title: content.title, rawContent: "",
+                cleanContent: content.cleanContent, nextPageUrl: content.nextPageUrl, finalURL: content.finalURL
+            )
+        )
+    }
+
+    private func slotContent(for chapter: ChapterItem) -> ChapterContentModel? {
+        if let currentChapterSlot, currentChapterSlot.matches(chapter) {
+            return currentChapterSlot.content
+        }
+        if let previousChapterSlot, previousChapterSlot.matches(chapter) {
+            return previousChapterSlot.content
+        }
+        if let nextChapterSlot, nextChapterSlot.matches(chapter) {
+            return nextChapterSlot.content
+        }
+        let index = chapterCacheIndex(for: chapter)
+        if let slot = pageWindowSlots[index], slot.matches(chapter) {
+            return slot.content
+        }
+        return chapterLoadCoordinator.readyContent(cacheKey: contentCacheKey(for: chapter))
+    }
+
+    private func updateSlotsAfterTransition(
+        from previousChapter: ChapterItem,
+        previousContent: ChapterContentModel?,
+        previousIndex: Int,
+        to targetChapter: ChapterItem,
+        targetContent: ChapterContentModel
+    ) {
+        let targetIndex = chapterCacheIndex(for: targetChapter)
+        let targetSlot = makeContentSlot(for: targetChapter, content: targetContent)
+        let previousSlot = previousContent.map { makeContentSlot(for: previousChapter, content: $0) } ?? currentChapterSlot
+        if targetIndex == previousIndex + 1 {
+            previousChapterSlot = previousSlot
+            currentChapterSlot = targetSlot
+            nextChapterSlot = nil
+        } else if targetIndex == previousIndex - 1 {
+            nextChapterSlot = previousSlot
+            currentChapterSlot = targetSlot
+            previousChapterSlot = nil
+        } else {
+            previousChapterSlot = nil
+            currentChapterSlot = targetSlot
+            nextChapterSlot = nil
+        }
+        if let previousContent {
+            storePageWindowSlot(previousContent, for: previousChapter)
+        }
+        storePageWindowSlot(targetContent, for: targetChapter)
+        pageWindowCenterChapterIndex = targetIndex
+        refreshAdjacentPageCandidates()
+        refreshPageWindowCandidates()
+    }
+
+    private func storePrefetchedSlot(
+        _ output: ChapterContentModel,
+        for chapter: ChapterItem,
+        anchorIndex: Int
+    ) {
+        guard chapters.contains(where: { $0.id == chapter.id && $0.sourceID == chapter.sourceID && $0.url == chapter.url }) else { return }
+        let candidateIndex = chapterCacheIndex(for: chapter)
+        let slot = makeContentSlot(for: chapter, content: output)
+        if candidateIndex == chapterIndex - 1 {
+            previousChapterSlot = slot
+        } else if candidateIndex == chapterIndex + 1 {
+            nextChapterSlot = slot
+        }
+        pageWindowSlots[candidateIndex] = slot
+        pruneChapterTextCaches()
+        // Only the rendering neighborhood publishes candidates. Filling farther
+        // text entries must not repeatedly fingerprint and lay out the page window.
+        if abs(candidateIndex - chapterIndex) == 1 { refreshAdjacentPageCandidates() }
+        if abs(candidateIndex - pageWindowCenterChapterIndex) <= 1 { refreshPageWindowCandidates() }
+    }
+
+    private func trimChapterSlots(around chapter: ChapterItem) {
+        let index = chapterCacheIndex(for: chapter)
+        if let previousChapterSlot, previousChapterSlot.chapterIndex != index - 1 {
+            self.previousChapterSlot = nil
+        }
+        if let nextChapterSlot, nextChapterSlot.chapterIndex != index + 1 {
+            self.nextChapterSlot = nil
+        }
+        refreshAdjacentPageCandidates()
+    }
+
+    private func clearChapterSlots() {
+        previousChapterSlot = nil
+        currentChapterSlot = nil
+        nextChapterSlot = nil
+        pageWindowSlots.removeAll()
+        refreshAdjacentPageCandidates()
+        refreshPageWindowCandidates()
+    }
+
+    private func refreshAdjacentPageCandidates() {
+        let index = chapterIndex
+        let candidates = [
+            adjacentPageCandidate(from: previousChapterSlot, expectedIndex: index - 1),
+            adjacentPageCandidate(from: nextChapterSlot, expectedIndex: index + 1)
+        ].compactMap { $0 }
+        if candidates != adjacentPageCandidates {
+            adjacentPageCandidates = candidates
+        }
+    }
+
+    private func storePageWindowSlot(_ output: ChapterContentModel, for chapter: ChapterItem) {
+        let index = chapterCacheIndex(for: chapter)
+        pageWindowSlots[index] = makeContentSlot(for: chapter, content: output)
+        pruneChapterTextCaches()
+    }
+
+    private func refreshPageWindowCandidates() {
+        guard !chapters.isEmpty else {
+            pageWindowCandidates = []
+            pageWindowCenterChapterIndex = 0
+            return
+        }
+        let center = min(max(pageWindowCenterChapterIndex, 0), chapters.count - 1)
+        if pageWindowCenterChapterIndex != center {
+            pageWindowCenterChapterIndex = center
+        }
+        let candidates = [center - 1, center, center + 1]
+            .compactMap { pageWindowCandidate(at: $0) }
+        if candidates != pageWindowCandidates {
+            pageWindowCandidates = candidates
+        }
+    }
+
+    private func pageWindowCandidate(at index: Int) -> ReaderAdjacentChapterPageCandidate? {
+        guard chapters.indices.contains(index) else { return nil }
+        let chapter = chapters[index]
+        guard !chapter.isVolume else { return nil }
+        guard let content = pageWindowContent(for: chapter, at: index) else { return nil }
+        return ReaderAdjacentChapterPageCandidate(
+            id: "\(chapter.id)|\(content.sourceID)|\(content.finalURL ?? "nil")|\(ReaderContentFingerprint.make(for: content.cleanContent))",
+            bookID: bookID,
+            chapter: chapter,
+            chapterIndex: index,
+            contentRevision: Self.makeContentRevision(for: content, chapterID: chapter.id),
+            sourceID: content.sourceID,
+            finalURL: content.finalURL,
+            cleanContent: content.cleanContent,
+            contentTitle: content.title ?? ""
+        )
+    }
+
+    private func pageWindowContent(for chapter: ChapterItem, at index: Int) -> ChapterContentModel? {
+        if let slot = pageWindowSlots[index], slot.matches(chapter) {
+            return slot.content
+        }
+        if let content = slotContent(for: chapter) {
+            return content
+        }
+        return nil
+    }
+
+    /// Content for the chapter at an explicit index (e.g. the visible
+    /// chapter for read-aloud), or nil when it is not loaded. Callers fall
+    /// back to the current chapter content.
+    func contentForChapter(at index: Int) -> ChapterContentModel? {
+        guard chapters.indices.contains(index) else { return nil }
+        let chapter = chapters[index]
+        guard !chapter.isVolume else { return nil }
+        return pageWindowContent(for: chapter, at: index)
+    }
+
+    /// 导出快照复用正常阅读的书籍上下文，避免依赖书名/目录的规则在导出时失效。
+    func makeBookExportRequests() -> [BookExportChapterRequest] {
+        BookExportPreparation.requests(
+            chapters: chapters.isEmpty ? [currentChapter] : chapters,
+            bookContextForChapter: { readerBookContext(for: $0) }
+        )
+    }
+
+    func completeBookRequests() async throws -> [BookExportChapterRequest] {
+        guard initialCatalogNeedsRefresh || chapters.count <= 1 else { return makeBookExportRequests() }
+        guard chapterListLoader != nil || chapterListResultLoader != nil else {
+            if initialCatalogNeedsRefresh { throw ReaderError.storageFailure("目录尚未完整加载") }
+            return makeBookExportRequests()
+        }
+        let originalBook = bookID
+        let source = currentChapter.sourceID
+        let result = try await loadCatalog(forceRefresh: false, refreshContext: nil, openingTarget: nil)
+        try Task.checkCancellation()
+        guard originalBook == bookID, source == currentChapter.sourceID else { throw CancellationError() }
+        guard !result.chapters.isEmpty, result.state == .complete else { throw ReaderError.storageFailure("未能读取完整目录") }
+        return BookExportPreparation.requests(chapters: result.chapters, bookContextForChapter: { readerBookContext(for: $0) })
+    }
+
+    /// 独立听书章节源（硬化 P0-1）：快照当前目录 + 抓取用例，不持有 ReaderStore。
+    /// Session 此后自己 fetch 章节，ReaderView/ReaderStore 释放后仍能自动下一章，
+    /// 且听书翻章不再反写阅读器的 currentChapter（耳朵和眼睛彻底分离）。
+    func makeReadAloudChapterSource(
+        textTransform: ReadAloudTextTransform
+    ) -> RepositoryReadAloudChapterSource {
+        let snapshot = chapters
+        let fetcher = fetchChapterContentUseCase
+        let context = ReadAloudBookContext(
+            bookID: bookID,
+            bookTitle: bookTitle,
+            author: bookAuthor ?? "",
+            coverURL: bookCoverURL ?? "",
+            coverSourceID: currentChapter.sourceID,
+            coverLocalPath: nil
+        )
+        // 每章单独调 nextChapterURL(after:) 会对整个目录做 firstIndex，目录几千章、id 又有很长的
+        // 公共前缀时是 O(n²)，会把主线程冻住十几秒（听书点了没反应）。这里一次反向扫描算完。
+        var firstIndexByID: [String: Int] = [:]
+        firstIndexByID.reserveCapacity(snapshot.count)
+        for (index, chapter) in snapshot.enumerated() where firstIndexByID[chapter.id] == nil {
+            firstIndexByID[chapter.id] = index
+        }
+        var nextURLByIndex = [String?](repeating: nil, count: snapshot.count)
+        var nextReadableURL: String?
+        for index in snapshot.indices.reversed() {
+            nextURLByIndex[index] = nextReadableURL
+            if isReadableChapterCandidate(snapshot[index]) {
+                nextReadableURL = Self.trimmedNonEmptyString(snapshot[index].url)
+            }
+        }
+        let descriptors = snapshot.enumerated().map { (index, chapter) in
+            RepositoryReadAloudChapterSource.ChapterDescriptor(
+                index: index,
+                title: chapter.title,
+                isVolume: chapter.isVolume,
+                sourceID: chapter.sourceID,
+                chapterID: chapter.id,
+                chapterURL: chapter.url,
+                // 与正常正文加载同构：跳过卷的下一章 URL（硬化 P0-1 执行契约等价）
+                nextChapterURL: nextURLByIndex[firstIndexByID[chapter.id] ?? index],
+                chapterTitle: chapter.title,
+                bookContext: readerBookContext(for: chapter),
+                chapterVariables: chapter.ruleVariables
+            )
+        }
+        return RepositoryReadAloudChapterSource(
+            context: context,
+            chapters: descriptors,
+            textTransform: textTransform,
+            fetchText: { [fetcher] descriptor in
+                let (content, _) = try await fetcher.execute(
+                    sourceID: descriptor.sourceID,
+                    chapterURL: descriptor.chapterURL,
+                    nextChapterURL: descriptor.nextChapterURL,
+                    chapterTitle: descriptor.chapterTitle,
+                    bookContext: descriptor.bookContext,
+                    chapterVariables: descriptor.chapterVariables
+                )
+                return content.readerDisplayableText
+            },
+            // 页面按未裁剪的正文排版（章首的全角缩进也算字符）；朗读文本若被裁掉首尾空白，
+            // 朗读位置就比页面坐标少几个字，高亮整体左移并少盖住句尾（切到自动播放的后续章节时尤其明显）。
+            preservesSourceOffsets: true
+        )
+    }
+
+    private func adjacentPageCandidate(
+        from slot: ReaderChapterContentSlot?,
+        expectedIndex: Int
+    ) -> ReaderAdjacentChapterPageCandidate? {
+        guard let slot, slot.chapterIndex == expectedIndex else { return nil }
+        guard chapters.indices.contains(slot.chapterIndex) else { return nil }
+        let chapter = chapters[slot.chapterIndex]
+        return ReaderAdjacentChapterPageCandidate(
+            id: "\(chapter.id)|\(slot.content.sourceID)|\(slot.content.finalURL ?? "nil")|\(ReaderContentFingerprint.make(for: slot.content.cleanContent))",
+            bookID: bookID,
+            chapter: chapter,
+            chapterIndex: slot.chapterIndex,
+            contentRevision: Self.makeContentRevision(for: slot.content, chapterID: chapter.id),
+            sourceID: slot.content.sourceID,
+            finalURL: slot.content.finalURL,
+            cleanContent: slot.content.cleanContent,
+            contentTitle: slot.content.title ?? ""
+        )
+    }
+
+    var chapterIndex: Int {
+        if chapters.count == 1,
+           chaptersRepresentSameChapter(chapters[0], currentChapter),
+           currentChapter.index > 0 {
+            return currentChapter.index
+        }
+        if let index = catalogSnapshot.firstOffsetByID[currentChapter.id] {
+            return index
+        }
+        if let match = catalogSnapshot.firstURLMatch(currentChapter.url),
+           match.sourceID == currentChapter.sourceID,
+           let offset = catalogSnapshot.firstOffsetByID[match.id] {
+            return offset
+        }
+        if chapters.indices.contains(currentChapter.index) {
+            return currentChapter.index
+        }
+        guard !chapters.isEmpty else {
+            return 0
+        }
+        return min(max(currentChapter.index, 0), chapters.count - 1)
+    }
+
+    var canGoPrevious: Bool {
+        hasUsableCatalog && readableChapterIndex(before: chapterIndex) != nil
+    }
+
+    var canGoNext: Bool {
+        hasUsableCatalog && readableChapterIndex(after: chapterIndex) != nil
+    }
+
+    var progressText: String {
+        progressDisplay.text
+    }
+
+    var progressDisplay: ReaderProgressDisplay {
+        ReaderProgressDisplay.resolve(
+            chapterPosition: chapterIndex + 1,
+            totalChapters: chapters.count,
+            hasUsableCatalog: hasUsableCatalog && !initialCatalogNeedsRefresh,
+            catalogNotice: catalogNotice
+        )
+    }
+
+    var hasUsableCatalog: Bool {
+        chapters.count > 1 && chapters.contains { isReadableChapterCandidate($0) }
+    }
+
+    var needsCatalogForBrowsing: Bool {
+        (chapterListLoader != nil || chapterListResultLoader != nil) && (initialCatalogNeedsRefresh || !hasUsableCatalog)
+    }
+
+    var canRefreshCatalog: Bool { chapterListLoader != nil || chapterListResultLoader != nil }
+
+    var hasBlockingIssue: Bool {
+        issue?.presentation == .blocking
+    }
+
+    var diagnosticSummary: String {
+        let lines: [String?] = [
+            "书名：\(bookTitle)",
+            "作者：\(bookAuthor ?? "未知作者")",
+            "书籍 ID：\(bookID)",
+            "来源：\(currentChapter.sourceID)",
+            "当前章节：\(currentChapter.title)",
+            "章节地址：\(currentChapter.url)",
+            "目录状态：\(catalogNotice ?? (hasUsableCatalog ? "可用，共 \(chapters.count) 章" : "仅保留当前章节"))",
+            "当前正文版本：\(contentRevision)",
+            "是否有 fallback 正文：\(content == nil ? "否" : "是")",
+            "错误标题：\(issue?.title ?? "无")",
+            "错误详情：\(issue?.underlyingMessage ?? "无")",
+            lastChapterLoadFailure?.diagnosticLines.joined(separator: "\n")
+        ]
+        return lines.compactMap { $0 }.joined(separator: "\n")
+    }
+
+    func refreshBookExtra() async {
+        guard let bookExtraRepository else { return }
+        let expectedBookID = bookID
+        let revision = bookExtraRevision
+        do {
+            let loaded = try await bookExtraRepository.fetch(bookID: expectedBookID)
+            guard bookID == expectedBookID, bookExtraRevision == revision, !Task.isCancelled else { return }
+            bookExtra = loaded
+        } catch {
+            // Keep an already loaded preference if a later read fails.
+        }
+    }
+
+    func setBookFanjianMode(_ mode: Int?) async {
+        guard let bookExtraRepository, !isSwitchingSource, !progressSavesSuspended else { return }
+        let expectedBookID = bookID
+        let revision = UUID()
+        bookExtraRevision = revision
+        // Source migration must drain metadata writes as well as progress writes,
+        // so an old-book save cannot recreate a row deleted by the migration.
+        progressSaveGate.enter()
+        defer { progressSaveGate.leave() }
+        do {
+            _ = try await bookExtraRepository.fetch(bookID: expectedBookID)
+            guard bookID == expectedBookID, bookExtraRevision == revision, !Task.isCancelled else { return }
+            let updated = try await bookExtraRepository.update(bookID: expectedBookID) { $0.fanjianMode = mode }
+            guard bookID == expectedBookID, bookExtraRevision == revision else { return }
+            bookExtra = updated
+        } catch {
+            guard bookID == expectedBookID, bookExtraRevision == revision else { return }
+            errorMessage = "更新书籍繁简设置失败：\(error.localizedDescription)"
+        }
+    }
+
+    func load() async {
+        openingTrace?.mark("readerLoad")
+        let loadGeneration = beginChapterLoad()
+        isLoading = true
+        errorMessage = nil
+        issue = nil
+        defer {
+            if isCurrentChapterLoad(loadGeneration) {
+                isLoading = false
+            }
+        }
+
+        do {
+            await refreshBookExtra()
+            guard isCurrentChapterLoad(loadGeneration) else { return }
+            let progress = try await progressService.fetch(bookID: bookID)
+            openingTrace?.mark("progressFetched")
+            guard isCurrentChapterLoad(loadGeneration) else { return }
+            let preferredURL = didBootstrapProgress ? currentChapter.url : progress?.chapterURL
+            let preferredTitle = didBootstrapProgress ? currentChapter.title : progress?.chapterTitle
+
+            if chapters.count <= 1, !didBootstrapProgress, restoreSavedProgressOnInitialLoad,
+               let progress, let savedChapter = openingChapter(from: progress) {
+                // A one-row seed can predate the progress write from the last session.
+                // Use the new chapter address before fetching an opening snapshot.
+                currentChapter = savedChapter
+                catalogState = .prefix
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: [savedChapter], state: .prefix)
+                initialCatalogNeedsRefresh = canRefreshCatalog
+            }
+            if chapters.count <= 1,
+               let bookURL = catalogBookContext?["bookUrl"] ?? currentChapter.bookUrl ?? bookDetailURL,
+               let snapshot = await fetchChapterListUseCase.readerOpeningSnapshot(
+                    sourceID: currentChapter.sourceID, bookURL: bookURL, chapterURL: currentChapter.url) {
+                guard isCurrentChapterLoad(loadGeneration) else { return }
+                openingSnapshot = snapshot
+                currentChapter = snapshot.chapter
+                catalogState = .prefix
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: [snapshot.chapter], state: .prefix)
+                if !snapshot.chapterListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    chapterListURL = snapshot.chapterListURL
+                }
+                initialTocHTML = snapshot.tocHTML ?? initialTocHTML
+                catalogBookContext = snapshot.bookContext
+                initialCatalogNeedsRefresh = true
+                openingTrace?.mark("openingSnapshotRestored")
+            }
+            let shouldSyncCatalogBeforeContent = !isReadableChapterCandidate(currentChapter)
+            if shouldSyncCatalogBeforeContent {
+                _ = await syncChapterList(
+                    preferredChapterURL: preferredURL,
+                    preferredChapterTitle: preferredTitle,
+                    reason: .readerInitial,
+                    expectedLoadGeneration: loadGeneration
+                )
+            } else if chapters.count <= 1 || !hasUsableCatalog {
+                catalogNotice = "正在后台补全目录。"
+            }
+            guard isCurrentChapterLoad(loadGeneration) else { return }
+
+            if let progress {
+                if progress.isInBookshelf {
+                    isPersistedBookshelfEntry = true
+                }
+            }
+
+            if let progress, !didBootstrapProgress, restoreSavedProgressOnInitialLoad {
+                let shouldRestoreProgress = shouldRestoreSavedProgress(
+                    chapterURL: progress.chapterURL,
+                    chapterTitle: progress.chapterTitle
+                )
+
+                if shouldRestoreProgress,
+                   let relocated = ReaderCatalogCoordinator.relocatedChapter(
+                       for: progress,
+                       in: chapters,
+                       fallbackIndex: progress.locator?.chapterIndex ?? currentChapter.index
+                   ) {
+                    currentChapter = relocated
+                    restoreInitialPosition(from: progress)
+                } else if shouldRestoreProgress,
+                          !isCatalogNavigationChapter(currentChapter),
+                          chapterMatchesProgress(currentChapter, progress: progress) {
+                    restoreInitialPosition(from: progress)
+                } else {
+                    if isCatalogNavigationChapter(currentChapter) {
+                        currentChapter = preferredCatalogFallbackChapter(in: chapters)
+                    }
+                    initialOffset = 0
+                    initialTextOffset = 0
+                }
+            }
+            guard isReadableChapterCandidate(currentChapter) else {
+                throw ReaderError.invalidSource("目录中没有可阅读章节，请刷新目录")
+            }
+            let output: ChapterContentModel
+            do {
+                openingTrace?.mark("contentStart")
+                output = try await fetchContentWithTransientRetry(for: currentChapter)
+                openingTrace?.mark("contentFetched")
+            } catch {
+                if await repairChapterFromCatalog(
+                    after: error,
+                    failedChapter: currentChapter,
+                    preferredOffset: initialOffset,
+                    loadGeneration: loadGeneration
+                ) {
+                    return
+                }
+                throw error
+            }
+            guard isCurrentChapterLoad(loadGeneration) else { return }
+            resetChapterReviews(for: currentChapter)
+            applyContent(output)
+            openingTrace?.mark("contentApplied")
+            let firstOpening = !didBootstrapProgress
+            didBootstrapProgress = true
+            lastFailedRecord = nil
+            lastChapterLoadFailure = nil
+            schedulePrefetchIfNeeded()
+            if !shouldSyncCatalogBeforeContent {
+                scheduleBackgroundCatalogSync(
+                    preferredChapterURL: preferredURL,
+                    preferredChapterTitle: preferredTitle,
+                    firstOpening: firstOpening
+                )
+            }
+        } catch {
+            guard isCurrentChapterLoad(loadGeneration) else { return }
+            if content == nil, needsCatalogForBrowsing {
+                // The usual background sync is only scheduled after a successful body load.
+                catalogNotice = "目录尚未加载完整，可点“打开目录”查看。"
+            }
+            presentIssue(
+                error,
+                context: .initialLoad,
+                failedChapter: currentChapter,
+                hasFallbackContent: content != nil,
+                loadGeneration: loadGeneration
+            )
+            recordFailedOperation(.loadCurrentChapter(context: .initialLoad))
+        }
+    }
+
+    /// 过滤规则变化后：丢掉按旧规则整理好的相邻章节，再重读当前章节（缓存里是原文，不重新下载）。
+    @discardableResult
+    func applyContentFilterChange() async -> Bool {
+        clearChapterSlots()
+        return await reload()
+    }
+
+    @discardableResult
+    func reload() async -> Bool {
+        guard didBootstrapProgress else {
+            await load()
+            return content != nil
+        }
+        return await transitionToChapter(
+            currentChapter,
+            offset: initialOffset,
+            context: .reloadCurrentChapter,
+            retry: true
+        )
+    }
+
+    /// Rebuild the current chapter's display text after the inline-review
+    /// visibility preference changes. This avoids a network/chapter reload and
+    /// keeps the visible page in place instead of flashing a blank reader.
+    func refreshInlineReviewPresentation() {
+        guard let content else { return }
+        let display = FetchChapterContentUseCase.displayBody(content, chapterTitle: currentChapter.title)
+        guard display != content.cleanContent else { return }
+        applyContent(ChapterContentModel(
+            sourceID: content.sourceID,
+            title: content.title,
+            rawContent: content.rawContent,
+            cleanContent: display,
+            nextPageUrl: content.nextPageUrl,
+            finalURL: content.finalURL
+        ))
+    }
+
+    @discardableResult
+    func goToPreviousChapter() async -> Bool {
+        await goToPreviousChapter(from: chapterIndex)
+    }
+
+    /// Chapter turn relative to an explicit base index. Toolbar commands pass
+    /// the *visible* chapter: after continuous page turning, the store's own
+    /// `chapterIndex` may still point at the originally opened chapter, and
+    /// stepping from it would move the user backwards.
+    @discardableResult
+    func goToPreviousChapter(from baseIndex: Int) async -> Bool {
+        guard let targetIndex = readableChapterIndex(before: baseIndex) else { return false }
+        return await transitionToChapter(
+            chapters[targetIndex],
+            offset: 0,
+            context: .previousChapter
+        )
+    }
+
+    @discardableResult
+    func goToNextChapter() async -> Bool {
+        await goToNextChapter(from: chapterIndex)
+    }
+
+    /// See `goToPreviousChapter(from:)`.
+    @discardableResult
+    func goToNextChapter(from baseIndex: Int, retry: Bool = false) async -> Bool {
+        var targetIndex = readableChapterIndex(after: baseIndex)
+        if targetIndex == nil, catalogState.mayHaveMoreChapters,
+           canRefreshCatalog {
+            let baseChapter = chapters.indices.contains(baseIndex) ? chapters[baseIndex] : currentChapter
+            _ = await syncChapterList(preferredChapterURL: currentChapter.url,
+                preferredChapterTitle: currentChapter.title, reason: .readerOpening)
+            let relocatedBaseIndex = chapters.firstIndex(where: { chaptersRepresentSameChapter($0, baseChapter) })
+                ?? chapters.firstIndex(where: { chaptersRepresentSameChapter($0, currentChapter) })
+                ?? baseIndex
+            targetIndex = readableChapterIndex(after: relocatedBaseIndex)
+            if targetIndex == nil {
+                if catalogState == .loading { catalogState = .truncated }
+                catalogNotice = "已读到当前已加载目录末尾，目录可能仍有后续章节。可稍后重试目录。"
+                return false
+            }
+        }
+        guard let targetIndex else { return false }
+        return await transitionToChapter(
+            chapters[targetIndex],
+            offset: 0,
+            context: .nextChapter,
+            retry: retry
+        )
+    }
+
+    func chapterCacheRequests(after index: Int, limit: Int) -> [ReaderChapterCacheRequest] {
+        forwardReadableChapterIndices(after: index, count: limit).map { index in
+            let chapter = chapters[index]
+            return ReaderChapterCacheRequest(chapter: chapter, nextChapterURL: nextChapterURL(after: chapter),
+                                             bookContext: readerBookContext(for: chapter))
+        }
+    }
+
+    func completeChapterCacheRequests(after anchor: ChapterItem, limit: Int? = nil) async throws -> [ReaderChapterCacheRequest] {
+        let requests = try await completeBookRequests().filter { isReadableChapterCandidate($0.chapter) }
+        let index: Int
+        if let exact = requests.firstIndex(where: { $0.chapter.id == anchor.id || chapterURLMatches($0.chapter.url, anchor.url) }) {
+            index = exact
+        } else {
+            let matches = requests.indices.filter { chaptersRepresentSameChapter(requests[$0].chapter, anchor) }
+            guard matches.count == 1, let match = matches.first else {
+                throw ReaderError.storageFailure("完整目录未找到当前章节。请刷新目录后重试。")
+            }
+            index = match
+        }
+        let upcoming = requests.indices.dropFirst(index + 1)
+        return upcoming.prefix(limit ?? upcoming.count).map { index in
+            let request = requests[index]
+            return ReaderChapterCacheRequest(chapter: request.chapter,
+                                             nextChapterURL: requests.indices.contains(index + 1) ? requests[index + 1].chapter.url : nil,
+                                             bookContext: request.bookContext)
+        }
+    }
+
+    func recenterPageWindow(around requestedChapterIndex: Int) async {
+        guard !chapters.isEmpty else { return }
+        let center = min(max(requestedChapterIndex, 0), chapters.count - 1)
+        if pageWindowRecenterCenter == center, let existing = pageWindowRecenterTask {
+            await existing.value
+            return
+        }
+        pageWindowRecenterTask?.cancel()
+        let recenterID = UUID()
+        pageWindowRecenterCenter = center
+        pageWindowRecenterID = recenterID
+        let task = Task { @MainActor in
+            await performPageWindowRecenter(around: center)
+        }
+        pageWindowRecenterTask = task
+        await task.value
+        if pageWindowRecenterID == recenterID {
+            pageWindowRecenterTask = nil
+            pageWindowRecenterCenter = nil
+            pageWindowRecenterID = nil
+        }
+    }
+
+    func ensureNextChapterVisible(after sourceChapterIndex: Int) {
+        guard let nextIndex = readableChapterIndex(after: sourceChapterIndex) else { return }
+        if priorityNextChapterIndex == nextIndex, priorityNextChapterTask != nil {
+            return
+        }
+        priorityNextChapterTask?.cancel()
+        priorityNextChapterIndex = nextIndex
+        priorityNextChapterTask = Task(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            // A near-edge warmup is still speculative. Failed warmups must not
+            // populate the foreground error cache or block an explicit turn.
+            await self.loadPageWindowChapter(at: nextIndex, mode: .prefetch)
+            await MainActor.run {
+                if self.priorityNextChapterIndex == nextIndex {
+                    self.priorityNextChapterIndex = nil
+                    self.priorityNextChapterTask = nil
+                }
+            }
+        }
+    }
+
+    private func performPageWindowRecenter(around center: Int) async {
+        pageWindowCenterChapterIndex = center
+        pruneChapterTextCaches()
+        refreshPageWindowCandidates()
+        schedulePrefetchIfNeeded(around: center)
+
+        await loadPageWindowChapter(at: center, mode: .prefetch)
+        if let nextIndex = readableChapterIndex(after: center) {
+            await loadPageWindowChapter(at: nextIndex, mode: .prefetch)
+        }
+        if let previousIndex = readableChapterIndex(before: center) {
+            await loadPageWindowChapter(at: previousIndex, mode: .prefetch)
+        }
+
+        refreshPageWindowCandidates()
+        if !Task.isCancelled { schedulePrefetchIfNeeded(around: center) }
+    }
+
+    private func loadPageWindowChapter(at index: Int, mode: ReaderChapterContentLoadMode) async {
+        guard chapters.indices.contains(index),
+              mode == .foreground || !automaticChapterWorkPaused else { return }
+        let chapter = chapters[index]
+        guard isReadableChapterCandidate(chapter), !Task.isCancelled else { return }
+        let expectedBookID = bookID
+        if let existing = pageWindowContent(for: chapter, at: index) {
+            if ReaderRichTextPolicy.preparesDisplayAttributes {
+                _ = try? await fetchChapterContentUseCase.prepareForDisplay(existing, chapterURL: chapter.url, chapterTitle: chapter.title, bookURL: readerBookContext(for: chapter)["bookUrl"], bookScope: readerFilterBookScope)
+            }
+            return
+        }
+        do {
+            let output = try await fetchContent(for: chapter, mode: mode)
+            guard !Task.isCancelled, bookID == expectedBookID,
+                  chapters.indices.contains(index), chapters[index].id == chapter.id,
+                  chapters[index].sourceID == chapter.sourceID else { return }
+            storePageWindowSlot(output, for: chapter)
+            refreshPageWindowCandidates()
+        } catch {
+            return
+        }
+    }
+
+    func cancelBackgroundChapterWork() {
+        cancelAutomaticPrefetch()
+        pageWindowRecenterTask?.cancel()
+        pageWindowRecenterTask = nil
+        pageWindowRecenterCenter = nil
+        pageWindowRecenterID = nil
+        priorityNextChapterTask?.cancel()
+        priorityNextChapterTask = nil
+        priorityNextChapterIndex = nil
+        chapterLoadCoordinator.cancelPrefetchLoads()
+        automaticPrefetchAnchorIndex = nil
+    }
+
+    /// Promote the current trial only after older trial writes have drained.
+    /// New saves are suspended until membership is durable, so they cannot
+    /// overwrite it with a captured `false` value. Source switches share this gate.
+    func addToBookshelf() async throws {
+        guard !isAddingToBookshelf, !isSwitchingSource,
+              !progressSavesSuspended, sourceSwitchConflict == nil else {
+            throw ReaderError.storageFailure("正在保存或换源，请稍后再试。")
+        }
+        guard !isPersistedBookshelfEntry else { return }
+        let expectedBookID = bookID
+        isAddingToBookshelf = true
+        suspendProgressSaves()
+        defer {
+            resumeProgressSaves()
+            isAddingToBookshelf = false
+        }
+        try await progressSaveGate.waitUntilDrained()
+        try Task.checkCancellation()
+        guard bookID == expectedBookID else { throw CancellationError() }
+        let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
+        try await progressService.save(
+            bookID: snapshot.bookID, bookTitle: snapshot.bookTitle,
+            bookAuthor: snapshot.bookAuthor, coverURL: snapshot.bookCoverURL,
+            chapterURL: snapshot.chapterURL, chapterTitle: snapshot.chapterTitle,
+            offset: snapshot.offset, locator: snapshot.locator,
+            isInBookshelf: true, updatedAt: snapshot.updatedAt
+        )
+        // There is no suspension between confirming identity and publishing it.
+        guard bookID == expectedBookID else { throw CancellationError() }
+        isPersistedBookshelfEntry = true
+        NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+    }
+
+    /// Remove from the shelf while keeping the reading position, bookmarks and
+    /// notes. Only the shelf flag changes; the reader's current page is kept.
+    func removeFromBookshelf() async throws {
+        guard !isAddingToBookshelf, !isSwitchingSource,
+              !progressSavesSuspended, sourceSwitchConflict == nil else {
+            throw ReaderError.storageFailure("正在保存或换源，请稍后再试。")
+        }
+        guard isPersistedBookshelfEntry else { return }
+        let expectedBookID = bookID
+        isAddingToBookshelf = true
+        suspendProgressSaves()
+        defer {
+            resumeProgressSaves()
+            isAddingToBookshelf = false
+        }
+        try await progressSaveGate.waitUntilDrained()
+        try Task.checkCancellation()
+        guard bookID == expectedBookID else { throw CancellationError() }
+        let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
+        try await progressService.save(
+            bookID: snapshot.bookID, bookTitle: snapshot.bookTitle,
+            bookAuthor: snapshot.bookAuthor, coverURL: snapshot.bookCoverURL,
+            chapterURL: snapshot.chapterURL, chapterTitle: snapshot.chapterTitle,
+            offset: snapshot.offset, locator: snapshot.locator,
+            isInBookshelf: false, updatedAt: snapshot.updatedAt
+        )
+        guard bookID == expectedBookID else { throw CancellationError() }
+        isPersistedBookshelfEntry = false
+        NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+    }
+
+    func persist(offset: Double) async {
+        await persist(snapshot: makeProgressSaveSnapshot(offset: offset, update: lastProgressUpdate))
+    }
+
+    @discardableResult
+    private func persist(snapshot: ReaderProgressSaveSnapshot) async -> Bool {
+        // Suspended while a switch commit runs, and stale for any book that is
+        // no longer current. The gate below additionally serializes against
+        // the commit: saves already in flight finish before the migration runs.
+        // A failed first open has no visible reading position. In particular,
+        // leaving the catalog or reader must not overwrite a saved page with 0.
+        guard content != nil, !progressSavesSuspended, snapshot.bookID == bookID,
+              snapshot.locator.sourceID == currentChapter.sourceID else { return false }
+        progressSaveGate.enter()
+        defer { progressSaveGate.leave() }
+        let checkpointChapter = checkpointChapterID == snapshot.locator.chapterID ? nil : chapters.first {
+            $0.id == snapshot.locator.chapterID || ($0.sourceID == snapshot.locator.sourceID && $0.url == snapshot.chapterURL)
+        }
+        let checkpointContext = checkpointChapter.map { catalogBookContext ?? readerBookContext(for: $0) }
+        let checkpointNext = checkpointChapter.flatMap { chapter in
+            nextChapterURL(after: chapter).flatMap { url in chapters.first { $0.url == url && !$0.isVolume } }
+        }
+        let checkpointUseCase = fetchChapterListUseCase
+        // 指纹查询并发进行，只在后台落盘时才等待，不拖慢进度保存。
+        let checkpointFingerprint: Task<String?, Never>? = checkpointChapter.map { chapter in
+            Task(priority: .utility) {
+                (try? await checkpointUseCase.sourceRepositoryForOpeningSnapshot(chapter.sourceID))
+                    .map(FetchChapterListUseCase.ruleFingerprint)
+            }
+        }
+        do {
+            let belongsToShelf = isPersistedBookshelfEntry || UserDefaults.standard.bool(forKey: "bs_autoAddOnRead")
+            try await progressService.save(
+                bookID: snapshot.bookID,
+                bookTitle: snapshot.bookTitle,
+                bookAuthor: snapshot.bookAuthor,
+                coverURL: snapshot.bookCoverURL,
+                chapterURL: snapshot.chapterURL,
+                chapterTitle: snapshot.chapterTitle,
+                offset: snapshot.offset,
+                locator: snapshot.locator,
+                isInBookshelf: belongsToShelf,
+                updatedAt: snapshot.updatedAt
+            )
+            if bookID == snapshot.bookID { isPersistedBookshelfEntry = belongsToShelf }
+            if let chapter = checkpointChapter, let context = checkpointContext {
+                checkpointChapterID = chapter.id
+                Task(priority: .utility) {
+                    await checkpointUseCase.rememberReaderOpeningChapter(chapter, nextChapter: checkpointNext,
+                        chapterListURL: context["tocUrl"] ?? "", bookContext: context,
+                        expectingFingerprint: await checkpointFingerprint?.value, capturedAt: snapshot.updatedAt)
+                }
+            }
+            ReaderPageProgressStore.save(
+                bookID: snapshot.locator.bookID,
+                chapterID: snapshot.locator.chapterID,
+                chapterIndex: snapshot.locator.chapterIndex,
+                chapterTitle: snapshot.locator.chapterTitle,
+                pageIndex: snapshot.locator.pageIndex,
+                totalPages: snapshot.locator.totalPages,
+                textOffset: snapshot.locator.textOffset,
+                paragraphIndex: snapshot.locator.paragraphIndex,
+                updatedAt: snapshot.updatedAt
+            )
+            if isCurrentProgressSnapshot(snapshot) {
+                lastSavedOffset = snapshot.offset
+            }
+            return true
+        } catch {
+            if isCurrentProgressSnapshot(snapshot) {
+                errorMessage = error.localizedDescription
+            }
+            return false
+        }
+    }
+
+    func recordProgress(update: ReaderProgressUpdate) {
+        visibleProgress = nil
+        let clampedUpdate = clampedProgressUpdate(update)
+        lastProgressUpdate = clampedUpdate
+        lastSavedOffset = Double(clampedUpdate.pageIndex)
+    }
+
+    func recordPagePosition(pageIndex: Int, totalPages: Int) {
+        recordProgress(update: fallbackProgressUpdate(pageIndex: pageIndex, totalPages: totalPages))
+    }
+
+    func scheduleProgressSave(update: ReaderProgressUpdate) {
+        let previousUpdate = lastProgressUpdate
+        recordProgress(update: update)
+        guard previousUpdate != lastProgressUpdate else {
+            return
+        }
+        debouncedProgressSaveTask?.cancel()
+        let snapshot = makeProgressSaveSnapshot(offset: Double(max(update.pageIndex, 0)), update: lastProgressUpdate)
+        debouncedProgressSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await self.persist(snapshot: snapshot)
+        }
+    }
+
+    func scheduleProgressSave(
+        chapterID: String,
+        chapterURL: String,
+        chapterTitle: String,
+        chapterIndex: Int,
+        sourceID: String,
+        update: ReaderProgressUpdate
+    ) {
+        guard sourceID == currentChapter.sourceID, content != nil else { return }
+        let clampedUpdate = clampedProgressUpdate(update)
+        let previousUpdate = lastProgressUpdate
+        lastProgressUpdate = clampedUpdate
+        lastSavedOffset = Double(clampedUpdate.pageIndex)
+        let changedChapter = visibleProgress?.locator.chapterID != chapterID || visibleProgress?.bookID != bookID
+        guard changedChapter || previousUpdate != lastProgressUpdate else {
+            return
+        }
+        debouncedProgressSaveTask?.cancel()
+        let snapshot = makeProgressSaveSnapshot(
+            chapterID: chapterID,
+            chapterURL: chapterURL,
+            chapterTitle: chapterTitle,
+            chapterIndex: chapterIndex,
+            sourceID: sourceID,
+            offset: Double(max(clampedUpdate.pageIndex, 0)),
+            update: clampedUpdate
+        )
+        visibleProgress = snapshot
+        debouncedProgressSaveTask = Task { [weak self] in
+            if !changedChapter { try? await Task.sleep(nanoseconds: 800_000_000) }
+            guard let self, !Task.isCancelled else { return }
+            await self.persist(snapshot: snapshot)
+        }
+    }
+
+    func scheduleProgressSave(pageIndex: Int, totalPages: Int) {
+        scheduleProgressSave(update: fallbackProgressUpdate(pageIndex: pageIndex, totalPages: totalPages))
+    }
+
+    func flushPendingProgressSave() async {
+        let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+        await persist(snapshot: snapshot)
+    }
+
+    func flushPendingProgressSaveInBackground() {
+        let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+        Task { [self] in
+            await self.persist(snapshot: snapshot)
+        }
+    }
+
+    func flushProgressSaveInBackground(
+        chapterID: String,
+        chapterURL: String,
+        chapterTitle: String,
+        chapterIndex: Int,
+        sourceID: String,
+        update: ReaderProgressUpdate,
+        notifyBookshelfWhenSaved: Bool = false
+    ) {
+        guard sourceID == currentChapter.sourceID, content != nil else { return }
+        let clampedUpdate = clampedProgressUpdate(update)
+        lastProgressUpdate = clampedUpdate
+        lastSavedOffset = Double(clampedUpdate.pageIndex)
+        let snapshot = makeProgressSaveSnapshot(
+            chapterID: chapterID,
+            chapterURL: chapterURL,
+            chapterTitle: chapterTitle,
+            chapterIndex: chapterIndex,
+            sourceID: sourceID,
+            offset: Double(max(clampedUpdate.pageIndex, 0)),
+            update: clampedUpdate
+        )
+        visibleProgress = snapshot
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+        Task { [self] in
+            let saved = await self.persist(snapshot: snapshot)
+            // 书架只在启动、下拉和少数事件时重载，读完退回书架看到的还是旧进度；
+            // 退出阅读页时进度落盘后通知一次（不在每次翻页保存时通知，避免打扰其他监听者）。
+            if saved && notifyBookshelfWhenSaved && self.bookID == snapshot.bookID {
+                NotificationCenter.default.post(name: .bookshelfDidChange, object: snapshot.bookID)
+            }
+        }
+    }
+
+    private func clampedProgressUpdate(_ update: ReaderProgressUpdate) -> ReaderProgressUpdate {
+        let clampedPage = min(max(update.pageIndex, 0), max(update.totalPages - 1, 0))
+        let clampedTotal = max(update.totalPages, 1)
+        return ReaderProgressUpdate(
+            pageIndex: clampedPage,
+            totalPages: clampedTotal,
+            paragraphIndex: max(update.paragraphIndex, 0),
+            textOffset: max(update.textOffset, 0),
+            scrollOffset: update.scrollOffset,
+            progressPercent: ReaderProgressUpdate.progressPercent(pageIndex: clampedPage, totalPages: clampedTotal),
+            fontSize: update.fontSize,
+            lineHeight: update.lineHeight,
+            screenSize: update.screenSize,
+            readingMode: update.readingMode
+        )
+    }
+
+    func dismissIssue() {
+        if issue?.presentation == .banner {
+            clearFailedTargetErrorCache()
+            lastChapterLoadFailure = nil
+            lastFailedRecord = nil
+        }
+        issue = nil
+        errorMessage = nil
+    }
+
+    /// 当前导航代次（只读快照）：支付确认等跨时长的显式流程在打开时
+    /// 捕获，回调时校验，避免在用户已导航后自动刷新旧上下文。
+    var currentGeneration: UInt64 { navigationGeneration }
+
+    /// 记录失败操作并绑定当前书籍与导航代次，供登录后恢复时校验有效性。
+    private func recordFailedOperation(_ operation: ReaderRetryOperation) {
+        lastFailedRecord = FailedOperationRecord(
+            operation: operation,
+            bookID: bookID,
+            generation: navigationGeneration
+        )
+    }
+
+    @discardableResult
+    func retryLastFailedOperation(requireCurrentGeneration: Bool = true) async -> Bool {
+        guard let record = lastFailedRecord else {
+            return await reload()
+        }
+        // 登录后只恢复仍有效的失败项：用户已切换书籍或再次导航后，旧记录
+        // 失效，不得把旧章节/目录操作重放到新上下文上。显式用户重试
+        // （问题卡片、支付后刷新）传 false，保持原有行为。
+        if record.bookID != bookID || (requireCurrentGeneration && record.generation != navigationGeneration) {
+            lastFailedRecord = nil
+            return false
+        }
+
+        switch record.operation {
+        case .loadCurrentChapter(let context):
+            let retryChapter = await refreshCatalogBeforeRetryIfNeeded(for: currentChapter)
+            clearContentCache(for: retryChapter)
+            return await transitionToChapter(
+                retryChapter,
+                offset: initialOffset,
+                context: context == .initialLoad ? .retryCurrentChapter : context,
+                retry: true
+            )
+        case .loadSpecificChapter(let chapter, let offset, let context):
+            let retryChapter = await refreshCatalogBeforeRetryIfNeeded(for: chapter)
+            clearContentCache(for: retryChapter)
+            return await transitionToChapter(retryChapter, offset: offset, context: context, retry: true)
+        case .reloadCatalog:
+            return await reloadCatalog()
+        }
+    }
+
+    /// A chapter access error must not prevent looking up the table of contents.
+    /// Unlike a reading sync, browsing never selects a chapter, retries its body,
+    /// replaces the login/retry target or requires the old chapter to still exist.
+    @discardableResult
+    func browseCatalog(forceRefresh: Bool) async -> Bool {
+        guard !isRefreshingCatalog, !isLoading, !isSwitchingSource else { return false }
+        guard content == nil else { return await reloadCatalog() }
+        guard canRefreshCatalog, forceRefresh || needsCatalogForBrowsing else {
+            return !chapters.isEmpty
+        }
+        let generation = chapterLoadGeneration
+        let expectedBook = bookID
+        let source = currentChapter.sourceID
+        let previousCatalogState = catalogState
+        let previousCatalogSnapshot = catalogSnapshot
+        let syncToken = UUID()
+        catalogSyncGeneration = syncToken
+        isRefreshingCatalog = true
+        catalogState = .loading
+        catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .loading)
+        defer { isRefreshingCatalog = false }
+        catalogSyncTask?.cancel()
+        catalogSyncTask = nil
+        do {
+            let context = makeChapterListRefreshContext(reason: forceRefresh ? .explicitReload : .readerOpening)
+            let openingTarget = !forceRefresh ? ReaderCatalogSessionStore.Target(
+                chapterURL: currentChapter.url, chapterIndex: chapterIndex,
+                followingCount: ReaderPrefetchPolicy.normalForwardCount) : nil
+            let loadResult = try await loadCatalog(forceRefresh: forceRefresh, refreshContext: context,
+                openingTarget: openingTarget)
+            let loaded = loadResult.chapters
+            try Task.checkCancellation()
+            let snapshot = try await ChapterCatalogSnapshot.prepare(chapters: loaded)
+            guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source,
+                  catalogSyncGeneration == syncToken else {
+                if catalogSyncGeneration == syncToken,
+                   bookID == expectedBook, currentChapter.sourceID == source {
+                    catalogState = previousCatalogState
+                    catalogSnapshot = previousCatalogSnapshot
+                }
+                return false
+            }
+            guard loaded.contains(where: { $0.sourceID == source && isReadableChapterCandidate($0) }) else {
+                catalogState = .failed
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
+                catalogNotice = "未获取到目录，已保留原列表。"
+                return false
+            }
+            guard !ChapterListPlausibility.collapsesToSingleChapter(existing: chapters, incoming: loaded) else {
+                catalogState = .truncated
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .truncated)
+                catalogNotice = "未获取到完整目录，已保留原列表。"
+                return false
+            }
+            let resolved = snapshot.resolvedChapterListURL(requestedURL: chapterListURL ?? "")
+            if !resolved.isEmpty { chapterListURL = resolved }
+            catalogState = loadResult.state
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: snapshot.chapters, state: loadResult.state)
+            initialCatalogNeedsRefresh = loadResult.state != .complete
+            lastCatalogRefreshAt = Date()
+            catalogNotice = loadResult.state == .complete ? nil : "目录尚未完整加载，读到末尾时会继续尝试加载。"
+            return true
+        } catch {
+            if catalogSyncGeneration == syncToken,
+               bookID == expectedBook, currentChapter.sourceID == source {
+                if Task.isCancelled || error is CancellationError || !isCurrentChapterLoad(generation) {
+                    catalogState = previousCatalogState
+                    catalogSnapshot = previousCatalogSnapshot
+                } else {
+                    catalogState = .failed
+                    catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
+                }
+            }
+            guard isCurrentChapterLoad(generation), bookID == expectedBook, currentChapter.sourceID == source,
+                  catalogSyncGeneration == syncToken, !(error is CancellationError) else { return false }
+            catalogNotice = "目录加载失败，已保留原列表：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
+    func reloadCatalog() async -> Bool {
+        if content == nil, let issue, issue.context != .catalogLoad {
+            return await browseCatalog(forceRefresh: true)
+        }
+        guard !isRefreshingCatalog else { return false }
+        isRefreshingCatalog = true
+        defer { isRefreshingCatalog = false }
+        catalogSyncTask?.cancel()
+        catalogSyncTask = nil
+        recordFailedOperation(.reloadCatalog)
+        clearFailedTargetErrorCache()
+        let loadGeneration = chapterLoadGeneration
+        let previousChapter = currentChapter
+        let previousOffset = initialOffset
+        let success = await syncChapterList(
+            preferredChapterURL: currentChapter.url,
+            preferredChapterTitle: currentChapter.title,
+            forceRefresh: true,
+            reason: .explicitReload,
+            expectedLoadGeneration: loadGeneration
+        )
+        guard isCurrentChapterLoad(loadGeneration) else { return false }
+        if success {
+            if issue?.context == .catalogLoad {
+                dismissIssue()
+            }
+            let targetChapter = isReadableChapterCandidate(currentChapter)
+                ? currentChapter
+                : preferredCatalogFallbackChapter(in: chapters)
+            if content == nil
+                || previousChapter.id != targetChapter.id
+                || !isReadableChapterCandidate(previousChapter) {
+                let offset = chaptersRepresentSameChapter(previousChapter, targetChapter) ? previousOffset : 0
+                return await transitionToChapter(
+                    targetChapter,
+                    offset: offset,
+                    context: .reloadCurrentChapter
+                )
+            }
+        } else {
+            presentIssue(
+                ReaderError.storageFailure(catalogNotice ?? "目录加载失败"),
+                context: .catalogLoad,
+                failedChapter: currentChapter,
+                hasFallbackContent: content != nil
+            )
+        }
+        return success
+    }
+
+    private func refreshCatalogBeforeRetryIfNeeded(for chapter: ChapterItem) async -> ChapterItem {
+        guard let failure = lastChapterLoadFailure,
+              failure.chapterID == chapter.id || failure.url == chapter.url else {
+            return chapter
+        }
+        guard ReaderCatalogRepairPolicy.shouldAttempt(
+            errorCategory: failure.errorCategory,
+            failedChapterIsReadable: isReadableChapterCandidate(chapter),
+            hasUsableCatalog: hasUsableCatalog,
+            chapterCount: chapters.count,
+            canLoadCatalog: canRefreshCatalog
+        ) else {
+            return chapter
+        }
+        _ = await syncChapterList(
+            preferredChapterURL: chapter.url,
+            preferredChapterTitle: chapter.title,
+            reason: .readerRepair
+        )
+        clearContentCache(for: chapter)
+        return chapters.first(where: { chaptersRepresentSameChapter($0, chapter) }) ?? chapter
+    }
+
+    @discardableResult
+    func recoverToFirstChapter() async -> Bool {
+        let firstReadable = preferredCatalogFallbackChapter(in: chapters)
+        return await transitionToChapter(firstReadable, offset: 0, context: .jumpChapter)
+    }
+
+    @discardableResult
+    func skipFailedChapter() async -> Bool {
+        let context = issue?.context ?? .jumpChapter
+        guard let failure = lastChapterLoadFailure,
+              let failedChapter = chapters.first(where: {
+                  $0.id == failure.chapterID
+                      || ($0.sourceID == failure.sourceID && $0.url == failure.url)
+              }),
+              let target = skipTargetChapter(after: failedChapter, context: context) else {
+            return false
+        }
+        clearContentCache(for: failedChapter)
+        chapterFailureTracker.clear(key: chapterFailureKey(for: failedChapter))
+        return await transitionToChapter(target, offset: 0, context: context)
+    }
+
+    /// 内存里的章节槽为省内存会清空 rawContent；段评标记在 cleanContent 里原样保留，
+    /// 所以 rawContent 为空时改用 cleanContent，预取/回看过的章节也能列出段评。
+    static func inlineParagraphComments(in content: ChapterContentModel) -> [ReaderInlineMedia.ParagraphComment] {
+        let raw = ReaderInlineMedia.paragraphComments(in: content.rawContent)
+        return raw.isEmpty ? ReaderInlineMedia.paragraphComments(in: content.cleanContent) : raw
+    }
+
+    static func canDisplayInlineParagraphCommentBubbles(in content: ChapterContentModel) -> Bool {
+        ReaderInlineMedia.attachments(in: content.cleanContent).contains { $0.listedCommentCount != nil }
+            && content.readerDisplayableText.contains("\u{fffc}")
+    }
+
+    static func emptyReviewsMessage(
+        inline: [ReaderInlineMedia.ParagraphComment],
+        sourceError: String? = nil
+    ) -> String? {
+        guard inline.isEmpty else { return nil }
+        if sourceError?.contains("缺少 reviewUrl") == true {
+            return "本章没有段评。这个书源的段评随正文返回；若提示免登录次数已用完，请先登录书源再刷新本章。"
+        }
+        return sourceError ?? "暂无段评"
+    }
+
+    func loadChapterReviews() {
+        let chapter = currentChapter
+        let key = chapterReviewCacheKey(for: chapter)
+        inlineParagraphComments = content.map { Self.inlineParagraphComments(in: $0) } ?? []
+        hasInlineParagraphCommentBubbles = content.map { Self.canDisplayInlineParagraphCommentBubbles(in: $0) } ?? false
+        if chapterReviewsKey == key, !chapterReviews.isEmpty {
+            return
+        }
+        chapterReviewsTask?.cancel()
+        chapterReviews = []
+        chapterReviewsMessage = nil
+        isLoadingChapterReviews = true
+        chapterReviewsKey = key
+        fetchChapterListUseCase.logger?.log(
+            "reader.reviews start source=\(chapter.sourceID) chapter=\(chapter.title) inline=\(inlineParagraphComments.count)",
+            category: "reader", level: .debug
+        )
+        chapterReviewsTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let reviews = try await self.fetchChapterContentUseCase.executeReviews(
+                    sourceID: chapter.sourceID,
+                    chapterURL: chapter.url,
+                    title: chapter.title,
+                    nextChapterURL: self.nextChapterURL(after: chapter)
+                ).0
+                guard !Task.isCancelled else { return }
+                self.chapterReviews = reviews
+                self.chapterReviewsMessage = reviews.isEmpty ? Self.emptyReviewsMessage(inline: self.inlineParagraphComments) : nil
+                self.fetchChapterListUseCase.logger?.log(
+                    "reader.reviews finished count=\(reviews.count) inline=\(self.inlineParagraphComments.count) message=\(self.chapterReviewsMessage ?? "-")",
+                    category: "reader", level: .debug
+                )
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.chapterReviews = []
+                // 没有 ruleReview 的聚合源把段评放在正文里，不算错误。
+                self.chapterReviewsMessage = self.inlineParagraphComments.isEmpty
+                    ? Self.emptyReviewsMessage(inline: [], sourceError: error.localizedDescription)
+                    : nil
+                self.fetchChapterListUseCase.logger?.log(
+                    "reader.reviews failed inline=\(self.inlineParagraphComments.count) error=\(error.localizedDescription)",
+                    category: "reader", level: .warning
+                )
+            }
+            if self.chapterReviewsKey == key {
+                self.isLoadingChapterReviews = false
+                self.chapterReviewsTask = nil
+            }
+        }
+    }
+
+    func clearChapterReviewsMessage() {
+        chapterReviewsMessage = nil
+    }
+
+    func loadAlternativeSources(forceRefresh: Bool = false) async {
+        guard !isLoadingSources else { return }
+        let keyword = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else {
+            availableSources = []
+            return
+        }
+
+        isLoadingSources = true
+        sourceSearchErrorMessage = nil
+        sourceSearchProgress = nil
+        if forceRefresh { availableSources = [] }
+
+        defer { isLoadingSources = false }
+
+        do {
+            availableSources = try await candidateSearchRunner.run(
+                useCase: switchBookSourceUseCase,
+                title: bookTitle,
+                author: bookAuthor,
+                currentSourceID: currentChapter.sourceID,
+                expectedSourceType: sourceType,
+                forceRefresh: forceRefresh,
+                onProgress: { [weak self] progress in
+                    self?.applyCandidateProgress(progress)
+                }
+            )
+        } catch is CancellationError {
+            // 用户停止：保留已流式收到的候选。
+        } catch {
+            if availableSources.isEmpty {
+                sourceSearchErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 给候选书源打好/差评（Legado 式评分），并立即按新评分重排列表。
+    func rateAlternativeSource(_ source: AlternativeSource, score: Int) {
+        availableSources = availableSources.ratingApplied(to: source, score: score)
+    }
+
+    /// 禁用候选书源并从当前列表移除（对标 legado 换源菜单"禁用书源"）。
+    func disableAlternativeSource(_ source: AlternativeSource) async throws {
+        try await switchBookSourceUseCase.disableCandidateSource(source)
+        availableSources.removeAll { $0.sourceID == source.sourceID }
+    }
+
+    /// 停止候选搜索，保留已收到的结果（对标 legado 换源面板的"停止"）。
+    func cancelAlternativeSourceSearch() {
+        candidateSearchRunner.cancel()
+    }
+
+    private func applyCandidateProgress(_ progress: CandidateSearchProgress) {
+        guard isLoadingSources else { return }
+        sourceSearchProgress = progress
+        // 不用空结果覆盖已有候选（缓存命中回调、尚无匹配时）。
+        if !progress.candidates.isEmpty || availableSources.isEmpty {
+            availableSources = progress.candidates
+        }
+    }
+
+    private var readerSwitchDetail: BookDetailModel {
+        BookDetailModel(
+            sourceID: currentChapter.sourceID,
+            sourceName: currentChapter.sourceID,
+            title: bookTitle,
+            bookName: bookTitle,
+            author: bookAuthor,
+            cover: bookCoverURL,
+            desc: nil,
+            category: nil,
+            status: nil,
+            lastChapterTitle: nil,
+            updateTime: nil,
+            chapterListUrl: chapterListURL,
+            url: bookDetailURL,
+            infoHtml: initialTocHTML
+        )
+    }
+
+    func prepareReviewChapter(from candidate: AlternativeSource) async throws -> PreparedSourceSwitch {
+        let book = bookID
+        let chapter = currentChapter
+        let result = try await switchBookSourceUseCase.prepareSwitch(
+            candidate: candidate, currentDetail: readerSwitchDetail, currentChapter: chapter,
+            currentChapterIndex: chapterIndex, currentOffset: 0, precheckContent: false, expectedSourceType: sourceType
+        )
+        try Task.checkCancellation()
+        guard book == bookID, chapter.id == currentChapter.id else { throw CancellationError() }
+        guard Self.reviewBookMatches(title: bookTitle, author: bookAuthor, otherTitle: result.targetDetail.displayTitle,
+                                     otherAuthor: result.targetDetail.author ?? candidate.author) else {
+            throw ReaderError.parserFailure("无法确认这个书源返回的是同一本书")
+        }
+        return result
+    }
+
+    static func reviewBookMatches(title: String, author: String?, otherTitle: String, otherAuthor: String?) -> Bool {
+        let name = normalizedBookMatchText(title)
+        let writer = normalizedBookMatchText(author)
+        return !name.isEmpty && name == normalizedBookMatchText(otherTitle)
+            && (writer.isEmpty || writer == normalizedBookMatchText(otherAuthor))
+    }
+
+    static func matchingReviewChapter(_ original: ChapterItem, in chapters: [ChapterItem]) -> ChapterItem? {
+        let title = normalizedBookMatchText(original.title)
+        guard !title.isEmpty else { return nil }
+        let matches = chapters.filter { !$0.isVolume && normalizedBookMatchText($0.title) == title }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    func switchToSource(_ source: AlternativeSource, preservedOffset: Double,
+                        visibleChapterID: String, visibleIndex: Int,
+                        stillVisible: @MainActor () -> Bool) async throws -> String {
+        try Task.checkCancellation()
+        guard !isSwitchingSource, !isAddingToBookshelf, sourceSwitchConflict == nil else {
+            throw ReaderError.storageFailure("换源处理中，请稍后再试。")
+        }
+        // The scroll window may have crossed a chapter boundary while the store
+        // is still anchored on the previous chapter. Resolve by identity first.
+        let anchor: ChapterItem
+        let anchorIndex: Int
+        if visibleChapterID == currentChapter.id {
+            anchor = currentChapter
+            anchorIndex = chapterIndex
+        } else if let index = catalogSnapshot.firstOffsetByID[visibleChapterID], chapters.indices.contains(index),
+                  chapters[index].sourceID == currentChapter.sourceID, isReadableChapterCandidate(chapters[index]) {
+            anchor = chapters[index]
+            anchorIndex = index
+        } else {
+            throw ReaderError.storageFailure("目录已变化，请重新选择书源。")
+        }
+        guard stillVisible(), anchorIndex == visibleIndex || chapters.count == 1 else { throw CancellationError() }
+        isSwitchingSource = true
+        let operationID = UUID()
+        sourceSwitchOperationID = operationID
+        let initialBookID = bookID
+        let initialSourceID = currentChapter.sourceID
+        defer {
+            if sourceSwitchOperationID == operationID {
+                isSwitchingSource = false
+                sourceSwitchOperationID = nil
+            }
+        }
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.sourceSwitchOperationID == operationID
+                && self.bookID == initialBookID
+                && self.currentChapter.sourceID == initialSourceID
+                && stillVisible()
+        }
+        let preparation = try await sourceSwitchCoordinator.prepare(
+            SourceSwitchPrepareRequest(
+                candidate: source,
+                currentDetail: readerSwitchDetail,
+                currentChapter: anchor,
+                currentChapterIndex: anchorIndex,
+                currentOffset: preservedOffset,
+                precheckContent: true,
+                expectedSourceType: sourceType
+            ),
+            isCurrent: isCurrent
+        )
+        guard let content = preparation.prepared.prefetchedContent else {
+            throw SourceSwitchError.unreadableContent("换源预检未获取到正文")
+        }
+
+        // Serialize against progress saves: block new entries, drain the ones
+        // already in flight, then commit. The defer guarantees the flag is
+        // restored on every exit including cancellation.
+        suspendProgressSaves()
+        defer { resumeProgressSaves() }
+        try await progressSaveGate.waitUntilDrained()
+
+        let outcome = try await sourceSwitchCoordinator.commit(
+            preparation,
+            previousBookID: bookID,
+            previousProgress: nil,
+            previousExtra: nil,
+            mode: isPersistedBookshelfEntry ? .replaceBookshelfEntry : .transient,
+            preservedOffset: preservedOffset,
+            isCurrent: isCurrent,
+            install: { [weak self] _, commitResult in
+                self?.applyPreparedSourceSwitch(
+                    prepared: preparation.prepared,
+                    commitResult: commitResult,
+                    content: content,
+                    catalog: preparation.catalog
+                )
+            }
+        )
+        switch outcome {
+        case .applied:
+            return "已切换到 \(source.sourceName) · \(preparation.prepared.mappedChapter.title)"
+        case .conflict(let conflict):
+            sourceSwitchConflict = conflict
+            throw SourceSwitchCommitError.targetAlreadyExists(conflict.targetBookID)
+        }
+    }
+
+    private func applyPreparedSourceSwitch(
+        prepared: PreparedSourceSwitch,
+        commitResult: SourceSwitchCommitResult,
+        content: ChapterContentModel,
+        catalog: ChapterCatalogSnapshot
+    ) {
+        _ = beginChapterLoad()
+
+        // A pending debounced save belongs to the previous book; cancel it so
+        // it never fires (persist() additionally guards by bookID).
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+
+        // A chapter load that was in flight lost its generation above, so its own deferred
+        // `isLoading = false` (guarded by `isCurrentChapterLoad`) can no longer run. The apply
+        // phase owns the state from here and clears the flag itself, otherwise the reader would
+        // stay in its loading state for the book that was just switched to.
+        isLoading = false
+
+        let targetChapter = prepared.mappedChapter
+        let effectiveBookDetailURL = prepared.targetDetail.url ?? prepared.targetDetailURL
+        let effectiveChapterListURL = prepared.targetChapterListURL
+        let newBookID = prepared.targetBookID
+        let switchedBookContext = prepared.catalogBookContext ?? readerBookContext(
+            for: targetChapter,
+            bookID: newBookID,
+            bookTitle: prepared.targetDetail.displayTitle,
+            bookAuthor: prepared.targetDetail.author ?? bookAuthor,
+            coverURL: prepared.targetDetail.cover ?? bookCoverURL,
+            bookDetailURL: effectiveBookDetailURL,
+            chapterListURL: effectiveChapterListURL
+        )
+        let switchedChapterListLoader: ReaderChapterListLoader = {
+            [fetchChapterListUseCase] forceRefresh, refreshContext in
+            var context = switchedBookContext
+            let requestURL = forceRefresh ? effectiveChapterListURL : (prepared.catalogBookContext?["tocUrl"] ?? effectiveChapterListURL)
+            if forceRefresh {
+                context["tocUrl"] = requestURL
+                context["chapterListUrl"] = requestURL
+                context["tocHtml"] = nil
+            }
+            return try await fetchChapterListUseCase.execute(
+                sourceID: prepared.targetSourceID, chapterListURL: requestURL,
+                forceRefresh: forceRefresh, refreshContext: refreshContext, bookContext: context).0
+        }
+
+        bookID = newBookID
+        bookExtraRevision = UUID()
+        bookExtra = commitResult.targetExtra
+        // 切换书籍后旧书的失败记录失效：登录后不得恢复到新书上。
+        lastFailedRecord = nil
+        navigationGeneration &+= 1
+        bookTitle = prepared.targetDetail.displayTitle
+        bookAuthor = prepared.targetDetail.author ?? bookAuthor
+        bookCoverURL = prepared.targetDetail.cover ?? bookCoverURL
+        bookDetailURL = effectiveBookDetailURL
+        self.chapterListURL = effectiveChapterListURL
+        chapterListLoader = switchedChapterListLoader
+        chapterListResultLoader = nil
+        catalogBookContext = prepared.catalogBookContext ?? switchedBookContext
+        initialTocHTML = prepared.targetDetail.tocHtml ?? prepared.targetDetail.infoHtml
+        openingSnapshot = nil
+        checkpointChapterID = nil
+        initialCatalogNeedsRefresh = prepared.isPartialCatalog
+        catalogState = prepared.isPartialCatalog ? .prefix : .complete
+        catalogSnapshot = ChapterCatalogSnapshot(chapters: catalog.chapters, state: catalogState)
+        currentChapter = targetChapter
+        clearChapterContentMemoryCache()
+        chapterFailureTracker.reset()
+        resetChapterReviews(for: targetChapter)
+        applyContent(content)
+        initialOffset = prepared.suggestedOffset
+        initialTextOffset = 0
+        isPersistedBookshelfEntry = commitResult.didReplaceBookshelfEntry
+        lastSavedOffset = commitResult.targetProgress.offset
+        if let locator = commitResult.targetProgress.locator {
+            ReaderPageProgressStore.save(
+                bookID: locator.bookID,
+                chapterID: locator.chapterID,
+                chapterIndex: locator.chapterIndex,
+                chapterTitle: locator.chapterTitle,
+                pageIndex: locator.pageIndex,
+                totalPages: locator.totalPages,
+                textOffset: locator.textOffset,
+                paragraphIndex: locator.paragraphIndex,
+                updatedAt: locator.updatedAt
+            )
+        }
+        if commitResult.didReplaceBookshelfEntry {
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        }
+        if prepared.isPartialCatalog {
+            // 换源只解析到当前章附近：正文已经打开，后台补齐完整目录（与懒加载入口一致）。
+            let anchor = targetChapter
+            Task { [weak self] in
+                await self?.syncChapterList(
+                    preferredChapterURL: anchor.url,
+                    preferredChapterTitle: anchor.title,
+                    reason: .readerBackground
+                )
+            }
+        }
+        lastProgressUpdate = fallbackProgressUpdate(pageIndex: Int(initialOffset.rounded()), totalPages: 1)
+        automaticPrefetchAnchorIndex = nil
+        issue = nil
+        errorMessage = nil
+        catalogNotice = prepared.isFallbackToFirstChapter ? "未在目标书源找到原章节，已为你跳转至第一章。" : nil
+        lastFailedRecord = nil
+        lastChapterLoadFailure = nil
+        availableSources = []
+        sourceSearchProgress = nil
+        sourceSearchErrorMessage = nil
+
+        schedulePrefetchIfNeeded()
+    }
+
+    @discardableResult
+    func openExistingTargetBook(_ conflict: SourceSwitchConflict) async -> Bool {
+        // Serialize with switch/force paths: clearing the conflict re-enables
+        // source selection, so hold the lock for the whole open.
+        guard !isSwitchingSource else { return false }
+        isSwitchingSource = true
+        defer {
+            isSwitchingSource = false
+            sourceSwitchOperationID = nil
+        }
+        let operationID = UUID()
+        sourceSwitchOperationID = operationID
+        sourceSwitchConflict = nil
+
+        let generation = chapterLoadGeneration
+
+        // Resolve the persisted target progress first, into locals: nothing
+        // shared is touched until every read is done and the token still
+        // matches, so a superseded open can never pollute newer state.
+        let persisted: ReadingProgressEntry?
+        do { persisted = try await progressService.fetch(bookID: conflict.targetBookID) }
+        catch { return false }
+        guard sourceSwitchOperationID == operationID else { return false }
+        // Authoritative shelf status, same rule as repository/Detail/TOC: a
+        // bookshelf progress row OR any book_extra row means bookshelf.
+        let targetExtra: BookExtraEntry?
+        if let bookExtraRepository {
+            targetExtra = try? await bookExtraRepository.fetch(bookID: conflict.targetBookID)
+        } else {
+            targetExtra = nil
+        }
+        guard sourceSwitchOperationID == operationID else { return false }
+        guard isCurrentChapterLoad(generation) else { return false }
+        var targetChapters = conflict.prepared.targetChapters
+        if conflict.prepared.isPartialCatalog {
+            let prepared = conflict.prepared
+            let context = prepared.catalogBookContext ?? [:]
+            guard let full = try? await fetchChapterListUseCase.execute(
+                sourceID: prepared.targetSourceID, chapterListURL: context["tocUrl"] ?? prepared.targetChapterListURL,
+                bookContext: context), !full.0.isEmpty, !full.1.isPartialChapterList else { return false }
+            targetChapters = full.0
+        }
+        guard persisted != nil || targetExtra != nil,
+              let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: targetChapters),
+              sourceSwitchOperationID == operationID, isCurrentChapterLoad(generation) else { return false }
+
+        let classifier = ReaderCatalogCoordinator.NavigationClassifier(bookID: conflict.targetBookID)
+        let target: ChapterItem
+        if let persisted, !persisted.chapterURL.isEmpty || !persisted.chapterTitle.isEmpty {
+            let saved = ChapterItem(sourceID: conflict.prepared.targetSourceID, title: persisted.chapterTitle,
+                url: persisted.chapterURL, index: persisted.locator?.chapterIndex ?? 0)
+            if let exact = targetChapters.first(where: { $0.url == saved.url && classifier.isReadable($0) }) {
+                target = exact
+            } else if let mapped = SwitchBookSourceUseCase.mapChapter(currentChapter: saved,
+                currentChapterIndex: saved.index, currentOffset: persisted.offset, candidateChapters: targetChapters,
+                bookID: conflict.targetBookID), !mapped.isFallbackToFirstChapter {
+                target = mapped.chapter
+            } else { return false }
+        } else if let first = targetChapters.first(where: classifier.isReadable) {
+            target = first
+        } else { return false }
+
+        let prepared = conflict.prepared
+        let effectiveBookDetailURL = prepared.targetDetail.url ?? prepared.targetDetailURL
+        let switchedBookContext = prepared.catalogBookContext ?? readerBookContext(
+            for: target, bookID: conflict.targetBookID, bookTitle: prepared.targetDetail.displayTitle,
+            bookAuthor: prepared.targetDetail.author ?? bookAuthor, coverURL: prepared.targetDetail.cover ?? bookCoverURL,
+            bookDetailURL: effectiveBookDetailURL, chapterListURL: prepared.targetChapterListURL
+        )
+        guard let index = catalog.firstOffsetByID[target.id] else { return false }
+        let next = targetChapters.dropFirst(index + 1).first(where: classifier.isReadable)?.url
+        let contentUseCase = fetchChapterContentUseCase
+        guard let output = try? await withSwitchStageTimeout(stage: "已有书籍正文", seconds: SourceSwitchStageTimeout.content, operation: {
+            try await contentUseCase.execute(sourceID: target.sourceID, chapterURL: target.url, nextChapterURL: next,
+                chapterTitle: target.title, bookContext: switchedBookContext, chapterVariables: target.ruleVariables)
+        }), SwitchBookSourceUseCase.hasReadableBody(output.0, report: output.1),
+           sourceSwitchOperationID == operationID, isCurrentChapterLoad(generation) else { return false }
+
+        // Only replace the visible book after the saved location and its body are ready.
+        let previousBookID = bookID
+        let previousWasOnShelf = isPersistedBookshelfEntry
+        _ = beginChapterLoad()
+        isLoading = false
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+
+        bookID = conflict.targetBookID
+        bookExtraRevision = UUID()
+        bookExtra = targetExtra
+        // 同上：旧书失败记录不得带入新书。
+        lastFailedRecord = nil
+        navigationGeneration &+= 1
+        bookTitle = conflict.prepared.targetDetail.displayTitle
+        bookAuthor = conflict.prepared.targetDetail.author ?? bookAuthor
+        bookCoverURL = conflict.prepared.targetDetail.cover ?? bookCoverURL
+        bookDetailURL = effectiveBookDetailURL
+        chapterListURL = conflict.prepared.targetChapterListURL
+
+        chapterListLoader = { [fetchChapterListUseCase] forceRefresh, refreshContext in
+            try await fetchChapterListUseCase.execute(
+                sourceID: conflict.prepared.targetSourceID,
+                chapterListURL: conflict.prepared.targetChapterListURL,
+                forceRefresh: forceRefresh,
+                refreshContext: refreshContext,
+                bookContext: switchedBookContext
+            ).0
+        }
+        catalogBookContext = switchedBookContext
+        initialTocHTML = conflict.prepared.targetDetail.tocHtml ?? conflict.prepared.targetDetail.infoHtml
+        openingSnapshot = nil
+        checkpointChapterID = nil
+        initialCatalogNeedsRefresh = false
+        availableSources = []
+        sourceSearchProgress = nil
+        sourceSearchErrorMessage = nil
+        catalogState = .complete
+        catalogSnapshot = ChapterCatalogSnapshot(chapters: catalog.chapters, state: .complete)
+        currentChapter = target
+        if let persisted {
+            restoreInitialPosition(from: persisted)
+            lastSavedOffset = persisted.offset
+        } else {
+            initialOffset = 0
+            initialTextOffset = 0
+            lastSavedOffset = 0
+            lastProgressUpdate = nil
+        }
+        isPersistedBookshelfEntry = persisted?.isInBookshelf == true || targetExtra != nil
+        // One-shot restore consumed here; load() must not re-apply it.
+        didBootstrapProgress = true
+        clearChapterContentMemoryCache()
+        chapterFailureTracker.reset()
+        resetChapterReviews(for: target)
+        applyContent(output.0)
+        errorMessage = nil
+        issue = nil
+        catalogNotice = nil
+        lastChapterLoadFailure = nil
+        let change = sourceSwitchCoordinator.makeAppliedChange(
+            previousBookID: previousBookID,
+            prepared: prepared,
+            catalog: catalog,
+            progress: persisted,
+            extra: targetExtra
+        )
+        sourceSwitchCoordinator.publish(change)
+        if previousWasOnShelf, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+            NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        }
+        schedulePrefetchIfNeeded()
+        return true
+    }
+
+    func forceSwitchToSource(_ conflict: SourceSwitchConflict) async throws -> String {
+        // Lock selection while the overwrite runs so a second tap cannot start
+        // a competing switch from the same previous book.
+        guard !isSwitchingSource else {
+            throw ReaderError.storageFailure("换源处理中，请稍后再试。")
+        }
+        isSwitchingSource = true
+        defer { isSwitchingSource = false }
+        sourceSwitchConflict = nil
+        guard let content = conflict.prepared.prefetchedContent else {
+            sourceSwitchConflict = conflict
+            throw SourceSwitchError.unreadableContent("换源预检未获取到正文")
+        }
+
+        suspendProgressSaves()
+        defer { resumeProgressSaves() }
+        do {
+            let preparedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: conflict.prepared.targetChapters)
+            try await progressSaveGate.waitUntilDrained()
+            let preparation = SourceSwitchPreparation(
+                prepared: conflict.prepared,
+                catalog: preparedCatalog
+            )
+            let outcome = try await sourceSwitchCoordinator.commit(
+                preparation,
+                previousBookID: bookID,
+                previousProgress: nil,
+                previousExtra: nil,
+                mode: conflict.mode,
+                overwriteTarget: true,
+                isCurrent: { true },
+                install: { [weak self] _, commitResult in
+                    self?.applyPreparedSourceSwitch(
+                        prepared: conflict.prepared,
+                        commitResult: commitResult,
+                        content: content,
+                        catalog: preparedCatalog
+                    )
+                }
+            )
+            if case .conflict(let remaining) = outcome {
+                sourceSwitchConflict = remaining
+                throw SourceSwitchCommitError.targetAlreadyExists(remaining.targetBookID)
+            }
+        } catch {
+            // Keep the alert so the user can retry or cancel.
+            sourceSwitchConflict = conflict
+            throw error
+        }
+        return "已切换到 \(conflict.targetSourceName)（已覆盖原记录）"
+    }
+
+    func dismissSourceSwitchConflict() {
+        sourceSwitchConflict = nil
+    }
+
+    func startAutoSave(intervalSeconds: TimeInterval = 30) {
+        saveTimerTask?.cancel()
+        saveTimerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(intervalSeconds * 1_000_000_000))
+                guard let self, !Task.isCancelled else { break }
+                await self.persist(offset: self.lastSavedOffset)
+            }
+        }
+    }
+
+    func stopAutoSave() {
+        saveTimerTask?.cancel()
+        saveTimerTask = nil
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+        catalogSyncTask?.cancel()
+        catalogSyncTask = nil
+        cancelReaderLoads()
+    }
+
+    /// The reader owns these subscriptions, not globally shared speech/source
+    /// requests. Invalidate before cancelling so late completions cannot apply.
+    func cancelReaderLoads() {
+        chapterLoadGeneration = UUID()
+        cancelBackgroundChapterWork()
+        chapterLoadCoordinator.cancelPendingLoads()
+        if isLoading { isLoading = false }
+    }
+
+    /// Pause automatic chapter work when the reader goes to background.
+    ///
+    /// Cancels prefetch scheduling tasks and already-started prefetch downloads,
+    /// but never touches foreground loads (the coordinator only drops entries
+    /// still marked as prefetch). Returning to foreground refills the window
+    /// through the normal cache-hit path.
+    func pauseAutomaticChapterWorkForBackground() {
+        automaticChapterWorkPaused = true
+        Task { await fetchChapterListUseCase.pauseCatalogSessions() }
+        cancelAutomaticPrefetch()
+        pageWindowRecenterTask?.cancel()
+        pageWindowRecenterTask = nil
+        pageWindowRecenterCenter = nil
+        pageWindowRecenterID = nil
+        catalogSyncTask?.cancel()
+        catalogSyncTask = nil
+        priorityNextChapterTask?.cancel()
+        priorityNextChapterTask = nil
+        priorityNextChapterIndex = nil
+        chapterLoadCoordinator.cancelPrefetchLoads()
+    }
+
+    @discardableResult
+    func jumpToChapter(_ chapter: ChapterItem) async -> Bool {
+        guard !chapter.isVolume else { return false }
+        if content == nil, hasBlockingIssue,
+           issue?.failedChapterID == chapter.id || issue?.failedChapterURL == chapter.url {
+            // Selecting the failed row manually is an explicit retry, not an
+            // automatic repeated page-turn request subject to suppression.
+            let offset = chaptersRepresentSameChapter(currentChapter, chapter) ? initialOffset : 0
+            return await transitionToChapter(chapter, offset: offset, context: .jumpChapter, retry: true)
+        }
+        if currentChapter.id == chapter.id {
+            guard content == nil || issue != nil else {
+                return true
+            }
+        }
+        return await transitionToChapter(chapter, offset: 0, context: .jumpChapter)
+    }
+
+    private func beginChapterLoad(preservingPrefetchFor targetChapter: ChapterItem? = nil) -> UUID {
+        let generation = UUID()
+        chapterLoadGeneration = generation
+        chapterLoadCoordinator.cancelSupersededForegroundLoads(keeping: targetChapter.map(contentCacheKey(for:)))
+        catalogSyncTask?.cancel()
+        catalogSyncTask = nil
+        if let targetChapter {
+            let targetIndex = chapterCacheIndex(for: targetChapter)
+            // Move the queue at the next completion, retaining useful in-flight
+            // requests even before the foreground target finishes loading.
+            automaticPrefetchAnchorIndex = targetIndex
+            automaticPrefetchCount = ReaderPrefetchPolicy.configuredForwardCount()
+            automaticPrefetchAttemptedKeys.formIntersection(chapterTextWindowKeys(around: targetIndex))
+            chapterLoadCoordinator.cancelPrefetchLoads(keeping: chapterTextWindowKeys(around: targetIndex))
+        } else {
+            cancelAutomaticPrefetch()
+            chapterLoadCoordinator.cancelPrefetchLoads()
+        }
+        return generation
+    }
+
+    private func isCurrentChapterLoad(_ generation: UUID) -> Bool {
+        chapterLoadGeneration == generation && !Task.isCancelled
+    }
+
+    @discardableResult
+    private func syncChapterList(
+        preferredChapterURL: String?,
+        preferredChapterTitle: String?,
+        forceRefresh: Bool = false,
+        reason: ChapterListRefreshContext.Reason = .readerBackground,
+        expectedLoadGeneration: UUID? = nil
+    ) async -> Bool {
+        if Task.isCancelled {
+            return false
+        }
+        if let expectedLoadGeneration,
+           !isCurrentChapterLoad(expectedLoadGeneration) {
+            return false
+        }
+        let expectedBookID = bookID
+        let expectedSourceID = currentChapter.sourceID
+        let syncGeneration = expectedLoadGeneration ?? chapterLoadGeneration
+        guard chapterListLoader != nil || chapterListResultLoader != nil else { return hasUsableCatalog }
+        guard forceRefresh || initialCatalogNeedsRefresh || reason == .readerOpening
+                || chapters.count <= 1 || preferredChapterURL != nil || preferredChapterTitle != nil else {
+            catalogNotice = chapters.count > 1 ? nil : "目录暂未完整加载，可先继续阅读当前章节。"
+            return hasUsableCatalog
+        }
+        let previousCatalogState = catalogState
+        let previousCatalogSnapshot = catalogSnapshot
+        let syncToken = UUID()
+        catalogSyncGeneration = syncToken
+
+        do {
+            catalogState = .loading
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .loading)
+            if !forceRefresh, initialCatalogNeedsRefresh,
+               reason == .readerBackground || reason == .readerOpening,
+               let context = catalogBookContext, let tocURL = chapterListURL {
+                let target = currentChapter
+                if let prefix = try? await fetchChapterListUseCase.readerOpeningPrefix(
+                    sourceID: target.sourceID, chapterListURL: context["tocUrl"] ?? tocURL, bookContext: context,
+                    chapterURL: target.url, followingCount: ReaderPrefetchPolicy.normalForwardCount),
+                   prefix.count > chapters.count,
+                   let prefixCatalog = try? await ChapterCatalogSnapshot.prepare(chapters: prefix),
+                   !Task.isCancelled, bookID == expectedBookID, currentChapter.sourceID == target.sourceID,
+                   prefix.count > chapters.count,
+                   expectedLoadGeneration.map({ isCurrentChapterLoad($0) }) != false,
+                   let matched = prefix.first(where: { chaptersRepresentSameChapter($0, currentChapter) }) {
+                    let visibleID = chapters.indices.contains(pageWindowCenterChapterIndex)
+                        ? chapters[pageWindowCenterChapterIndex].id : currentChapter.id
+                     catalogSnapshot = ChapterCatalogSnapshot(chapters: prefixCatalog.chapters, state: .prefix)
+                     catalogState = .prefix
+                    currentChapter = matched
+                    reconcileChapterSlots(visibleChapterID: visibleID)
+                    openingTrace?.mark("catalogNeighborPrefixReady", count: prefix.count)
+                    catalogNotice = "当前章节已就绪，正在后台补全目录。"
+                    schedulePrefetchIfNeeded(around: chapterIndex)
+                }
+            }
+            try Task.checkCancellation()
+            let refreshContext = makeChapterListRefreshContext(reason: reason)
+            let openingTarget: ReaderCatalogSessionStore.Target?
+            if !forceRefresh, (reason == .readerOpening || (reason == .readerBackground && initialCatalogNeedsRefresh)) {
+                openingTarget = ReaderCatalogSessionStore.Target(
+                    chapterURL: currentChapter.url, chapterIndex: chapterIndex,
+                    followingCount: ReaderPrefetchPolicy.normalForwardCount)
+            } else {
+                openingTarget = nil
+            }
+            let loadResult = try await loadCatalog(forceRefresh: forceRefresh, refreshContext: refreshContext,
+                openingTarget: openingTarget)
+            let loaded = loadResult.chapters
+            let loadedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: loaded)
+            try Task.checkCancellation()
+            guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                  isCurrentChapterLoad(syncGeneration), catalogSyncGeneration == syncToken else {
+                if catalogSyncGeneration == syncToken,
+                   bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                   !Task.isCancelled {
+                    catalogState = previousCatalogState
+                    catalogSnapshot = previousCatalogSnapshot
+                }
+                return false
+            }
+            let visibleID = chapters.indices.contains(pageWindowCenterChapterIndex)
+                ? chapters[pageWindowCenterChapterIndex].id : currentChapter.id
+            if let expectedLoadGeneration,
+               !isCurrentChapterLoad(expectedLoadGeneration) {
+                catalogState = previousCatalogState
+                catalogSnapshot = previousCatalogSnapshot
+                return false
+            }
+            lastCatalogRefreshAt = Date()
+            guard !loaded.isEmpty else {
+                catalogState = .failed
+                catalogNotice = "目录为空，先继续阅读当前章节，稍后可重试目录。"
+                recordFailedOperation(.reloadCatalog)
+                return false
+            }
+            if ChapterListPlausibility.collapsesToSingleChapter(existing: chapters, incoming: loaded) {
+                catalogState = .truncated
+                catalogNotice = "刷新只返回了一章，已保留原目录，可稍后重试。"
+                recordFailedOperation(.reloadCatalog)
+                return false
+            }
+
+            // An old catalog may omit the chapter we just opened. Keep its
+            // content and locator together rather than relabeling it as chapter 1.
+            let matched = loaded.first {
+                chaptersRepresentSameChapter($0, currentChapter) && isReadableChapterCandidate($0)
+            }
+            if isReadableChapterCandidate(currentChapter), matched == nil {
+                catalogState = .failed
+                catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
+                catalogNotice = "新目录未找到当前章节，已保留阅读位置，可手动重试目录。"
+                recordFailedOperation(.reloadCatalog)
+                return false
+            }
+            let resolved = loadedCatalog.resolvedChapterListURL(requestedURL: chapterListURL ?? "")
+            chapterListURL = resolved.isEmpty ? nil : resolved
+            let preferred = loadedCatalog.firstURLMatch(preferredChapterURL ?? "")
+                .flatMap { isReadableChapterCandidate($0) ? $0 : nil }
+            let resolvedChapter = matched ?? preferred ?? ReaderCatalogCoordinator.matchingTitle(
+                preferredChapterTitle, in: loaded, near: currentChapter.index, classifier: navigationClassifier
+            ) ?? preferredCatalogFallbackChapter(in: loaded)
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: loadedCatalog.chapters, state: .loading)
+            currentChapter = resolvedChapter
+
+            if loadResult.report != nil {
+                initialCatalogNeedsRefresh = loadResult.state != .complete
+            } else if initialCatalogNeedsRefresh, let context = catalogBookContext,
+               let tocURL = context["tocUrl"] ?? chapterListURL {
+                let complete = try? await fetchChapterListUseCase.readerOpeningCatalog(
+                    sourceID: expectedSourceID, chapterListURL: tocURL, bookContext: context)
+                try Task.checkCancellation()
+                guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                      isCurrentChapterLoad(syncGeneration), catalogSyncGeneration == syncToken else {
+                    if catalogSyncGeneration == syncToken,
+                       bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+                       !Task.isCancelled {
+                        catalogState = previousCatalogState
+                        catalogSnapshot = previousCatalogSnapshot
+                    }
+                    return false
+                }
+                initialCatalogNeedsRefresh = complete?.isEmpty != false
+            } else { initialCatalogNeedsRefresh = false }
+            catalogState = loadResult.state == .truncated || initialCatalogNeedsRefresh ? .truncated : .complete
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: loadedCatalog.chapters, state: catalogState)
+            reconcileChapterSlots(visibleChapterID: visibleID)
+            openingTrace?.mark("catalogReconciled", count: loaded.count)
+            catalogNotice = initialCatalogNeedsRefresh ? "当前章节已就绪，目录尚未完整加载。" :
+                (hasUsableCatalog ? nil : "目录暂未完整加载，可先继续阅读当前章节。")
+            if hasUsableCatalog {
+                lastFailedRecord = nil
+                schedulePrefetchIfNeeded(around: chapterIndex)
+            }
+            return hasUsableCatalog
+        } catch is CancellationError {
+            if catalogSyncGeneration == syncToken,
+               bookID == expectedBookID, currentChapter.sourceID == expectedSourceID {
+                catalogState = previousCatalogState
+                catalogSnapshot = previousCatalogSnapshot
+            }
+            return false
+        } catch {
+            if catalogSyncGeneration != syncToken { return false }
+            if bookID == expectedBookID, currentChapter.sourceID == expectedSourceID,
+               Task.isCancelled || error is CancellationError
+                    || expectedLoadGeneration.map({ !isCurrentChapterLoad($0) }) == true {
+                catalogState = previousCatalogState
+                catalogSnapshot = previousCatalogSnapshot
+                return false
+            }
+            guard !Task.isCancelled, bookID == expectedBookID,
+                  currentChapter.sourceID == expectedSourceID,
+                  catalogSyncGeneration == syncToken else { return false }
+            if let expectedLoadGeneration,
+               !isCurrentChapterLoad(expectedLoadGeneration) {
+                return false
+            }
+            lastCatalogRefreshAt = Date()
+            catalogState = .failed
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
+            catalogNotice = "目录加载失败：\(error.localizedDescription)"
+            recordFailedOperation(.reloadCatalog)
+            return false
+        }
+    }
+
+    private func loadCatalog(forceRefresh: Bool, refreshContext: ChapterListRefreshContext?,
+                             openingTarget: ReaderCatalogSessionStore.Target?) async throws -> ReaderChapterListLoadResult {
+        if let chapterListResultLoader {
+            return try await chapterListResultLoader(forceRefresh, refreshContext, openingTarget)
+        }
+        guard let chapterListLoader else {
+            return ReaderChapterListLoadResult(chapters: [], report: nil)
+        }
+        return ReaderChapterListLoadResult(chapters: try await chapterListLoader(forceRefresh, refreshContext), report: nil)
+    }
+
+    /// A prefix can acquire volume rows or lose duplicate URLs at finalization.
+    /// Keep cached text attached to chapter identity when array positions move.
+    private func reconcileChapterSlots(visibleChapterID: String) {
+        let indices = catalogSnapshot.firstOffsetByID
+        var remapped: [Int: ReaderChapterContentSlot] = [:]
+        for slot in pageWindowSlots.values {
+            guard let index = indices[slot.chapterID] else { continue }
+            remapped[index] = makeContentSlot(for: chapters[index], content: slot.content)
+        }
+        pageWindowSlots = remapped
+        if let content { currentChapterSlot = makeContentSlot(for: currentChapter, content: content) }
+        pageWindowCenterChapterIndex = indices[visibleChapterID] ?? chapterIndex
+        previousChapterSlot = remapped[chapterIndex - 1]
+        nextChapterSlot = remapped[chapterIndex + 1]
+        refreshAdjacentPageCandidates()
+        refreshPageWindowCandidates()
+        pruneChapterTextCaches()
+    }
+
+    private func makeChapterListRefreshContext(
+        reason: ChapterListRefreshContext.Reason
+    ) -> ChapterListRefreshContext {
+        ChapterListRefreshContext(
+            currentChapterIndex: chapterIndex,
+            totalChapters: chapters.count,
+            hasUsableCatalog: hasUsableCatalog,
+            lastRefreshAt: lastCatalogRefreshAt,
+            reason: reason,
+            currentChapter: isReadableChapterCandidate(currentChapter) ? currentChapter : nil
+        )
+    }
+
+    fileprivate enum CatalogSyncOutcome {
+        case completed(Bool)
+        case timedOut
+    }
+
+    private func syncChapterListWithTimeout(
+        preferredChapterURL: String?,
+        preferredChapterTitle: String?,
+        timeoutSeconds: TimeInterval
+    ) async -> CatalogSyncOutcome {
+        let timeoutNs = UInt64(max(timeoutSeconds, 0.3) * 1_000_000_000)
+        return await withCheckedContinuation { continuation in
+            let timeoutLatch = CatalogSyncTimeoutLatch(continuation: continuation)
+            let syncTask = Task { [weak self, preferredChapterURL, preferredChapterTitle] in
+                guard let self else { return false }
+                return await self.syncChapterList(
+                    preferredChapterURL: preferredChapterURL,
+                    preferredChapterTitle: preferredChapterTitle,
+                    reason: .readerInitial
+                )
+            }
+
+            Task {
+                let result = await syncTask.value
+                await timeoutLatch.resolve(.completed(result))
+            }
+
+            Task {
+                do {
+                    try await Task.sleep(nanoseconds: timeoutNs)
+                } catch {
+                    syncTask.cancel()
+                    return
+                }
+                syncTask.cancel()
+                await timeoutLatch.resolve(.timedOut)
+            }
+        }
+    }
+
+    private func forwardReadableChapterIndices(after index: Int, count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        var indices: [Int] = []
+        var cursor = index
+        while indices.count < count, let next = readableChapterIndex(after: cursor) {
+            indices.append(next)
+            cursor = next
+        }
+        return indices
+    }
+
+    private func chapterTextWindowIndices(around center: Int) -> Set<Int> {
+        var indices = Set(forwardReadableChapterIndices(
+            after: center, count: ReaderPrefetchPolicy.acceleratedForwardCount
+        ))
+        if chapters.indices.contains(center) { indices.insert(center) }
+        var cursor = center
+        for _ in 0..<ReaderPrefetchPolicy.previousCount {
+            guard let previous = readableChapterIndex(before: cursor) else { break }
+            indices.insert(previous)
+            cursor = previous
+        }
+        return indices
+    }
+
+    private func chapterTextWindowKeys(around center: Int) -> Set<String> {
+        Set(chapterTextWindowIndices(around: center).map { contentCacheKey(for: chapters[$0]) })
+    }
+
+    private func pruneChapterTextCaches() {
+        let center = pageWindowCenterChapterIndex
+        let allowedIndices = chapterTextWindowIndices(around: center)
+        pageWindowSlots = pageWindowSlots.filter { allowedIndices.contains($0.key) }
+        var textLength = pageWindowSlots.values.reduce(0) { $0 + $1.content.cleanContent.utf16.count }
+        let removable = pageWindowSlots.keys.filter { $0 != center }
+            .sorted { abs($0 - center) > abs($1 - center) }
+        for index in removable {
+            guard pageWindowSlots.count > ReaderPrefetchPolicy.memoryChapterCount
+                || textLength > ReaderPrefetchPolicy.memoryTextBudget else { break }
+            textLength -= pageWindowSlots[index]?.content.cleanContent.utf16.count ?? 0
+            pageWindowSlots[index] = nil
+        }
+        chapterLoadCoordinator.prune(
+            around: center,
+            currentCacheKey: contentCacheKey(for: currentChapter),
+            maxCount: ReaderPrefetchPolicy.memoryChapterCount,
+            maxTextLength: ReaderPrefetchPolicy.memoryTextBudget,
+            keepingCacheKeys: chapterTextWindowKeys(around: center)
+        )
+    }
+
+    private func cancelAutomaticPrefetch() {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        automaticPrefetchGeneration = UUID()
+        automaticPrefetchAnchorIndex = nil
+        automaticPrefetchAttemptedKeys.removeAll()
+        automaticPrefetchCount = ReaderPrefetchPolicy.configuredForwardCount()
+    }
+
+    func resumeAutomaticChapterWork() {
+        automaticChapterWorkPaused = false
+        guard content != nil else { return }
+        schedulePrefetchIfNeeded(around: pageWindowCenterChapterIndex)
+        scheduleBackgroundCatalogSync(preferredChapterURL: currentChapter.url, preferredChapterTitle: currentChapter.title)
+    }
+
+    func handleEnergyPolicyChange() {
+        guard !automaticChapterWorkPaused else { return }
+        cancelAutomaticPrefetch()
+        chapterLoadCoordinator.cancelPrefetchLoads()
+        schedulePrefetchIfNeeded(around: pageWindowCenterChapterIndex)
+    }
+
+    func handleChapterCacheMemoryPressure() {
+        cancelAutomaticPrefetch()
+        chapterLoadCoordinator.cancelPrefetchLoads()
+        let center = pageWindowCenterChapterIndex
+        var keep = Set([center])
+        if let previous = readableChapterIndex(before: center) { keep.insert(previous) }
+        if let next = readableChapterIndex(after: center) { keep.insert(next) }
+        pageWindowSlots = pageWindowSlots.filter { keep.contains($0.key) }
+        if let previousChapterSlot, !keep.contains(previousChapterSlot.chapterIndex) {
+            self.previousChapterSlot = nil
+        }
+        if let nextChapterSlot, !keep.contains(nextChapterSlot.chapterIndex) {
+            self.nextChapterSlot = nil
+        }
+        chapterLoadCoordinator.prune(
+            around: center,
+            currentCacheKey: contentCacheKey(for: currentChapter),
+            maxCount: 3,
+            maxTextLength: ReaderPrefetchPolicy.memoryTextBudget,
+            keepingCacheKeys: Set(keep.filter { chapters.indices.contains($0) }.map {
+                contentCacheKey(for: chapters[$0])
+            })
+        )
+        refreshAdjacentPageCandidates()
+        refreshPageWindowCandidates()
+        // Do not immediately refill what the system just asked us to release.
+        // The next visible chapter or foreground transition starts a new window.
+    }
+
+    private func schedulePrefetchIfNeeded(around requestedIndex: Int? = nil, forwardCount: Int? = nil) {
+        let anchor = requestedIndex ?? chapterIndex
+        guard !automaticChapterWorkPaused else {
+            openingTrace?.mark("prefetchPausedBackground")
+            return
+        }
+        guard chapters.indices.contains(anchor),
+              let anchorContent = contentForChapter(at: anchor) ?? (anchor == chapterIndex ? content : nil) else { return }
+        guard ReaderPrefetchPolicy.shouldPrefetch(
+                currentContentLength: anchorContent.cleanContent.count, chapterCount: chapters.count
+              ) else {
+            openingTrace?.mark("prefetchSkippedContentOrCatalog", count: chapters.count)
+            return
+        }
+        guard ReaderEnergyPolicy.allowsAutomaticPrefetch() else {
+            openingTrace?.mark("prefetchPausedThermal", count: ProcessInfo.processInfo.thermalState.rawValue)
+            return
+        }
+        let expanded = ReaderEnergyPolicy.allowsExpandedPrefetch()
+        if !expanded {
+            openingTrace?.mark("prefetchReducedToNextChapter", count: ProcessInfo.processInfo.thermalState.rawValue)
+        }
+        let configuredCount = ReaderPrefetchPolicy.configuredForwardCount()
+        if automaticPrefetchAnchorIndex != anchor {
+            automaticPrefetchAnchorIndex = anchor
+            automaticPrefetchCount = expanded ? configuredCount : 1
+            automaticPrefetchAttemptedKeys.formIntersection(chapterTextWindowKeys(around: anchor))
+        }
+        if let forwardCount {
+            automaticPrefetchCount = expanded
+                ? min(configuredCount, max(automaticPrefetchCount, forwardCount)) : 1
+        }
+        chapterLoadCoordinator.cancelPrefetchLoads(keeping: chapterTextWindowKeys(around: anchor))
+        guard prefetchTask == nil else { return }
+        openingTrace?.mark("prefetchQueueStarted", count: automaticPrefetchCount)
+        let generation = UUID()
+        automaticPrefetchGeneration = generation
+        prefetchTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.automaticPrefetchGeneration == generation { self.prefetchTask = nil }
+            }
+            // One ordered automatic queue. Re-anchor the next iteration as the
+            // visible chapter advances, without cancelling a useful download.
+            while !Task.isCancelled, !self.automaticChapterWorkPaused,
+                  ReaderEnergyPolicy.allowsAutomaticPrefetch(),
+                  let center = self.automaticPrefetchAnchorIndex {
+                let expands = ReaderEnergyPolicy.allowsExpandedPrefetch()
+                let count = expands
+                    ? min(self.automaticPrefetchCount, ReaderPrefetchPolicy.configuredForwardCount()) : 1
+                let candidates = expands ? ReaderPrefetchPolicy.nearbyIndices(
+                    around: center, chapters: self.chapters, count: count,
+                    isReadable: self.isReadableChapterCandidate)
+                    : self.forwardReadableChapterIndices(after: center, count: 1)
+                guard let index = candidates.first(where: {
+                    !self.automaticPrefetchAttemptedKeys.contains(self.contentCacheKey(for: self.chapters[$0]))
+                }) else { break }
+                let key = self.contentCacheKey(for: self.chapters[index])
+                self.automaticPrefetchAttemptedKeys.insert(key)
+                let started = Date()
+                let result = await self.prefetchCandidateContent(candidateIndex: index, anchorIndex: center)
+                guard !Task.isCancelled, self.automaticPrefetchGeneration == generation else { break }
+                if let result { self.storePrefetchedSlot(result.output, for: result.chapter, anchorIndex: center) }
+                let status = result.map { $0.wasCached ? "cached" : "loaded" } ?? "unavailable"
+                let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+                readerPrefetchLogger.debug("center=\(center) target=\(index) ahead=\(count) result=\(status, privacy: .public) elapsedMs=\(elapsed)")
+                self.openingTrace?.mark(result == nil ? "prefetchUnavailable" : "prefetchReady", count: index)
+                await Task.yield()
+            }
+        }
+    }
+
+    func acceleratePrefetchForFastReading() {
+        schedulePrefetchIfNeeded(
+            around: pageWindowCenterChapterIndex,
+            forwardCount: ReaderPrefetchPolicy.acceleratedForwardCount
+        )
+    }
+
+    private func scheduleBackgroundCatalogSync(
+        preferredChapterURL: String?,
+        preferredChapterTitle: String?,
+        firstOpening: Bool = false
+    ) {
+        guard canRefreshCatalog else { return }
+        guard firstOpening || initialCatalogNeedsRefresh || ReaderCatalogRefreshPolicy.shouldScheduleBackgroundSync(
+            hasUsableCatalog: hasUsableCatalog,
+            currentIndex: chapterIndex,
+            totalChapters: chapters.count,
+            lastRefreshAt: lastCatalogRefreshAt
+        ) else { return }
+        catalogSyncTask?.cancel()
+        catalogSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            _ = await self.syncChapterList(
+                preferredChapterURL: preferredChapterURL,
+                preferredChapterTitle: preferredChapterTitle,
+                reason: firstOpening ? .readerOpening : .readerBackground
+            )
+        }
+    }
+
+    private func openingChapter(from progress: ReadingProgressEntry) -> ChapterItem? {
+        guard let url = Self.trimmedNonEmptyString(progress.chapterURL),
+              !chapterURLMatches(currentChapter.url, url),
+              shouldRestoreSavedProgress(chapterURL: url, chapterTitle: progress.chapterTitle) else { return nil }
+        let locator = progress.locator
+        if let source = Self.trimmedNonEmptyString(locator?.sourceID), source != currentChapter.sourceID {
+            return nil
+        }
+        let index = chapterURLMatches(locator?.chapterURL, url)
+            ? (locator?.chapterIndex ?? currentChapter.index) : currentChapter.index
+        let chapter = ChapterItem(
+            sourceID: currentChapter.sourceID, title: progress.chapterTitle, url: url,
+            detailUrl: chapterListURL, bookUrl: currentChapter.bookUrl ?? bookDetailURL, index: index
+        )
+        return isReadableChapterCandidate(chapter) ? chapter : nil
+    }
+
+    private func shouldRestoreSavedProgress(chapterURL: String?, chapterTitle: String?) -> Bool {
+        ReaderCatalogCoordinator.shouldRestoreSavedProgress(
+            chapterURL: chapterURL,
+            chapterTitle: chapterTitle,
+            bookID: bookID
+        )
+    }
+
+    private func chapterMatchesProgress(_ chapter: ChapterItem, progress: ReadingProgressEntry) -> Bool {
+        if let locator = progress.locator,
+           chapter.id == locator.chapterID || chapterURLMatches(chapter.url, locator.chapterURL) {
+            return true
+        }
+        if let url = trimmedNonEmptyString(progress.chapterURL) {
+            return chapterURLMatches(chapter.url, url)
+        }
+        let title = normalizedBookMatchText(progress.chapterTitle)
+        return !title.isEmpty && title == normalizedBookMatchText(chapter.title)
+    }
+
+    private func restoreInitialPosition(from progress: ReadingProgressEntry) {
+        initialOffset = restoredPageOffset(from: progress)
+        initialTextOffset = progress.locator?.textOffset ?? ReaderPageProgressStore.load(bookID: bookID)?.textOffset ?? 0
+        if let locator = progress.locator {
+            lastProgressUpdate = ReaderProgressUpdate(
+                pageIndex: locator.pageIndex,
+                totalPages: locator.totalPages,
+                paragraphIndex: locator.paragraphIndex,
+                textOffset: locator.textOffset,
+                scrollOffset: locator.scrollOffset,
+                progressPercent: locator.progressPercent,
+                fontSize: locator.fontSize,
+                lineHeight: locator.lineHeight,
+                screenSize: locator.screenSize,
+                readingMode: locator.readingMode
+            )
+        }
+    }
+
+    private func restoredPageOffset(from progress: ReadingProgressEntry) -> Double {
+        if let locator = progress.locator,
+           locator.chapterID == currentChapter.id || locator.chapterTitle == currentChapter.title {
+            return Double(max(locator.pageIndex, 0))
+        }
+        guard let snapshot = ReaderPageProgressStore.load(bookID: bookID),
+              snapshot.bookID == bookID,
+              snapshot.chapterID == currentChapter.id || snapshot.chapterTitle == currentChapter.title else {
+            return progress.offset
+        }
+        return Double(max(snapshot.pageIndex, 0))
+    }
+
+    private func fallbackProgressUpdate(pageIndex: Int, totalPages: Int) -> ReaderProgressUpdate {
+        let safeTotalPages = max(totalPages, 1)
+        return ReaderProgressUpdate(
+            pageIndex: pageIndex,
+            totalPages: safeTotalPages,
+            paragraphIndex: lastProgressUpdate?.paragraphIndex ?? 0,
+            textOffset: lastProgressUpdate?.textOffset ?? 0,
+            scrollOffset: Double(max(pageIndex, 0)),
+            progressPercent: ReaderProgressUpdate.progressPercent(pageIndex: pageIndex, totalPages: safeTotalPages),
+            fontSize: lastProgressUpdate?.fontSize ?? 0,
+            lineHeight: lastProgressUpdate?.lineHeight ?? 0,
+            screenSize: lastProgressUpdate?.screenSize ?? .zero,
+            readingMode: lastProgressUpdate?.readingMode ?? .paged
+        )
+    }
+
+    private func makeProgressSaveSnapshot(offset: Double, update: ReaderProgressUpdate?) -> ReaderProgressSaveSnapshot {
+        let resolvedUpdate = update ?? fallbackProgressUpdate(pageIndex: Int(offset.rounded()), totalPages: 1)
+        if let visibleProgress, visibleProgress.bookID == bookID,
+           visibleProgress.locator.sourceID == currentChapter.sourceID {
+            let visible = visibleProgress.locator
+            return makeProgressSaveSnapshot(chapterID: visible.chapterID, chapterURL: visible.chapterURL,
+                chapterTitle: visible.chapterTitle, chapterIndex: visible.chapterIndex, sourceID: visible.sourceID,
+                offset: offset, update: resolvedUpdate)
+        }
+        let updatedAt = Date()
+        let locator = ReaderLocator(
+            bookID: bookID,
+            sourceID: currentChapter.sourceID,
+            chapterID: currentChapter.id,
+            chapterURL: currentChapter.url,
+            chapterTitle: currentChapter.title,
+            chapterIndex: chapterIndex,
+            paragraphIndex: max(resolvedUpdate.paragraphIndex, 0),
+            textOffset: max(resolvedUpdate.textOffset, 0),
+            scrollOffset: resolvedUpdate.scrollOffset,
+            pageIndex: max(resolvedUpdate.pageIndex, 0),
+            totalPages: max(resolvedUpdate.totalPages, 1),
+            progressPercent: resolvedUpdate.progressPercent,
+            fontSize: resolvedUpdate.fontSize,
+            lineHeight: resolvedUpdate.lineHeight,
+            screenSize: resolvedUpdate.screenSize,
+            readingMode: resolvedUpdate.readingMode,
+            updatedAt: updatedAt
+        )
+        return ReaderProgressSaveSnapshot(
+            bookID: bookID,
+            bookTitle: bookTitle,
+            bookAuthor: bookAuthor,
+            bookCoverURL: bookCoverURL,
+            chapterURL: currentChapter.url,
+            chapterTitle: currentChapter.title,
+            offset: offset,
+            locator: locator,
+            updatedAt: updatedAt
+        )
+    }
+
+    private func makeProgressSaveSnapshot(
+        chapterID: String,
+        chapterURL: String,
+        chapterTitle: String,
+        chapterIndex: Int,
+        sourceID: String,
+        offset: Double,
+        update: ReaderProgressUpdate
+    ) -> ReaderProgressSaveSnapshot {
+        let updatedAt = Date()
+        let locator = ReaderLocator(
+            bookID: bookID,
+            sourceID: sourceID,
+            chapterID: chapterID,
+            chapterURL: chapterURL,
+            chapterTitle: chapterTitle,
+            chapterIndex: chapterIndex,
+            paragraphIndex: max(update.paragraphIndex, 0),
+            textOffset: max(update.textOffset, 0),
+            scrollOffset: update.scrollOffset,
+            pageIndex: max(update.pageIndex, 0),
+            totalPages: max(update.totalPages, 1),
+            progressPercent: update.progressPercent,
+            fontSize: update.fontSize,
+            lineHeight: update.lineHeight,
+            screenSize: update.screenSize,
+            readingMode: update.readingMode,
+            updatedAt: updatedAt
+        )
+        return ReaderProgressSaveSnapshot(
+            bookID: bookID,
+            bookTitle: bookTitle,
+            bookAuthor: bookAuthor,
+            bookCoverURL: bookCoverURL,
+            chapterURL: chapterURL,
+            chapterTitle: chapterTitle,
+            offset: offset,
+            locator: locator,
+            updatedAt: updatedAt
+        )
+    }
+
+    private func isCurrentProgressSnapshot(_ snapshot: ReaderProgressSaveSnapshot) -> Bool {
+        bookID == snapshot.bookID && (visibleProgress?.locator.chapterID ?? currentChapter.id) == snapshot.locator.chapterID &&
+            (visibleProgress?.updatedAt ?? snapshot.updatedAt) <= snapshot.updatedAt
+    }
+
+    /// Blocks new progress saves and waits for in-flight ones before a switch
+    /// commit runs. Must be paired with `resumeProgressSaves()` (defer-safe:
+    /// both are synchronous). Covers autosave, manual flush, and debounce
+    /// because every write funnels through `persist(snapshot:)`.
+    private func suspendProgressSaves() {
+        progressSavesSuspended = true
+        debouncedProgressSaveTask?.cancel()
+        debouncedProgressSaveTask = nil
+    }
+
+    private func resumeProgressSaves() {
+        progressSavesSuspended = false
+    }
+
+    private func preferredCatalogFallbackChapter(in chapters: [ChapterItem]) -> ChapterItem {
+        ReaderCatalogCoordinator.preferredCatalogFallbackChapter(
+            in: chapters,
+            bookTitle: bookTitle,
+            bookID: bookID,
+            currentChapter: currentChapter
+        )
+    }
+
+    private var cachedNavigationClassifier: (bookID: String, value: ReaderCatalogCoordinator.NavigationClassifier)?
+
+    private var navigationClassifier: ReaderCatalogCoordinator.NavigationClassifier {
+        if let cachedNavigationClassifier, cachedNavigationClassifier.bookID == bookID {
+            return cachedNavigationClassifier.value
+        }
+        let value = ReaderCatalogCoordinator.NavigationClassifier(bookID: bookID)
+        cachedNavigationClassifier = (bookID, value)
+        return value
+    }
+
+    private func isReadableChapterCandidate(_ chapter: ChapterItem) -> Bool {
+        navigationClassifier.isReadable(chapter)
+    }
+
+    private func isLikelyReadableCatalogChapter(_ chapter: ChapterItem) -> Bool {
+        ReaderCatalogCoordinator.isLikelyReadableCatalogChapter(
+            chapter,
+            bookTitle: bookTitle,
+            bookID: bookID
+        )
+    }
+
+    private func isCatalogNavigationChapter(_ chapter: ChapterItem) -> Bool {
+        navigationClassifier.isNavigation(chapter)
+    }
+
+    private func resolveTargetChapter(
+        in chapters: [ChapterItem],
+        currentTitle: String,
+        currentIndex: Int
+    ) -> ChapterItem {
+        let normalizedCurrentTitle = normalizedBookMatchText(currentTitle)
+        let readableChapters = chapters.filter { !$0.isVolume }
+        let candidates = readableChapters.isEmpty ? chapters : readableChapters
+
+        if let exactMatch = candidates.first(where: {
+            normalizedBookMatchText($0.title) == normalizedCurrentTitle
+        }) {
+            return exactMatch
+        }
+
+        if let partialMatch = candidates.first(where: {
+            let candidate = normalizedBookMatchText($0.title)
+            return candidate.contains(normalizedCurrentTitle) || normalizedCurrentTitle.contains(candidate)
+        }) {
+            return partialMatch
+        }
+
+        if chapters.indices.contains(currentIndex) {
+            let fallback = chapters[currentIndex]
+            if !fallback.isVolume {
+                return fallback
+            }
+        }
+
+        return nearestReadableChapter(to: currentIndex, in: chapters) ?? chapters.first ?? currentChapter
+    }
+
+    private func nearestReadableChapter(to fallbackIndex: Int, in chapters: [ChapterItem]) -> ChapterItem? {
+        guard !chapters.isEmpty else { return nil }
+        for distance in 0..<chapters.count {
+            let lower = fallbackIndex - distance
+            if chapters.indices.contains(lower), !chapters[lower].isVolume {
+                return chapters[lower]
+            }
+            let upper = fallbackIndex + distance
+            if chapters.indices.contains(upper), !chapters[upper].isVolume {
+                return chapters[upper]
+            }
+        }
+        return nil
+    }
+
+    private func chapterReviewCacheKey(for chapter: ChapterItem) -> String {
+        "\(chapter.sourceID)::\(normalizedChapterURLMatchText(chapter.url))"
+    }
+
+    private func resetChapterReviews(for chapter: ChapterItem) {
+        let key = chapterReviewCacheKey(for: chapter)
+        guard chapterReviewsKey != key else { return }
+        chapterReviewsTask?.cancel()
+        chapterReviewsTask = nil
+        chapterReviewsKey = nil
+        chapterReviews = []
+        isLoadingChapterReviews = false
+        chapterReviewsMessage = nil
+    }
+
+    private func fetchContent(
+        for chapter: ChapterItem,
+        retry: Bool = false,
+        mode: ReaderChapterContentLoadMode = .foreground
+    ) async throws -> ChapterContentModel {
+        let trimmedURL = chapter.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty else {
+            throw ReaderError.invalidRequestInfo
+        }
+        let failureKey = chapterFailureKey(for: chapter)
+        if mode == .prefetch, chapterFailureTracker.shouldSuppressAutomaticLoad(key: failureKey) {
+            throw ReaderError.storageFailure("该章节刚刚加载失败，已进入短暂冷却。")
+        }
+        let cacheKey = contentCacheKey(for: chapter)
+        let request = ReaderChapterLoadRequest(
+            bookID: bookID,
+            chapter: chapter,
+            chapterIndex: chapterCacheIndex(for: chapter),
+            cacheKey: cacheKey,
+            nextChapterURL: nextChapterURL(after: chapter),
+            bookContext: readerBookContext(for: chapter),
+            loadMode: mode,
+            forceRefresh: retry,
+            requestID: UUID()
+        )
+        let preparesVisibleWindow = mode == .foreground || abs(request.chapterIndex - pageWindowCenterChapterIndex) <= 1
+        let checkpointDate = Date()
+        let checkpointContext = catalogBookContext ?? request.bookContext
+        let checkpointNext = chapters.first { $0.url == request.nextChapterURL && !$0.isVolume }
+        let checkpointUseCase = fetchChapterListUseCase
+        // 指纹取自加载开始时的规则，但查询与正文加载并发，只在后台落盘时才等待。
+        let checkpointFingerprint: Task<String?, Never>? = mode == .foreground
+            ? Task(priority: .utility) {
+                (try? await checkpointUseCase.sourceRepositoryForOpeningSnapshot(chapter.sourceID))
+                    .map(FetchChapterListUseCase.ruleFingerprint)
+            } : nil
+        let useCase = fetchChapterContentUseCase
+        do {
+            let output = try await chapterLoadCoordinator.load(request) { request in
+                let chapterURL = request.chapter.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                do {
+                    let (content, report) = try await useCase.execute(
+                        sourceID: request.chapter.sourceID,
+                        chapterURL: chapterURL,
+                        nextChapterURL: request.nextChapterURL,
+                        forceRefresh: request.forceRefresh,
+                        chapterTitle: request.chapter.title,
+                        bookContext: request.bookContext,
+                        chapterVariables: request.chapter.ruleVariables,
+                        prepareDisplayRichText: preparesVisibleWindow && ReaderRichTextPolicy.preparesDisplayAttributes
+                    )
+                    if report.runtimeEngine != "cache" {
+                        await SourceHealthTracker.shared.recordOutcome(
+                            sourceID: request.chapter.sourceID, success: report.success, latencyMs: report.elapsedMs
+                        )
+                    }
+                    return content
+                } catch {
+                    if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled {
+                        await SourceHealthTracker.shared.recordOutcome(sourceID: request.chapter.sourceID, success: false, latencyMs: nil)
+                    }
+                    throw error
+                }
+            }
+            let displayOutput: ChapterContentModel
+            if preparesVisibleWindow {
+                if ReaderRichTextPolicy.preparesDisplayAttributes {
+                    displayOutput = try await useCase.prepareForDisplay(output, chapterURL: request.chapter.url, chapterTitle: request.chapter.title, bookURL: request.bookContext["bookUrl"], bookScope: ReaderFilterBookScope(sourceID: request.chapter.sourceID, context: request.bookContext))
+                } else {
+                    displayOutput = output
+                }
+                // Disk checkpointing must not postpone the visible body.
+                if mode == .foreground {
+                    if bookID == request.bookID { checkpointChapterID = request.chapter.id }
+                    Task(priority: .utility) {
+                    await checkpointUseCase.rememberReaderOpeningChapter(request.chapter,
+                        nextChapter: checkpointNext, chapterListURL: request.bookContext["tocUrl"] ?? "",
+                        bookContext: checkpointContext, expectingFingerprint: await checkpointFingerprint?.value, capturedAt: checkpointDate)
+                } }
+            } else { displayOutput = output }
+            chapterFailureTracker.recordSuccess(key: failureKey)
+            pruneChapterTextCaches()
+            return displayOutput
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if mode != .prefetch {
+                chapterFailureTracker.recordFailure(
+                    key: failureKey,
+                    category: issueCategory(for: error).diagnosticName
+                )
+            }
+            throw error
+        }
+    }
+
+    private func prefetchCandidateContent(
+        candidateIndex: Int,
+        anchorIndex: Int
+    ) async -> ReaderPrefetchCandidateResult? {
+        guard !Task.isCancelled, !automaticChapterWorkPaused,
+              chapters.indices.contains(candidateIndex) else { return nil }
+        let chapter = chapters[candidateIndex]
+        guard isReadableChapterCandidate(chapter) else { return nil }
+        guard !chapterFailureTracker.shouldSuppressAutomaticLoad(key: chapterFailureKey(for: chapter)) else {
+            return nil
+        }
+        let expectedBookID = bookID
+        let wasCached = hasReadableOrLoadingContentCache(for: chapter)
+        do {
+            let output = try await fetchContent(for: chapter, mode: .prefetch)
+            guard !Task.isCancelled, bookID == expectedBookID,
+                  chapters.indices.contains(candidateIndex),
+                  chapters[candidateIndex].id == chapter.id,
+                  chapters[candidateIndex].sourceID == chapter.sourceID else { return nil }
+            return ReaderPrefetchCandidateResult(
+                chapter: chapter,
+                output: output,
+                wasCached: wasCached
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private func clearChapterContentMemoryCache() {
+        cancelBackgroundChapterWork()
+        chapterLoadCoordinator.clearAll()
+        clearChapterSlots()
+    }
+
+    private func clearContentCache(for chapter: ChapterItem) {
+        chapterLoadCoordinator.clearContent(cacheKey: contentCacheKey(for: chapter))
+    }
+
+    private func clearFailedTargetErrorCache() {
+        guard let failure = lastChapterLoadFailure else { return }
+        let matchingChapters = chapters.filter {
+            $0.id == failure.chapterID || ($0.sourceID == failure.sourceID && $0.url == failure.url)
+        }
+        matchingChapters.forEach {
+            chapterFailureTracker.clear(key: chapterFailureKey(for: $0))
+        }
+        chapterLoadCoordinator.clearFailure(
+            cacheKey: failure.cacheKey,
+            matchingChapters: matchingChapters,
+            cacheKeyForChapter: contentCacheKey(for:)
+        )
+    }
+
+    private func hasReadableOrLoadingContentCache(for chapter: ChapterItem) -> Bool {
+        chapterLoadCoordinator.hasReadableOrLoadingContent(cacheKey: contentCacheKey(for: chapter))
+    }
+
+    private func chapterCacheIndex(for chapter: ChapterItem) -> Int {
+        catalogSnapshot.firstOffsetByID[chapter.id] ?? chapter.index
+    }
+
+    private func contentCacheKey(for chapter: ChapterItem) -> String {
+        // 过滤规则变了就换一把钥匙，旧规则下的结果不再被复用。
+        "\(bookID)_\(chapter.id)_f\(ReaderContentFilterSnapshot.shared.currentRevision)"
+    }
+
+    private func chapterFailureKey(for chapter: ChapterItem) -> String {
+        "\(chapter.sourceID)::\(normalizedChapterURLMatchText(chapter.url))"
+    }
+
+    private func nextChapterURL(after chapter: ChapterItem) -> String? {
+        if chapters.count <= 1, openingSnapshot?.chapter.id == chapter.id {
+            return openingSnapshot?.nextChapter?.url
+        }
+        let index = chapterCacheIndex(for: chapter)
+        guard let nextIndex = readableChapterIndex(after: index) else { return nil }
+        let nextURL = chapters[nextIndex].url.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nextURL.isEmpty ? nil : nextURL
+    }
+
+    private func readerBookContext(
+        for chapter: ChapterItem,
+        bookID overrideBookID: String? = nil,
+        bookTitle overrideBookTitle: String? = nil,
+        bookAuthor overrideBookAuthor: String? = nil,
+        coverURL overrideCoverURL: String? = nil,
+        bookDetailURL overrideBookDetailURL: String? = nil,
+        chapterListURL overrideChapterListURL: String? = nil
+    ) -> [String: String] {
+        let activeBookID = overrideBookID ?? bookID
+        let storedBookDetailURL = overrideBookID == nil
+            ? Self.trimmedNonEmptyString(bookDetailURL)
+            : nil
+        let storedChapterListURL = overrideBookID == nil
+            ? Self.trimmedNonEmptyString(chapterListURL)
+            : nil
+        let detailURL = Self.trimmedNonEmptyString(overrideBookDetailURL)
+            ?? storedBookDetailURL
+            ?? ReadingDataHealth.detailURL(from: activeBookID)
+        let chapterListURL = Self.trimmedNonEmptyString(overrideChapterListURL)
+            ?? storedChapterListURL
+            ?? detailURL
+            ?? Self.trimmedNonEmptyString(chapter.url)
+            ?? ""
+        let bookURL = detailURL ?? chapterListURL
+        let title = Self.trimmedNonEmptyString(overrideBookTitle) ?? bookTitle
+        var context = [
+            "bookUrl": bookURL,
+            "url": bookURL,
+            "tocUrl": chapterListURL,
+            "chapterListUrl": chapterListURL,
+            "bookName": title,
+            "name": title,
+            "title": title
+        ]
+        if let chapterBase = Self.trimmedNonEmptyString(chapter.baseUrl) ?? Self.trimmedNonEmptyString(chapter.detailUrl) {
+            context["chapterBaseUrl"] = chapterBase
+        }
+        if let chapterBookUrl = chapter.contentCacheBookURL(fallback: bookURL) {
+            context["bookUrl"] = chapterBookUrl
+        }
+        if let author = Self.trimmedNonEmptyString(overrideBookAuthor) ?? Self.trimmedNonEmptyString(bookAuthor) {
+            context["author"] = author
+        }
+        if let coverURL = Self.trimmedNonEmptyString(overrideCoverURL) ?? Self.trimmedNonEmptyString(bookCoverURL) {
+            context["coverUrl"] = coverURL
+            context["cover"] = coverURL
+        }
+        if let tocHtml = initialTocHTML ?? Self.trimmedNonEmptyString(context["tocHtml"]) {
+            context["tocHtml"] = tocHtml
+            context["infoHtml"] = context["infoHtml"] ?? tocHtml
+        }
+        if openingSnapshot?.chapter.id == chapter.id, let saved = openingSnapshot?.bookContext {
+            context = saved.merging(context) { _, current in current }
+        }
+        return context.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private func trimmedNonEmptyString(_ value: String?) -> String? {
+        Self.trimmedNonEmptyString(value)
+    }
+
+    private static func trimmedNonEmptyString(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func readableChapterIndex(before index: Int) -> Int? {
+        guard index > 0 else { return nil }
+        var cursor = index - 1
+        while chapters.indices.contains(cursor) {
+            if isReadableChapterCandidate(chapters[cursor]) {
+                return cursor
+            }
+            cursor -= 1
+        }
+        return nil
+    }
+
+    func readableChapterIndex(after index: Int) -> Int? {
+        var cursor = index + 1
+        while chapters.indices.contains(cursor) {
+            if isReadableChapterCandidate(chapters[cursor]) {
+                return cursor
+            }
+            cursor += 1
+        }
+        return nil
+    }
+
+    private func fetchContentWithTransientRetry(
+        for chapter: ChapterItem,
+        maxRetryCount: Int = 2,
+        retryInitialFailure: Bool = false
+    ) async throws -> ChapterContentModel {
+        #if DEBUG && targetEnvironment(simulator)
+        if chapter.sourceID == C15ReadingFlowFixture.alias,
+           chapter.title == C15ReadingFlowFixture.secondChapterTitle,
+           ProcessInfo.processInfo.arguments.contains("-ui-test-reader-blocked-body") {
+            let message = retryInitialFailure ? "重试后仍需要阅读令牌，请先登录。" : "需要阅读令牌，请先登录。"
+            throw ReaderError.sourceAccessDenied(SourceAccessFailure(
+                kind: .authentication, statusCode: 401, message: message))
+        }
+        #endif
+        var attempt = 0
+        while true {
+            do {
+                return try await fetchContent(
+                    for: chapter,
+                    retry: retryInitialFailure || attempt > 0
+                )
+            } catch {
+                guard issueCategory(for: error) == .networkFailure,
+                      attempt < maxRetryCount else {
+                    throw error
+                }
+                let delayNs = UInt64(Double(200_000_000) * pow(2.0, Double(attempt)))
+                try await Task.sleep(nanoseconds: delayNs)
+                attempt += 1
+            }
+        }
+    }
+
+    @discardableResult
+    private func repairChapterFromCatalog(
+        after error: Error,
+        failedChapter: ChapterItem,
+        preferredOffset: Double,
+        loadGeneration: UUID? = nil
+    ) async -> Bool {
+        guard shouldAttemptCatalogRepair(for: error, failedChapter: failedChapter) else {
+            return false
+        }
+
+        let synced = await syncChapterList(
+            preferredChapterURL: failedChapter.url,
+            preferredChapterTitle: failedChapter.title,
+            reason: .readerRepair,
+            expectedLoadGeneration: loadGeneration
+        )
+        if let loadGeneration, !isCurrentChapterLoad(loadGeneration) {
+            return false
+        }
+        guard synced else {
+            return false
+        }
+
+        let matchedChapter = chapters.first(where: {
+            chaptersRepresentSameChapter($0, failedChapter) && isReadableChapterCandidate($0)
+        })
+        let candidate = isReadableChapterCandidate(matchedChapter ?? currentChapter)
+            ? (matchedChapter ?? currentChapter)
+            : preferredCatalogFallbackChapter(in: chapters)
+        guard isReadableChapterCandidate(candidate) else {
+            return false
+        }
+
+        do {
+            let output = try await fetchContentWithTransientRetry(
+                for: candidate,
+                retryInitialFailure: true
+            )
+            if let loadGeneration, !isCurrentChapterLoad(loadGeneration) {
+                return false
+            }
+            currentChapter = candidate
+            resetChapterReviews(for: candidate)
+            applyContent(output)
+            initialOffset = chaptersRepresentSameChapter(candidate, failedChapter) ? preferredOffset : 0
+            initialTextOffset = 0
+            lastSavedOffset = initialOffset
+            lastProgressUpdate = fallbackProgressUpdate(pageIndex: Int(initialOffset.rounded()), totalPages: 1)
+            didBootstrapProgress = true
+            lastFailedRecord = nil
+            lastChapterLoadFailure = nil
+            errorMessage = nil
+            issue = nil
+            schedulePrefetchIfNeeded()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func shouldAttemptCatalogRepair(for error: Error, failedChapter: ChapterItem) -> Bool {
+        ReaderCatalogRepairPolicy.shouldAttempt(
+            errorCategory: issueCategory(for: error).diagnosticName,
+            failedChapterIsReadable: isReadableChapterCandidate(failedChapter),
+            hasUsableCatalog: hasUsableCatalog,
+            chapterCount: chapters.count,
+            canLoadCatalog: canRefreshCatalog
+        )
+    }
+
+    @discardableResult
+    private func transitionToChapter(
+        _ targetChapter: ChapterItem,
+        offset: Double,
+        context: ReaderIssueContext,
+        retry: Bool = false
+    ) async -> Bool {
+        if ReaderRepeatedFailurePolicy.shouldSuppress(
+            activeFailedChapterID: lastChapterLoadFailure?.chapterID,
+            activeFailedChapterURL: lastChapterLoadFailure?.url,
+            targetChapter: targetChapter,
+            context: context,
+            retry: retry
+        ) {
+            return false
+        }
+        let previousChapter = currentChapter
+        let previousContent = content
+        let previousIndex = chapterIndex
+        if !retry {
+            // 用户主动导航（非恢复重试）：旧失败记录的代次失效。
+            navigationGeneration &+= 1
+        }
+        if !retry, let slottedContent = slotContent(for: targetChapter) {
+            let generation = beginChapterLoad(preservingPrefetchFor: targetChapter)
+            // 槽内容已按当前过滤规则整理（规则变化会 clearChapterSlots）；富文本关闭时
+            // 无需再回读磁盘行去恢复 rawContent，那只是为了给富文本准备原始 HTML。
+            var visibleContent = slottedContent
+            if ReaderRichTextPolicy.preparesDisplayAttributes {
+                visibleContent = (try? await fetchChapterContentUseCase.prepareForDisplay(slottedContent,
+                    chapterURL: targetChapter.url, chapterTitle: targetChapter.title, bookURL: readerBookContext(for: targetChapter)["bookUrl"], bookScope: readerFilterBookScope)) ?? slottedContent
+            }
+            guard isCurrentChapterLoad(generation), !Task.isCancelled else { return false }
+            isLoading = false
+            currentChapter = targetChapter
+            resetChapterReviews(for: targetChapter)
+            applyContent(visibleContent)
+            updateSlotsAfterTransition(
+                from: previousChapter,
+                previousContent: previousContent,
+                previousIndex: previousIndex,
+                to: targetChapter,
+                targetContent: visibleContent
+            )
+            initialOffset = offset
+            initialTextOffset = 0
+            lastSavedOffset = offset
+            lastProgressUpdate = fallbackProgressUpdate(pageIndex: Int(offset.rounded()), totalPages: 1)
+            didBootstrapProgress = true
+            lastFailedRecord = nil
+            lastChapterLoadFailure = nil
+            errorMessage = nil
+            issue = nil
+            schedulePrefetchIfNeeded()
+            return true
+        }
+        let loadGeneration = beginChapterLoad(
+            preservingPrefetchFor: retry ? nil : targetChapter
+        )
+        isLoading = true
+        // Closing the catalog can cancel a jump. Keep the old blocking issue
+        // until the target actually loads, so cancellation never leaves a blank page.
+        if previousContent != nil || context != .jumpChapter {
+            errorMessage = nil
+            issue = nil
+        }
+        defer {
+            if chapterLoadGeneration == loadGeneration {
+                isLoading = false
+            }
+        }
+
+        if retry {
+            clearContentCache(for: targetChapter)
+            chapterFailureTracker.clear(key: chapterFailureKey(for: targetChapter))
+        }
+
+        do {
+            let output = try await fetchContentWithTransientRetry(
+                for: targetChapter,
+                retryInitialFailure: retry
+            )
+            guard isCurrentChapterLoad(loadGeneration) else { return false }
+            currentChapter = targetChapter
+            resetChapterReviews(for: targetChapter)
+            applyContent(output)
+            updateSlotsAfterTransition(
+                from: previousChapter,
+                previousContent: previousContent,
+                previousIndex: previousIndex,
+                to: targetChapter,
+                targetContent: output
+            )
+            initialOffset = offset
+            initialTextOffset = 0
+            lastSavedOffset = offset
+            lastProgressUpdate = fallbackProgressUpdate(pageIndex: Int(offset.rounded()), totalPages: 1)
+            didBootstrapProgress = true
+            lastFailedRecord = nil
+            lastChapterLoadFailure = nil
+            errorMessage = nil
+            issue = nil
+            schedulePrefetchIfNeeded()
+            return true
+        } catch {
+            guard isCurrentChapterLoad(loadGeneration) else { return false }
+            automaticPrefetchAnchorIndex = nil
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return false }
+            schedulePrefetchIfNeeded(around: pageWindowCenterChapterIndex)
+            presentIssue(
+                error,
+                context: context,
+                failedChapter: targetChapter,
+                hasFallbackContent: previousContent != nil,
+                loadGeneration: loadGeneration
+            )
+            recordFailedOperation(.loadSpecificChapter(targetChapter, offset: offset, context: context))
+            return false
+        }
+    }
+
+    private func presentIssue(
+        _ error: Error,
+        context: ReaderIssueContext,
+        failedChapter: ChapterItem,
+        hasFallbackContent: Bool,
+        loadGeneration: UUID? = nil
+    ) {
+        let failureSnapshot = makeFailureSnapshot(
+            for: error,
+            failedChapter: failedChapter,
+            loadGeneration: loadGeneration,
+            hasFallbackContent: hasFallbackContent
+        )
+        lastChapterLoadFailure = failureSnapshot
+        let builtIssue = makeIssue(
+            for: error,
+            context: context,
+            failedChapter: failedChapter,
+            hasFallbackContent: hasFallbackContent,
+            failureSnapshot: failureSnapshot
+        )
+        issue = builtIssue
+        errorMessage = builtIssue.message
+    }
+
+    private func makeIssue(
+        for error: Error,
+        context: ReaderIssueContext,
+        failedChapter: ChapterItem,
+        hasFallbackContent: Bool,
+        failureSnapshot: ReaderChapterLoadFailureSnapshot
+    ) -> ReaderIssue {
+        let category = issueCategory(for: error)
+        var title: String
+        var message: String
+        var suggestion: String
+        let presentation: ReaderIssue.Presentation
+        // Loading and parsing failures are exactly when a source switch is the
+        // fastest way forward. Keep retry first, but expose 换源 directly
+        // instead of forcing users to find the bottom toolbar.
+        var actions: [ReaderRecoveryAction] = [.retryFailedLoad]
+        if case .catalogLoad = context {
+        } else {
+            actions.append(.switchSource)
+        }
+
+        switch context {
+        case .nextChapter:
+            title = "下一章加载失败"
+            message = "未能打开《\(failedChapter.title)》。当前章节内容已保留。"
+            suggestion = "你可以重试这一章，或先打开目录换一章继续读。"
+            presentation = hasFallbackContent ? .banner : .blocking
+        case .previousChapter:
+            title = "上一章加载失败"
+            message = "未能打开《\(failedChapter.title)》。当前章节内容已保留。"
+            suggestion = "你可以重试这一章，或先打开目录换一章继续读。"
+            presentation = hasFallbackContent ? .banner : .blocking
+        case .jumpChapter:
+            title = "切换章节失败"
+            message = "目录已跳转到《\(failedChapter.title)》，但正文暂时没能读出来。"
+            suggestion = "先重试当前章节；如果仍失败，可以回到目录换一章继续。"
+            presentation = hasFallbackContent ? .banner : .blocking
+        case .catalogLoad:
+            title = "目录加载失败"
+            message = "暂时没能重新拉取章节目录。"
+            suggestion = "可以先继续阅读当前章节，稍后再重试目录。"
+            presentation = hasFallbackContent ? .banner : .blocking
+        case .reloadCurrentChapter, .retryCurrentChapter:
+            switch category {
+            case .blocked:
+                title = "书源需要登录或购买"
+                message = "当前章节返回了登录或付费提示，暂时不能直接解析为正文。"
+                suggestion = "完成登录或购买后再重试当前章节。"
+            case .invalidChapter:
+                title = "当前章节地址已失效"
+                message = "《\(failedChapter.title)》的地址不完整，暂时无法继续读取。"
+                suggestion = "你可以重试正文，或重新拉取目录后换一章继续。"
+            case .sourceMissing:
+                title = ""; message = ""; suggestion = ""
+            case .parserFailure:
+                title = "章节解析失败"
+                message = "正文已返回，但没有成功解析出可读内容。"
+                suggestion = "先重试正文；如果仍失败，可打开目录或考虑换源。"
+            case .networkFailure:
+                title = "章节内容加载失败"
+                message = "《\(failedChapter.title)》暂时没有加载成功。"
+                suggestion = "稍后重试通常可以恢复；如果一直失败，可回到目录换一章。"
+            case .unknown:
+                title = "当前章节暂时不可读"
+                message = "《\(failedChapter.title)》加载时发生了异常。"
+                suggestion = "你可以先重试正文，或打开目录切换章节。"
+            }
+            presentation = hasFallbackContent ? .banner : .blocking
+        case .initialLoad:
+            switch category {
+            case .blocked:
+                title = "书源需要登录或购买"
+                message = "当前章节返回了登录或付费提示，暂时不能直接解析为正文。"
+                suggestion = "先按提示完成登录或购买，再回来重试正文。"
+            case .invalidChapter:
+                title = "首次加载失败"
+                message = "当前章节地址已失效，阅读器没能拿到可读正文。"
+                suggestion = "先重试正文；如果目录能加载出来，可以从目录里换一章继续。"
+            case .sourceMissing:
+                title = ""; message = ""; suggestion = ""
+            case .parserFailure:
+                title = "正文解析失败"
+                message = "当前章节返回了内容，但没有成功解析成正文。"
+                suggestion = "你可以先刷新正文，再尝试目录或换源。"
+            case .networkFailure:
+                title = "章节内容加载失败"
+                message = "网络或书源响应暂时异常，正文还没有成功加载。"
+                suggestion = "稍后重试通常可以恢复；如果目录可用，也可以直接换一章。"
+            case .unknown:
+                title = "阅读器暂时不可用"
+                message = "首次进入《\(failedChapter.title)》时发生了异常。"
+                suggestion = "先重试正文；如果仍失败，可打开目录或返回上一级。"
+            }
+            presentation = .blocking
+        }
+
+        if context == .nextChapter || context == .previousChapter {
+            switch category {
+            case .networkFailure: suggestion = "网络请求未完成，请稍后重试。"
+            case .parserFailure: suggestion = "未能解析出正文，请重试或刷新目录。"
+            case .invalidChapter: suggestion = "章节地址无效，请刷新目录。"
+            case .unknown: suggestion = "可点「复制诊断」查看具体错误。"
+            default: break
+            }
+        }
+
+        // Preserve the server's access reason in every navigation context,
+        // including next/previous chapter banners with retained content.
+        if case ReaderError.sourceAccessDenied(let failure) = error {
+            switch failure.kind {
+            case .authentication:
+                title = "书源需要重新登录"
+                suggestion = "完成书源登录后，重试这一章。"
+            case .permission:
+                title = "当前账号无法读取此章节"
+                suggestion = "检查书源账号的权限或额度，再重试这一章。"
+            case .siteRefused:
+                title = "站点拒绝访问"
+                suggestion = "这个站点暂时打不开，点「换源」换一个书源继续读。"
+            case .verification:
+                title = "站点需要验证"
+                suggestion = "已登录的账号也可能需要单独验证。"
+                actions.insert(.verifySite, at: 0)
+            }
+            message = failure.message + (hasFallbackContent ? " 当前已加载的正文已保留。" : "")
+        }
+
+        if category == .sourceMissing {
+            // 任何场景下都直接说清原因并引导换源；重试和重拉目录对已删除的书源无效。
+            var sourceName = failedChapter.sourceID
+            if case ReaderError.sourceNotFound(let id) = error { sourceName = id }
+            if sourceName.isEmpty {
+                title = "书籍未绑定书源"
+                message = "《\(bookTitle)》还没有可用的书源，原书源可能已被删除。"
+            } else {
+                title = "书源已不存在"
+                message = "《\(bookTitle)》使用的书源「\(sourceName)」已被删除或不可用，无法读取内容。"
+            }
+            suggestion = "点「换源」选择一个可用书源，阅读进度会尽量保留。"
+            actions.removeAll { $0 == .retryFailedLoad }
+            actions.insert(.switchSource, at: 0)
+        }
+
+        // 书源健康度 PR4：同一书源已经连续真实失败多次（非这一次孤立失败），
+        // 在提示卡上主动给出「换源」按钮，不用等用户自己发现"一直不行"才去翻工具栏换源。
+        if category == .networkFailure,
+           SourceHealthTracker.shared.tier(for: failedChapter.sourceID) == .bad,
+           !actions.contains(.switchSource) {
+            suggestion += " 这个书源最近持续失败，也可以点「换源」试试其他书源。"
+            actions.append(.switchSource)
+        }
+
+        if category == .blocked {
+            let errorMsg = error.localizedDescription
+            let requiresLogin: Bool
+            if case ReaderError.sourceAccessDenied(let failure) = error {
+                // 额度类拒绝（如「游客阅读已达上限，登录后可继续」）也给登录入口。
+                requiresLogin = failure.kind == .authentication
+                    || (failure.kind == .permission && failure.message.contains("登录"))
+            } else {
+                requiresLogin = errorMsg.contains("loginUrl=") || errorMsg.contains("401") || errorMsg.contains("403")
+                    || errorMsg.contains("登录") || errorMsg.contains("登入")
+            }
+            if requiresLogin {
+                actions.append(.openLogin)
+            }
+            if errorMsg.contains("payUrl=") {
+                actions.append(.openPayment)
+            }
+        }
+
+        if skipTargetChapter(after: failedChapter, context: context) != nil {
+            actions.append(.skipFailedChapter)
+        }
+        if catalogNotice != nil || hasUsableCatalog || canRefreshCatalog || !chapters.isEmpty {
+            if canRefreshCatalog { actions.append(.reloadCatalog) }
+            actions.append(.openCatalog)
+        }
+        if !hasFallbackContent && hasUsableCatalog {
+            actions.append(.recoverFirstChapter)
+        }
+        actions.append(.copyDiagnostics)
+        // 返回书架 is for the retained-content banner (next/previous chapter
+        // failed); blocking pages already have their own return action.
+        if presentation == .banner, context == .nextChapter || context == .previousChapter {
+            actions.append(.returnToShelf)
+        }
+        actions.append(hasFallbackContent ? .dismiss : .closeReader)
+        if category == .sourceMissing {
+            actions.removeAll { [.skipFailedChapter, .reloadCatalog, .recoverFirstChapter].contains($0) }
+        }
+
+        return ReaderIssue(
+            title: title,
+            message: message,
+            recoverySuggestion: suggestion,
+            presentation: presentation,
+            actions: deduplicated(actions),
+            context: context,
+            chapterTitle: failedChapter.title,
+            failedChapterID: failureSnapshot.chapterID,
+            failedChapterURL: failureSnapshot.url,
+            errorCategory: failureSnapshot.errorCategory,
+            underlyingMessage: error.localizedDescription
+        )
+    }
+
+    private func makeFailureSnapshot(
+        for error: Error,
+        failedChapter: ChapterItem,
+        loadGeneration: UUID?,
+        hasFallbackContent: Bool
+    ) -> ReaderChapterLoadFailureSnapshot {
+        let category = issueCategory(for: error)
+        return ReaderChapterLoadFailureSnapshot(
+            bookID: bookID,
+            sourceID: failedChapter.sourceID,
+            chapterID: failedChapter.id,
+            chapterIndex: chapterCacheIndex(for: failedChapter),
+            title: failedChapter.title,
+            url: failedChapter.url,
+            cacheKey: contentCacheKey(for: failedChapter),
+            loadGeneration: (loadGeneration ?? chapterLoadGeneration).uuidString,
+            loadMode: ReaderChapterContentLoadMode.foreground.diagnosticName,
+            errorCategory: category.diagnosticName,
+            errorMessage: error.localizedDescription,
+            catalogCount: chapters.count,
+            contentRevision: contentRevision,
+            hasFallbackContent: hasFallbackContent,
+            timestamp: Date()
+        )
+    }
+
+    private func skipTargetChapter(after failedChapter: ChapterItem, context: ReaderIssueContext) -> ChapterItem? {
+        guard let failedIndex = chapters.firstIndex(where: {
+            $0.id == failedChapter.id || ($0.sourceID == failedChapter.sourceID && $0.url == failedChapter.url)
+        }) else {
+            return nil
+        }
+        guard let targetIndex = ReaderFailedChapterSkipResolver.targetIndex(
+            failedIndex: failedIndex,
+            context: context,
+            chapterCount: chapters.count,
+            isReadable: { isReadableChapterCandidate(chapters[$0]) }
+        ) else { return nil }
+        return chapters[targetIndex]
+    }
+
+    private func issueCategory(for error: Error) -> ReaderIssueCategory {
+        if let urlError = error as? URLError, urlError.code != .cancelled { return .networkFailure }
+        if error is XBSActionError || error is XBSJavaScriptError || error is XBSResponseError { return .parserFailure }
+        if let readerError = error as? ReaderError {
+            switch readerError {
+            case .parserFailure, .invalidJSON, .javaScriptExecutionFailed, .missingField:
+                return .parserFailure
+            case .sourceNotFound(_):
+                return .sourceMissing
+            case .invalidRequestInfo, .unsupportedScheme(_), .invalidSource(_):
+                return .invalidChapter
+            case .networkFailure(let msg):
+                let lower = msg.lowercased()
+                if lower.contains("401") || lower.contains("403") {
+                    return .blocked
+                }
+                return .networkFailure
+            case .sourceBlocked, .sourceAccessDenied:
+                return .blocked
+            default:
+                return .unknown
+            }
+        }
+
+        let message = error.localizedDescription.lowercased()
+        if message.contains("401") || message.contains("403") || message.contains("需要登录") || message.contains("请登录") {
+            return .blocked
+        }
+        if message.contains("解析") || message.contains("json") || message.contains("脚本") || message.contains("list") {
+            return .parserFailure
+        }
+        if message.contains("url") || message.contains("失效") || message.contains("为空") || message.contains("invalid") {
+            return .invalidChapter
+        }
+        if message.contains("http") || message.contains("网络") {
+            return .networkFailure
+        }
+        return .unknown
+    }
+
+    private func deduplicated(_ actions: [ReaderRecoveryAction]) -> [ReaderRecoveryAction] {
+        var seen = Set<String>()
+        return actions.filter { action in
+            seen.insert(action.rawValue).inserted
+        }
+    }
+}
+
+let catalogNavigationTitles: Set<String> = [
+    "返回",
+    "目录",
+    "返回目录",
+    "上一页",
+    "下一页",
+    "上一章",
+    "下一章"
+]
+
+private actor CatalogSyncTimeoutLatch {
+    private var continuation: CheckedContinuation<ReaderStore.CatalogSyncOutcome, Never>?
+
+    init(continuation: CheckedContinuation<ReaderStore.CatalogSyncOutcome, Never>) {
+        self.continuation = continuation
+    }
+
+    func resolve(_ outcome: ReaderStore.CatalogSyncOutcome) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: outcome)
+    }
+}
+
+private struct ReaderPageProgressSnapshot: Codable {
+    let bookID: String
+    let chapterID: String
+    let chapterIndex: Int
+    let chapterTitle: String
+    let pageIndex: Int
+    let currentPage: Int
+    let totalPages: Int
+    let textOffset: Int?
+    let paragraphIndex: Int?
+    let updatedAt: Date
+}
+
+private enum ReaderPageProgressStore {
+    private static let keyPrefix = "reader.page.progress."
+
+    static func save(
+        bookID: String,
+        chapterID: String,
+        chapterIndex: Int,
+        chapterTitle: String,
+        pageIndex: Int,
+        totalPages: Int,
+        textOffset: Int,
+        paragraphIndex: Int,
+        updatedAt: Date = Date()
+    ) {
+        let clampedTotal = max(totalPages, 1)
+        let clampedPage = min(max(pageIndex, 0), clampedTotal - 1)
+        if let existing = load(bookID: bookID), existing.updatedAt > updatedAt {
+            return
+        }
+        let snapshot = ReaderPageProgressSnapshot(
+            bookID: bookID,
+            chapterID: chapterID,
+            chapterIndex: chapterIndex,
+            chapterTitle: chapterTitle,
+            pageIndex: clampedPage,
+            currentPage: clampedPage + 1,
+            totalPages: clampedTotal,
+            textOffset: max(textOffset, 0),
+            paragraphIndex: max(paragraphIndex, 0),
+            updatedAt: updatedAt
+        )
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        UserDefaults.standard.set(data, forKey: key(for: bookID))
+    }
+
+    static func load(bookID: String) -> ReaderPageProgressSnapshot? {
+        guard let data = UserDefaults.standard.data(forKey: key(for: bookID)) else { return nil }
+        return try? JSONDecoder().decode(ReaderPageProgressSnapshot.self, from: data)
+    }
+
+    private static func key(for bookID: String) -> String {
+        keyPrefix + bookID
+    }
 }
