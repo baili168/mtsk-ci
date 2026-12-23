@@ -391,6 +391,7 @@ final class ReaderStore: ObservableObject {
     @Published private(set) var initialTextOffset: Int = 0
     @Published private(set) var currentChapter: ChapterItem
     @Published private(set) var catalogSnapshot: ChapterCatalogSnapshot
+    @Published private(set) var catalogState: ChapterCatalogState
     var chapters: [ChapterItem] { catalogSnapshot.chapters }
     @Published private(set) var adjacentPageCandidates: [ReaderAdjacentChapterPageCandidate] = []
     @Published private(set) var pageWindowCandidates: [ReaderAdjacentChapterPageCandidate] = []
@@ -541,7 +542,9 @@ final class ReaderStore: ObservableObject {
         self.chapterListURL = resolvedTOC.isEmpty ? nil : resolvedTOC
         self.initialTocHTML = Self.trimmedNonEmptyString(initialTocHTML)
         self.currentChapter = chapter
-        self.catalogSnapshot = initialSnapshot
+        let initialState: ChapterCatalogState = initialCatalogNeedsRefresh ? .prefix : initialSnapshot.state
+        self.catalogSnapshot = ChapterCatalogSnapshot(chapters: initialSnapshot.chapters, state: initialState)
+        self.catalogState = initialState
         self.chapterListLoader = chapterListLoader
         self.initialCatalogNeedsRefresh = initialCatalogNeedsRefresh
         self.catalogBookContext = catalogBookContext
@@ -1230,7 +1233,21 @@ final class ReaderStore: ObservableObject {
     /// See `goToPreviousChapter(from:)`.
     @discardableResult
     func goToNextChapter(from baseIndex: Int, retry: Bool = false) async -> Bool {
-        guard let targetIndex = readableChapterIndex(after: baseIndex) else { return false }
+        var targetIndex = readableChapterIndex(after: baseIndex)
+        if targetIndex == nil, catalogState.mayHaveMoreChapters,
+           chapterListLoader != nil, baseIndex >= chapters.count - 1 {
+            catalogState = .loading
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .loading)
+            _ = await syncChapterList(preferredChapterURL: currentChapter.url,
+                preferredChapterTitle: currentChapter.title, reason: .readerOpening)
+            targetIndex = readableChapterIndex(after: baseIndex)
+            if targetIndex == nil {
+                if catalogState == .loading { catalogState = .truncated }
+                catalogNotice = "已读到当前已加载目录末尾，目录可能仍有后续章节。可稍后重试目录。"
+                return false
+            }
+        }
+        guard let targetIndex else { return false }
         return await transitionToChapter(
             chapters[targetIndex],
             offset: 0,
@@ -2556,6 +2573,8 @@ final class ReaderStore: ObservableObject {
         }
 
         do {
+            catalogState = .loading
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .loading)
             if !forceRefresh, initialCatalogNeedsRefresh,
                reason == .readerBackground || reason == .readerOpening,
                let context = catalogBookContext, let tocURL = chapterListURL {
@@ -2571,7 +2590,8 @@ final class ReaderStore: ObservableObject {
                    let matched = prefix.first(where: { chaptersRepresentSameChapter($0, currentChapter) }) {
                     let visibleID = chapters.indices.contains(pageWindowCenterChapterIndex)
                         ? chapters[pageWindowCenterChapterIndex].id : currentChapter.id
-                    catalogSnapshot = prefixCatalog
+                     catalogSnapshot = ChapterCatalogSnapshot(chapters: prefixCatalog.chapters, state: .prefix)
+                     catalogState = .prefix
                     currentChapter = matched
                     reconcileChapterSlots(visibleChapterID: visibleID)
                     openingTrace?.mark("catalogNeighborPrefixReady", count: prefix.count)
@@ -2593,11 +2613,13 @@ final class ReaderStore: ObservableObject {
             }
             lastCatalogRefreshAt = Date()
             guard !loaded.isEmpty else {
+                catalogState = .failed
                 catalogNotice = "目录为空，先继续阅读当前章节，稍后可重试目录。"
                 recordFailedOperation(.reloadCatalog)
                 return false
             }
             if ChapterListPlausibility.collapsesToSingleChapter(existing: chapters, incoming: loaded) {
+                catalogState = .truncated
                 catalogNotice = "刷新只返回了一章，已保留原目录，可稍后重试。"
                 recordFailedOperation(.reloadCatalog)
                 return false
@@ -2620,7 +2642,7 @@ final class ReaderStore: ObservableObject {
             let resolvedChapter = matched ?? preferred ?? ReaderCatalogCoordinator.matchingTitle(
                 preferredChapterTitle, in: loaded, near: currentChapter.index, classifier: navigationClassifier
             ) ?? preferredCatalogFallbackChapter(in: loaded)
-            catalogSnapshot = loadedCatalog
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: loadedCatalog.chapters, state: .loading)
             currentChapter = resolvedChapter
 
             if initialCatalogNeedsRefresh, let context = catalogBookContext,
@@ -2631,6 +2653,8 @@ final class ReaderStore: ObservableObject {
                 guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID else { return false }
                 initialCatalogNeedsRefresh = complete?.isEmpty != false
             } else { initialCatalogNeedsRefresh = false }
+            catalogState = initialCatalogNeedsRefresh ? .truncated : .complete
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: loadedCatalog.chapters, state: catalogState)
             reconcileChapterSlots(visibleChapterID: visibleID)
             openingTrace?.mark("catalogReconciled", count: loaded.count)
             catalogNotice = initialCatalogNeedsRefresh ? "当前章节已就绪，目录尚未完整加载。" :
@@ -2650,6 +2674,8 @@ final class ReaderStore: ObservableObject {
                 return false
             }
             lastCatalogRefreshAt = Date()
+            catalogState = .failed
+            catalogSnapshot = ChapterCatalogSnapshot(chapters: chapters, state: .failed)
             catalogNotice = "目录加载失败：\(error.localizedDescription)"
             recordFailedOperation(.reloadCatalog)
             return false

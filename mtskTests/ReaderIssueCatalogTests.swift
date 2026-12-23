@@ -102,6 +102,29 @@ final class ReaderIssueCatalogTests: XCTestCase {
         XCTAssertEqual(after.count, 2)
         XCTAssertTrue(store.hasBlockingIssue)
     }
+
+    func testChapterCatalogStateIsCodableAndLegacyCacheDefaultsComplete() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let partial = try encoder.encode(ChapterCatalogState.truncated)
+        XCTAssertEqual(try decoder.decode(ChapterCatalogState.self, from: partial), .truncated)
+        XCTAssertTrue(ChapterCatalogState.truncated.mayHaveMoreChapters)
+        XCTAssertFalse(ChapterCatalogState.complete.mayHaveMoreChapters)
+
+        let entry = ChapterListCacheEntry(
+            sourceID: "source",
+            chapterListURL: "https://fixture.invalid/toc",
+            chapters: chapters,
+            fetchedAt: Date(),
+            tocHtml: nil
+        )
+        let legacy = try encoder.encode(entry)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+        object.removeValue(forKey: "catalogState")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try decoder.decode(ChapterListCacheEntry.self, from: legacyData)
+        XCTAssertEqual(decoded.catalogState, .complete)
+    }
 }
 
 private struct NoSwitch: CommitPreparedSourceSwitchUseCaseProtocol {

@@ -160,6 +160,7 @@ struct FetchChapterListUseCase {
     ) async throws -> [ChapterItem] {
         guard let before = try await sourceRepository.resolveBookSource(alias: sourceID),
               let entry = try await cacheRepository.fetchChapterList(sourceID: sourceID, chapterListURL: chapterListURL),
+              entry.catalogState == .complete,
               entry.contextScope == Self.bookContextScope(Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL)),
               Self.catalogMatchesSource(entry, source: before),
               let after = try await sourceRepository.resolveBookSource(alias: sourceID),
@@ -184,7 +185,6 @@ struct FetchChapterListUseCase {
             throw ReaderError.sourceNotFound(sourceID)
         }
         var context = Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL)
-        context[LegadoSourceActionRunner.catalogHeadLimitKey] = String(max(1, limit))
         // 倒序目录（规则带 "-" 或书设了 reverseToc）的开头在原始结果末尾，前缀不是第 1 章：
         // 不走懒加载，交回完整目录路径。
         let listRule = source.normalized.legadoSource?.ruleToc?.chapterList ?? source.normalized.chapterList.list
@@ -195,12 +195,8 @@ struct FetchChapterListUseCase {
         // We support iOS 16 as the baseline. Avoid TaskLocal entirely: the
         // head-limit optimization is non-essential and the full catalog path
         // works on both iOS 16 and iOS 17.
-        let (chapters, _) = try await runner.runChapterList(
-            source: source.normalized,
-            inputURL: chapterListURL,
-            book: context,
-            runPreUpdateJs: true
-        )
+        let (chapters, _) = try await runCatalog(source: source.normalized, inputURL: chapterListURL,
+            book: context, headLimit: max(1, limit), publish: nil)
         return filterPlausibleChapterList(ReaderCatalogOrder.normalize(chapters), chapterListURL: chapterListURL)
     }
 
@@ -268,10 +264,9 @@ struct FetchChapterListUseCase {
         let targetScope = target.map { "\($0.url)::\($0.title)" } ?? ""
         let key = "\(sourceID)::\(normalizedChapterURLMatchText(chapterListURL))::rules=\(Self.ruleFingerprint(source))::ctx=\(scope)::target=\(targetScope)"
         let result = try await ChapterListInFlightStore.shared.value(for: key, target: openingTarget) { publish in
-            _ = publish // Keep the in-flight result for callers; live progress is intentionally disabled.
             return try await self.executeUnshared(
                 sourceID: sourceID, chapterListURL: chapterListURL,
-                refreshContext: refreshContext, bookContext: bookContext
+                refreshContext: refreshContext, bookContext: bookContext, publish: publish
             )
         }
         try Task.checkCancellation()
@@ -291,7 +286,9 @@ struct FetchChapterListUseCase {
         chapterListURL: String,
         forceRefresh: Bool = false,
         refreshContext: ChapterListRefreshContext? = nil,
-        bookContext: [String: String] = [:]
+        bookContext: [String: String] = [:],
+        publish: ReaderCatalogSessionStore.Publish? = nil,
+        openingHeadLimit: Int? = nil
     ) async throws -> ([ChapterItem], SourceRunReport) {
         let trace = logger.map { ReaderOpeningTrace(logger: $0) }
         trace?.mark("catalogCacheLookup")
@@ -348,7 +345,9 @@ struct FetchChapterListUseCase {
                 source: source,
                 sourceID: sourceID,
                 chapterListURL: chapterListURL,
-                bookContext: bookContext
+                bookContext: bookContext,
+                publish: publish,
+                headLimit: openingHeadLimit
             )
             trace?.mark("catalogRemoteReady", count: result.0.count)
             let normalizedChapters = filterPlausibleChapterList(
@@ -407,7 +406,7 @@ struct FetchChapterListUseCase {
                             sourceID: sourceID,
                             chapterListURL: chapterListURL
                         ) ?? cached?.tocHtml,
-                        contextScope: contextScope
+                         contextScope: contextScope
                     ),
                     expectingRawJSON: source.rawJSON
                 )
@@ -589,7 +588,7 @@ struct FetchChapterListUseCase {
         contextScope: String,
         source: StoredSource?
     ) -> ChapterListCacheEntry? {
-        guard let entry, catalogMatchesSource(entry, source: source) else { return nil }
+        guard let entry, entry.catalogState == .complete, catalogMatchesSource(entry, source: source) else { return nil }
         return (entry.contextScope == contextScope || entry.contextScope.isEmpty) ? entry : nil
     }
 
@@ -605,11 +604,23 @@ struct FetchChapterListUseCase {
         source: StoredSource,
         sourceID: String,
         chapterListURL: String,
-        bookContext: [String: String]
+        bookContext: [String: String],
+        publish: ReaderCatalogSessionStore.Publish?,
+        headLimit: Int?
     ) async throws -> ([ChapterItem], SourceRunReport) {
-        try await runner.runChapterList(source: source.normalized, inputURL: chapterListURL,
+        try await runCatalog(source: source.normalized, inputURL: chapterListURL,
             book: Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL),
-            runPreUpdateJs: true)
+            headLimit: headLimit, publish: publish)
+    }
+
+    private func runCatalog(source: NormalizedBookSource, inputURL: String, book: [String: String],
+                            headLimit: Int?, publish: ReaderCatalogSessionStore.Publish?) async throws -> ([ChapterItem], SourceRunReport) {
+        if let progressive = runner as? ProgressiveChapterListSourceActionRunning {
+            return try await progressive.runChapterList(source: source, inputURL: inputURL,
+                runPreUpdateJs: true, book: book, headLimit: headLimit,
+                publish: publish ?? { _ in })
+        }
+        return try await runner.runChapterList(source: source, inputURL: inputURL, book: book, runPreUpdateJs: true)
     }
 
     private static func chapterListBookContext(

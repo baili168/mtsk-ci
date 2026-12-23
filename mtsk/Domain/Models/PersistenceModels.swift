@@ -111,6 +111,47 @@ struct ChapterListCacheEntry: Codable, Hashable, Identifiable {
     /// 测试手工构造行, 命中读对空串宽容(见 FetchChapterListUseCase.scopeFiltered);
     /// 非空则须与本次调用 scope 相等才命中(异 context 隔离, 审计 F4)。
     var contextScope: String = ""
+    /// Only confirmed complete catalogs are written by the current pipeline.
+    /// The explicit value prevents a future partial writer from being treated
+    /// as a full TOC; older rows decode as complete for compatibility.
+    var catalogState: ChapterCatalogState = .complete
+
+    init(sourceID: String, chapterListURL: String, chapters: [ChapterItem], fetchedAt: Date,
+         tocHtml: String?, contextScope: String = "", catalogState: ChapterCatalogState = .complete) {
+        self.sourceID = sourceID
+        self.chapterListURL = chapterListURL
+        self.chapters = chapters
+        self.fetchedAt = fetchedAt
+        self.tocHtml = tocHtml
+        self.contextScope = contextScope
+        self.catalogState = catalogState
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceID, chapterListURL, chapters, fetchedAt, tocHtml, contextScope, catalogState
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sourceID = try values.decode(String.self, forKey: .sourceID)
+        chapterListURL = try values.decode(String.self, forKey: .chapterListURL)
+        chapters = try values.decode([ChapterItem].self, forKey: .chapters)
+        fetchedAt = try values.decode(Date.self, forKey: .fetchedAt)
+        tocHtml = try values.decodeIfPresent(String.self, forKey: .tocHtml)
+        contextScope = try values.decodeIfPresent(String.self, forKey: .contextScope) ?? ""
+        catalogState = try values.decodeIfPresent(ChapterCatalogState.self, forKey: .catalogState) ?? .complete
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(sourceID, forKey: .sourceID)
+        try values.encode(chapterListURL, forKey: .chapterListURL)
+        try values.encode(chapters, forKey: .chapters)
+        try values.encode(fetchedAt, forKey: .fetchedAt)
+        try values.encodeIfPresent(tocHtml, forKey: .tocHtml)
+        try values.encode(contextScope, forKey: .contextScope)
+        try values.encode(catalogState, forKey: .catalogState)
+    }
 }
 
 struct ReadingProgressEntry: Codable, Hashable, Identifiable, Sendable {

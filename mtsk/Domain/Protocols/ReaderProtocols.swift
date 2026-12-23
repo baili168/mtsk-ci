@@ -390,6 +390,20 @@ protocol LegadoChapterRuleVariableCarrying {
     ) async throws -> (ChapterContentModel, SourceRunReport)
 }
 
+/// Optional capability for runners that can stream stable chapter-list prefixes.
+/// Kept separate from SourceActionRunning so existing source runners and test
+/// doubles remain source-compatible; all state is passed explicitly for iOS 16.
+protocol ProgressiveChapterListSourceActionRunning: Sendable {
+    func runChapterList(
+        source: NormalizedBookSource,
+        inputURL: String,
+        runPreUpdateJs: Bool,
+        book: [String: String],
+        headLimit: Int?,
+        publish: @escaping ReaderCatalogSessionStore.Publish
+    ) async throws -> ([ChapterItem], SourceRunReport)
+}
+
 /// Optional capability for runners that support batch content fetching (contentBatch rule or JS getContentBatch).
 protocol BatchContentSourceActionRunning: Sendable {
     func runBatchContent(

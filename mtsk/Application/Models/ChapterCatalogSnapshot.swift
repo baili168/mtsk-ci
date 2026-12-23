@@ -1,5 +1,15 @@
 import Foundation
 
+enum ChapterCatalogState: String, Codable, Sendable, Equatable {
+    case prefix
+    case loading
+    case complete
+    case truncated
+    case failed
+
+    var mayHaveMoreChapters: Bool { self != .complete }
+}
+
 /// One immutable projection per catalog replacement. Identity deliberately uses
 /// ChapterItem.id verbatim: source/book scope, URL options and volume rows survive.
 struct ChapterCatalogSnapshot: Sendable {
@@ -12,6 +22,7 @@ struct ChapterCatalogSnapshot: Sendable {
 
     private(set) var generation: UUID
     let chapters: [ChapterItem]
+    let state: ChapterCatalogState
     private(set) var rows: [Row]
     private(set) var hasFilteredTitles = false
     let firstOffsetByID: [String: Int]
@@ -22,18 +33,20 @@ struct ChapterCatalogSnapshot: Sendable {
     let forwardOffsets: [Int]
     let reverseOffsets: [Int]
 
-    init(chapters: [ChapterItem]) {
+    init(chapters: [ChapterItem], state: ChapterCatalogState = .complete) {
         let start = ProcessInfo.processInfo.systemUptime
-        self = try! Self(chapters: chapters, checkCancellation: {})
+        self = try! Self(chapters: chapters, state: state, checkCancellation: {})
         // 同步版会在调用方线程上建（打开阅读器时是主线程）：长目录记一笔，真机上看它占了多久。
         if chapters.count >= 500 {
             PerfTrace.mark("catalog.snapshotSync", "ms=\(PerfTrace.elapsedMs(since: start)) chapters=\(chapters.count) main=\(Thread.isMainThread)")
         }
     }
 
-    private init(chapters: [ChapterItem], checkCancellation: () throws -> Void) throws {
+    private init(chapters: [ChapterItem], state: ChapterCatalogState = .complete,
+                 checkCancellation: () throws -> Void) throws {
         generation = UUID()
         self.chapters = chapters
+        self.state = state
         var rows: [Row] = []
         var ids: [String: Int] = [:]
         var urls: [String: Int] = [:]
@@ -67,7 +80,7 @@ struct ChapterCatalogSnapshot: Sendable {
         try Task.checkCancellation()
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            let snapshot = try Self(chapters: chapters, checkCancellation: { try Task.checkCancellation() })
+            let snapshot = try Self(chapters: chapters, state: .complete, checkCancellation: { try Task.checkCancellation() })
             try Task.checkCancellation()
             return snapshot
         }

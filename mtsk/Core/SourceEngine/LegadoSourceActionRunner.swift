@@ -289,7 +289,7 @@ enum ChapterContentManifestOptions {
     @TaskLocal static var decodeInlineImages = true
 }
 
-struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
+struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning, ProgressiveChapterListSourceActionRunning {
     private let responseLoader: ResponseLoader
     private let htmlXPathParser: HTMLXPathParser
     private let jsonPathParser: JSONPathParser
@@ -920,13 +920,6 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                               rawData: Data(hex.utf8), text: hex, runtimeEngine: .http)
     }
 
-    /// 设置后，目录解析在拿到这么多章后立即收手（不翻页），用于“先读当前章”的懒加载入口。
-    /// 用 TaskLocal 传递，避免改动 SourceActionRunning 协议及其所有实现。
-    @TaskLocal static var catalogHeadLimit: Int?
-    @TaskLocal static var catalogProgress: ReaderCatalogSessionStore.Publish?
-    /// Explicit context key used instead of TaskLocal on the iOS 16 baseline.
-    static let catalogHeadLimitKey = "__mtskCatalogHeadLimit"
-
     static func isReverseToc(_ book: [String: String]) -> Bool {
         book["reverseToc"]?.lowercased() == "true" || book["reverseToc"] == "1"
     }
@@ -938,8 +931,32 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         book: [String: String] = [:],
         maxPageCount: Int? = nil
     ) async throws -> ([ChapterItem], SourceRunReport) {
+        try await runChapterList(source: source, inputURL: inputURL, runPreUpdateJs: runPreUpdateJs,
+            book: book, headLimit: nil, publish: nil, maxPageCount: maxPageCount)
+    }
+
+    func runChapterList(
+        source: NormalizedBookSource,
+        inputURL: String,
+        runPreUpdateJs: Bool,
+        book: [String: String],
+        headLimit: Int?,
+        publish: @escaping ReaderCatalogSessionStore.Publish
+    ) async throws -> ([ChapterItem], SourceRunReport) {
+        try await runChapterList(source: source, inputURL: inputURL, runPreUpdateJs: runPreUpdateJs,
+            book: book, headLimit: headLimit, publish: publish, maxPageCount: nil)
+    }
+
+    private func runChapterList(
+        source: NormalizedBookSource,
+        inputURL: String,
+        runPreUpdateJs: Bool,
+        book: [String: String],
+        headLimit: Int?,
+        publish: ReaderCatalogSessionStore.Publish?,
+        maxPageCount: Int?
+    ) async throws -> ([ChapterItem], SourceRunReport) {
         let started = Date()
-        let headLimit = Int(book[Self.catalogHeadLimitKey] ?? "") ?? Self.catalogHeadLimit
         var headLimitReached = false
         let tools = makeRuleTools()
         let trace = ReaderOpeningTrace(logger: logger)
@@ -961,7 +978,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         )
         // Final title formatting and reverse ordering require the complete list.
         // Keep their evaluation order intact; only stable prefixes are exposed.
-        let publishesStablePrefix = Self.catalogProgress != nil
+        let publishesStablePrefix = publish != nil
             && (rule.formatJs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
             && LegadoChapterListOrderPipeline.preservesRawOrder(
                 listRule: rule.chapterList, reverseToc: Self.isReverseToc(book))
@@ -1019,7 +1036,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let configuredMaxPages = maxPageCount
             ?? Int(source.chapterList.moreKeys["maxPage"] ?? "")
             ?? 30
-        let maxPages = min(max(configuredMaxPages, 1), 120)
+        let maxPages = max(configuredMaxPages, 1)
         let configuredBudgetSeconds = Double(source.chapterList.moreKeys["catalogBudgetSeconds"] ?? "") ?? 8
         let wallClockBudgetSeconds = min(max(configuredBudgetSeconds, 1), 30)
         var pageURL = inputURL
@@ -1031,6 +1048,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         var runtimeEngine: RuntimeEngine = .http
         var page = 1
         var truncatedByBudget = false
+        var truncatedByMaxPage = false
         var partialError: String?
         var catalogContextURL = inputURL
         var pendingPageURLs: [String] = []
@@ -1200,7 +1218,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                        chapters.count <= 12 || ProcessInfo.processInfo.systemUptime - lastPrefixPublish >= 0.15 {
                         let prefix = LegadoChapterListOrderPipeline.finalizeChapters(
                             chapters, listRule: rule.chapterList, reverseToc: Self.isReverseToc(rootBookContext))
-                        await Self.catalogProgress?(prefix)
+                        await publish?(prefix)
                         lastPrefixPublish = ProcessInfo.processInfo.systemUptime
                         await Task.yield()
                     }
@@ -1277,6 +1295,10 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 guard let next = pageTransition.next else {
                     break
                 }
+                if page >= maxPages {
+                    truncatedByMaxPage = true
+                    break
+                }
                 pendingPageURLs = pageTransition.pending
                 pageURL = next
                 page += 1
@@ -1311,6 +1333,9 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         var messageParts = ["legado.chapterList chapters=\(chapters.count)", "pages=\(visited.count)"]
         if truncatedByBudget {
             messageParts.append("partial=timeout-budget")
+        }
+        if truncatedByMaxPage {
+            messageParts.append("partial=max-page")
         }
         if let partialError {
             messageParts.append("partial=error:\(partialError)")
