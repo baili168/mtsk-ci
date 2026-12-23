@@ -91,6 +91,9 @@ struct ImportSourcesUseCase {
         case .rules(let rules): return importReplacementRules(rules)
         case .sources(let report):
             logger.log("source import added=\(report.importedCount) updated=\(report.updatedCount) failed=\(report.failedCount)", category: "source")
+            for failed in report.reports where !failed.passed {
+                logger.log("source import failed alias=\(failed.sourceAlias) errors=\(failed.errors.joined(separator: " | "))", category: "source", level: .warning)
+            }
             return report
         }
     }

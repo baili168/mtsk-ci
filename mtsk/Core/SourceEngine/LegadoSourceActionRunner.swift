@@ -924,6 +924,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
     /// 用 TaskLocal 传递，避免改动 SourceActionRunning 协议及其所有实现。
     @TaskLocal static var catalogHeadLimit: Int?
     @TaskLocal static var catalogProgress: ReaderCatalogSessionStore.Publish?
+    /// Explicit context key used instead of TaskLocal on the iOS 16 baseline.
+    static let catalogHeadLimitKey = "__mtskCatalogHeadLimit"
 
     static func isReverseToc(_ book: [String: String]) -> Bool {
         book["reverseToc"]?.lowercased() == "true" || book["reverseToc"] == "1"
@@ -937,7 +939,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         maxPageCount: Int? = nil
     ) async throws -> ([ChapterItem], SourceRunReport) {
         let started = Date()
-        let headLimit = Self.catalogHeadLimit
+        let headLimit = Int(book[Self.catalogHeadLimitKey] ?? "") ?? Self.catalogHeadLimit
         var headLimitReached = false
         let tools = makeRuleTools()
         let trace = ReaderOpeningTrace(logger: logger)

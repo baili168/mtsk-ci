@@ -183,7 +183,8 @@ struct FetchChapterListUseCase {
         guard let source = try await sourceRepository.resolveBookSource(alias: sourceID) else {
             throw ReaderError.sourceNotFound(sourceID)
         }
-        let context = Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL)
+        var context = Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL)
+        context[LegadoSourceActionRunner.catalogHeadLimitKey] = String(max(1, limit))
         // 倒序目录（规则带 "-" 或书设了 reverseToc）的开头在原始结果末尾，前缀不是第 1 章：
         // 不走懒加载，交回完整目录路径。
         let listRule = source.normalized.legadoSource?.ruleToc?.chapterList ?? source.normalized.chapterList.list
