@@ -683,6 +683,11 @@ struct RootView: View {
             pickedDocuments = []
             shelfImportScope = .all
             for url in urls { handleOpenURL(url) }
+            // The document picker can still be finishing its dismissal while
+            // scenePhase is not active yet. Retry once after it settles.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                processExternalSourceFilesIfNeeded()
+            }
         }) {
             LocalDocumentImportPicker(
                 allowedContentTypes: {

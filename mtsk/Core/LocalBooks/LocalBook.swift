@@ -107,7 +107,7 @@ struct LocalBook: Codable, Identifiable, Equatable, Sendable {
     static var importTypes: [UTType] {
         // Keep broad file types here: third-party providers often report EPUB
         // with a provider-specific UTI, so a restrictive picker hides it.
-        [.pdf, UTType(filenameExtension: "epub") ?? epubType, .plainText, .data]
+        [.pdf, UTType(filenameExtension: "epub") ?? epubType, .plainText, .data, .item]
     }
 
     var originalEPUBPreferenceKey: String { "local.epub.original.\(id)" }
