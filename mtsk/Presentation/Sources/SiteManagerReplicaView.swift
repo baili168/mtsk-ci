@@ -257,6 +257,7 @@ struct SiteManagerReplicaView: View {
                             selectedSourceIDs: selectedSourceIDs,
                             pinnedTopIDs: pinnedTopIDs,
                             searchFailingAliases: viewModel.searchFailingAliases,
+                            sourceSubscriptionCounts: viewModel.sourceSubscriptionCandidateCounts,
                             subscribedAliases: linked,
                             bottomPadding: siteListBottomPadding,
                             onTap: { summary in

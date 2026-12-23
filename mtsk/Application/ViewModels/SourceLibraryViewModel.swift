@@ -157,6 +157,7 @@ final class SourceLibraryViewModel: ObservableObject {
     @Published private(set) var importWarnings: [String] = []
     @Published private(set) var importProgress: String?
     @Published private(set) var subscriptionFeeds: [SourceSubscription] = []
+    @Published private(set) var sourceSubscriptionCandidateCounts: [String: Int] = [:]
     @Published private(set) var subscriptionProgress: String?
     var isUpdatingSubscriptions: Bool { subscriptionProgress != nil }
     private var feedReadRevision: UInt64 = 0
@@ -801,6 +802,12 @@ final class SourceLibraryViewModel: ObservableObject {
         try await sourceRepository.database.sourceSubscriptions()
     }
 
+    func candidateSubscriptions(for aliases: Set<String>, excluding address: String) -> [SourceSubscription] {
+        subscriptionFeeds.filter { feed in
+            feed.address != address && !aliases.isDisjoint(with: Set(feed.members.keys))
+        }
+    }
+
     // MARK: - Subscription maintenance (never occupies the shared import preview)
 
     func reloadSubscriptions() async {
@@ -810,6 +817,12 @@ final class SourceLibraryViewModel: ObservableObject {
             let values = try await subscriptions()
             guard revision == feedReadRevision else { return }
             subscriptionFeeds = values
+            for feed in values {
+                for alias in feed.members.keys {
+                    SourceSubscriptionCandidateStore.record(alias: alias, address: feed.address)
+                }
+            }
+            sourceSubscriptionCandidateCounts = SourceSubscriptionCandidateStore.counts()
         } catch {
             if revision == feedReadRevision { presentFailure("无法读取书源订阅，请稍后重试。") }
         }
@@ -844,7 +857,18 @@ final class SourceLibraryViewModel: ObservableObject {
     func unsubscribe(_ feed: SourceSubscription) async throws {
         try await changeSubscription("正在取消订阅…") {
             try await sourceRepository.database.removeSourceSubscription(feed)
+            SourceSubscriptionCandidateStore.remove(address: feed.address)
+            sourceSubscriptionCandidateCounts = SourceSubscriptionCandidateStore.counts()
         }
+    }
+
+    private func recordCandidateSources(_ candidates: [String: Set<String>]) {
+        for (alias, addresses) in candidates {
+            for address in addresses {
+                SourceSubscriptionCandidateStore.record(alias: alias, address: address)
+            }
+        }
+        sourceSubscriptionCandidateCounts = SourceSubscriptionCandidateStore.counts()
     }
 
     func detachSubscription(_ feed: SourceSubscription, alias: String) async throws {
@@ -1188,6 +1212,7 @@ final class SourceLibraryViewModel: ObservableObject {
                 // not installed yet; a refresh-only batch would hide new sources.
                 let snapshot = try await inspectSubscriptionSnapshot(feed)
                 try Task.checkCancellation()
+                recordCandidateSources(snapshot.candidateSources)
                 let additions = snapshot.preview.items.filter {
                     $0.status == .new && feed.members[$0.alias] == nil
                 }.count
@@ -1235,6 +1260,7 @@ final class SourceLibraryViewModel: ObservableObject {
                 self.importProgress = progress
             }
             guard preparingID == id, !Task.isCancelled else { return }
+            recordCandidateSources(batch.candidateSources)
             importWarnings = batch.warnings
             guard !batch.preview.items.isEmpty || batch.preview.replacementRules != nil else {
                 presentFailure(importWarnings.count == 1 ? importWarnings[0] : "没有可导入的书源，请检查文件或链接。")

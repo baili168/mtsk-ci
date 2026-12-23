@@ -276,6 +276,10 @@ struct SourceFeedAddressSheet: View {
         SourceSubscription.address(for: address.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    private var candidateFeeds: [SourceSubscription] {
+        library.candidateSubscriptions(for: Set(feed.members.keys), excluding: feed.address)
+    }
+
     var body: some View {
         CompatibleNavigationRoot {
             Form {
@@ -294,6 +298,35 @@ struct SourceFeedAddressSheet: View {
                     Text("当前订阅地址")
                 } footer: {
                     Text("订阅包含 \(feed.members.count) 个已安装书源。更换后先保留现有关联，再检查新文件中的变化。")
+                }
+
+                if !candidateFeeds.isEmpty {
+                    Section {
+                        ForEach(candidateFeeds) { candidate in
+                            Button {
+                                address = candidate.address
+                                bindingPreview = nil
+                                failure = nil
+                                validateAddress()
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(candidate.displayTitle).lineLimit(1)
+                                        Text(candidate.host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text("\(candidate.members.count) 源")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityIdentifier("source.feed.candidate.\(candidate.id.uuidString)")
+                        }
+                    } header: {
+                        Text("从已有订阅选择")
+                    } footer: {
+                        Text("列出包含当前书源的已有订阅，点选后按同一书源身份重新检查，不需要粘贴链接。")
+                    }
                 }
 
                 Section {
@@ -350,6 +383,7 @@ struct SourceFeedAddressSheet: View {
             }
         }
         .interactiveDismissDisabled(busy || selectingNewLink)
+        .task { await library.reloadSubscriptions() }
     }
 
     private func validateAddress() {

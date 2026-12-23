@@ -1807,14 +1807,17 @@ struct LocalBookReaderView: View {
     }
     private func finish() {
         autoReadSession.end()
+        AppHaptics.light()
         if book.format == .epub {
             guard !isClosingEPUB else { return }
             isClosingEPUB = true
+            // Do not make the reader wait for progress persistence. Start the
+            // save and close immediately; the shelf refreshes when it lands.
             Task {
                 await library.saveProgress(id: book.id, chapter: chapter, progression: progression,
                     resourcePath: resourcePath, textOffset: textOffset, refreshShelf: true)
-                closeReader()
             }
+            closeReader()
             return
         }
         save()

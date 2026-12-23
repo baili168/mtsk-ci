@@ -25,6 +25,7 @@ struct SiteManagerTableView: UIViewRepresentable {
     let pinnedTopIDs: Set<String>
     /// 日常搜索连续失败的书源，启用中的行在标题后标「搜索屡次失败」。
     var searchFailingAliases: Set<String> = []
+    var sourceSubscriptionCounts: [String: Int] = [:]
     let subscribedAliases: Set<String>
     let bottomPadding: CGFloat
 
@@ -114,6 +115,7 @@ struct SiteManagerTableView: UIViewRepresentable {
             let enabled: Bool
             let searchFailing: Bool
             let subscribed: Bool
+            let sourceSubscriptionCount: Int
             let format: SourceFormat
         }
         struct Section: Equatable {
@@ -131,6 +133,7 @@ struct SiteManagerTableView: UIViewRepresentable {
                         enabled: source.isEnabled,
                         searchFailing: view.searchFailingAliases.contains(source.alias),
                         subscribed: view.subscribedAliases.contains(source.alias),
+                        sourceSubscriptionCount: view.sourceSubscriptionCounts[source.alias] ?? 0,
                         format: source.format)
                 })
             }
@@ -214,7 +217,8 @@ struct SiteManagerTableView: UIViewRepresentable {
                 isEditing: parent.isEditingList,
                 isSelected: isSelected,
                 isSearchFailing: parent.searchFailingAliases.contains(source.alias),
-                subscribed: parent.subscribedAliases.contains(source.alias)
+                subscribed: parent.subscribedAliases.contains(source.alias),
+                sourceSubscriptionCount: parent.sourceSubscriptionCounts[source.alias] ?? 0
             )
             let toggle = UISwitch()
             toggle.isOn = source.isEnabled
@@ -430,13 +434,15 @@ private final class SiteSourceCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(with source: SourceSummary, isEditing: Bool, isSelected: Bool, isSearchFailing: Bool = false, subscribed: Bool = false) {
+    func configure(with source: SourceSummary, isEditing: Bool, isSelected: Bool, isSearchFailing: Bool = false,
+                   subscribed: Bool = false, sourceSubscriptionCount: Int = 0) {
         let ink = AppSkinLayout.active.siteManager.isInk
         backgroundColor = ink ? InkPaper.uiCanvas : .systemBackground
         contentView.backgroundColor = backgroundColor
         titleLabelView.font = .systemFont(ofSize: SiteManagerTableMetrics.titleSize(ink: ink))
         accessibilityIdentifier = "source.manager.row.\(source.alias)"
-        titleLabelView.text = SiteManagerFormatter.formatSiteTitle(for: source)
+        let baseTitle = SiteManagerFormatter.formatSiteTitle(for: source)
+        titleLabelView.text = sourceSubscriptionCount > 1 ? "\(baseTitle)  \(sourceSubscriptionCount)源" : baseTitle
         if ink {
             titleLabelView.textColor = source.isEnabled ? InkPaper.uiInk : InkPaper.uiInkTertiary
         } else {
