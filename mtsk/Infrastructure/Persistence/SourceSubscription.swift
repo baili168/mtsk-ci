@@ -442,7 +442,8 @@ extension Database {
                 // source added after preview, or adopt another feed's bindings.
                 fileID = feed.id.uuidString
                 revision = UUID().uuidString
-                guard existing == nil, !statements.isEmpty, !feed.isScoped,
+                guard !feed.isScoped,
+                      existing != nil || !statements.isEmpty,
                       try !db.query("""
                         SELECT 1 FROM source_feed_files f JOIN source_subscriptions b ON b.file_id = f.id
                         WHERE f.id = ? AND f.feed_id = ? AND f.address = ? LIMIT 1

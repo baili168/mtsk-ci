@@ -585,8 +585,16 @@ extension SQLiteSourceRepository: SourceImportCommitting {
                 return .skipped
             }
             let nativeKey = isNativeXBS ? preferredAlias : ""
-            if case .addMissing = subscription, identity.existing != nil {
-                throw ReaderError.invalidSource("书源已存在，未覆盖本机规则。请刷新后重试。")
+            if case .addMissing = subscription, let existing = identity.existing {
+                // The source already exists locally but is not yet a member of
+                // this feed. Attach the existing identity without touching its
+                // local rules or credentials.
+                try await database.commitSubscription(
+                    subscription, alias: identity.alias, nativeKey: nativeKey,
+                    existing: existing, statements: []
+                )
+                await operationGate.release()
+                return .unchanged
             }
             var incoming = source
             var raw = rawJSON

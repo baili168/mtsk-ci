@@ -186,6 +186,11 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         return (local.lastReadAt ?? local.importedAt) > online.updatedAt
     }
 
+    private var hiddenLocalHeroBookID: String? {
+        guard let local = mastheadLocalBook, shouldShowLocalHero(local) else { return nil }
+        return local.id
+    }
+
     private func localHeroSubtitle(_ local: LocalBook) -> String {
         if local.format == .pdf {
             let pages = local.pdfPageCount ?? local.chapters.count
@@ -244,7 +249,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                             isShowingOverlay: $showsLocalShelfOverlay,
                             selectedShelf: selectedShelf,
                             customGroups: customGroups,
-                            hiddenBookID: mastheadLocalBook.flatMap { shouldShowLocalHero($0) ? $0.id : nil },
+                            hiddenBookID: hiddenLocalHeroBookID,
                             pinnedBookIDs: $pinnedBookIDs,
                             onToast: onToast,
                             onCreateGroupAndMove: onCreateGroupAndMoveLocal,
@@ -541,51 +546,55 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         }
     }
 
+    @ViewBuilder private var dengxiaHeroSection: some View {
+        if let local = mastheadLocalBook, shouldShowLocalHero(local) {
+            Button { requestedLocalBookID = local.id } label: {
+                DengxiaHeroCard(
+                    sourceID: "",
+                    coverURL: nil,
+                    localPath: local.effectiveCoverPath.flatMap {
+                        try? LocalBookFiles.resource($0, in: LocalBookFiles.directory(local.id)).path
+                    },
+                    title: local.title,
+                    author: local.author.isEmpty ? nil : local.author,
+                    kicker: String(localized: "继续阅读"),
+                    subtitle: localHeroSubtitle(local),
+                    progress: local.storedWholeBookProgress,
+                    buttonTitle: String(localized: "接着读")
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityIdentifier("bookshelf.continue.local")
+            .accessibilityLabel("接着读，\(local.title)")
+            .accessibilityHint("轻点继续阅读本地书籍")
+            .padding(.top, 4)
+        } else if let item = mastheadHeroBook {
+            Button { openReader(item) } label: {
+                DengxiaHeroCard(
+                    sourceID: item.sourceID, coverURL: item.coverURL, localPath: item.localCoverPath,
+                    title: item.title, author: item.author,
+                    kicker: Self.dengxiaKicker(item, isShelfScoped: selectedShelf != .primary),
+                    subtitle: item.chapterTitle.isEmpty ? item.progressText : item.chapterTitle,
+                    progress: Self.dengxiaProgress(item),
+                    buttonTitle: isAudioBook(item) ? String(localized: "接着听") : String(localized: "接着读")
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityIdentifier("bookshelf.continue")
+            .accessibilityLabel("接着读，\(item.title)，\(item.chapterTitle)")
+            .contextMenu { bookshelfContextMenu(for: item) }
+            .accessibilityHint("轻点继续阅读，长按编辑书籍、查看详情、换源或删除")
+            .padding(.top, 4)
+        }
+    }
+
     /// 灯下书架页头：最近一本书的封面铺满做「继续阅读」大卡，下面是书架名 + 本数 + 切换。
     private var dengxiaShelfHeader: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !isEditing {
-                if let local = mastheadLocalBook, shouldShowLocalHero(local) {
-                    Button { requestedLocalBookID = local.id } label: {
-                        DengxiaHeroCard(
-                            sourceID: "",
-                            coverURL: nil,
-                            localPath: local.effectiveCoverPath.flatMap {
-                                try? LocalBookFiles.resource($0, in: LocalBookFiles.directory(local.id)).path
-                            },
-                            title: local.title,
-                            author: local.author.isEmpty ? nil : local.author,
-                            kicker: String(localized: "继续阅读"),
-                            subtitle: localHeroSubtitle(local),
-                            progress: local.storedWholeBookProgress,
-                            buttonTitle: String(localized: "接着读")
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityIdentifier("bookshelf.continue.local")
-                    .accessibilityLabel("接着读，\(local.title)")
-                    .accessibilityHint("轻点继续阅读本地书籍")
-                    .padding(.top, 4)
-                } else if let item = mastheadHeroBook {
-                    Button { openReader(item) } label: {
-                        DengxiaHeroCard(
-                            sourceID: item.sourceID, coverURL: item.coverURL, localPath: item.localCoverPath,
-                            title: item.title, author: item.author,
-                            kicker: Self.dengxiaKicker(item, isShelfScoped: selectedShelf != .primary),
-                            subtitle: item.chapterTitle.isEmpty ? item.progressText : item.chapterTitle,
-                            progress: Self.dengxiaProgress(item),
-                            buttonTitle: isAudioBook(item) ? String(localized: "接着听") : String(localized: "接着读")
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityIdentifier("bookshelf.continue")
-                    .accessibilityLabel("接着读，\(item.title)，\(item.chapterTitle)")
-                    .contextMenu { bookshelfContextMenu(for: item) }
-                    .accessibilityHint("轻点继续阅读，长按编辑书籍、查看详情、换源或删除")
-                    .padding(.top, 4)
-                }
+                dengxiaHeroSection
             }
             HStack(spacing: 4) {
                 DengxiaHeading(
