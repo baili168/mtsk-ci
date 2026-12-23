@@ -25,34 +25,6 @@ struct BookshelfCoverGrid<Content: View>: View {
     let viewportWidth: CGFloat
     @ViewBuilder let content: (AppBookCoverPreset) -> Content
 
-    @ViewBuilder
-    private var localShelfSection: some View {
-        if !filteredLocalBooks.isEmpty || (selectedShelf == .primary && localLibrary.isImporting) {
-            LocalBookshelfSection(
-                library: localLibrary,
-                isEditing: isEditing,
-                displayMode: displayMode,
-                viewportWidth: viewportWidth,
-                requestedOpenBookID: $requestedLocalBookID,
-                isShowingOverlay: $showsLocalShelfOverlay,
-                selectedShelf: selectedShelf,
-                customGroups: customGroups,
-                hiddenBookID: hiddenLocalHeroBookID,
-                pinnedBookIDs: $pinnedBookIDs,
-                onToast: onToast,
-                onCreateGroupAndMove: onCreateGroupAndMoveLocal,
-                selectedBookIDs: selectedLocalBookIDs,
-                canChangeSelection: !isApplyingBookSelection,
-                onBeginSelection: { id in
-                    selectedLocalBookIDs = [id]
-                    isEditing = true
-                },
-                onSelectBook: { id in Self.toggleSelection(id, in: &selectedLocalBookIDs) },
-                onRemoveBook: removeLocalBook
-            )
-        }
-    }
-
     var body: some View {
         let appearance = ShelfCoverAppearanceKind.active
         Group {
@@ -244,6 +216,34 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             pinnedBookIDs = BookshelfPinStore.toggle(item.bookID, in: pinnedBookIDs)
         }
         UserDefaults.standard.set(pinnedBookIDs, forKey: BookshelfPinStore.key)
+    }
+
+    @ViewBuilder
+    private var localShelfSection: some View {
+        if !filteredLocalBooks.isEmpty || (selectedShelf == .primary && localLibrary.isImporting) {
+            LocalBookshelfSection(
+                library: localLibrary,
+                isEditing: isEditing,
+                displayMode: displayMode,
+                viewportWidth: viewportWidth,
+                requestedOpenBookID: $requestedLocalBookID,
+                isShowingOverlay: $showsLocalShelfOverlay,
+                selectedShelf: selectedShelf,
+                customGroups: customGroups,
+                hiddenBookID: hiddenLocalHeroBookID,
+                pinnedBookIDs: $pinnedBookIDs,
+                onToast: onToast,
+                onCreateGroupAndMove: onCreateGroupAndMoveLocal,
+                selectedBookIDs: selectedLocalBookIDs,
+                canChangeSelection: !isApplyingBookSelection,
+                onBeginSelection: { id in
+                    selectedLocalBookIDs = [id]
+                    isEditing = true
+                },
+                onSelectBook: { id in Self.toggleSelection(id, in: &selectedLocalBookIDs) },
+                onRemoveBook: removeLocalBook
+            )
+        }
     }
 
     var body: some View {
