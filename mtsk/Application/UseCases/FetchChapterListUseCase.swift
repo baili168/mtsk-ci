@@ -224,7 +224,7 @@ struct FetchChapterListUseCase {
                 return prefix
             }
         }
-        try await readerOpeningCatalogResult(sourceID: sourceID, chapterListURL: chapterListURL,
+        return try await readerOpeningCatalogResult(sourceID: sourceID, chapterListURL: chapterListURL,
             bookContext: bookContext, chapterURL: chapterURL, chapterIndex: chapterIndex,
             followingCount: followingCount).0
     }
