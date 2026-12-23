@@ -585,7 +585,7 @@ extension SQLiteSourceRepository: SourceImportCommitting {
                 return .skipped
             }
             let nativeKey = isNativeXBS ? preferredAlias : ""
-            if case .addMissing = subscription, let existing = identity.existing {
+            if let subscription, case .addMissing = subscription, let existing = identity.existing {
                 // The source already exists locally but is not yet a member of
                 // this feed. Attach the existing identity without touching its
                 // local rules or credentials.

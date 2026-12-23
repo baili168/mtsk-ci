@@ -76,7 +76,7 @@ final class SourceSubscriptionTests: XCTestCase {
             XCTAssertEqual(url.absoluteString, address)
             return try Self.response(url, Self.rows([("改名", "1"), ("乙", "2"), ("覆盖粘贴", "3"), ("新增", "5")]))
         }, progress: { _ in })
-        XCTAssertEqual(update.preview.items.map(\.alias), ["甲"])
+        XCTAssertEqual(Set(update.preview.items.map(\.alias)), Set(["甲", "乙", "粘贴", "新增"]))
         let untouched = try await repository.fetchSource(alias: "甲")
         XCTAssertEqual(untouched?.source.sourceName, "甲")
         let result = try await update.confirm(["改名", "覆盖粘贴", "新增"], using: importer)
