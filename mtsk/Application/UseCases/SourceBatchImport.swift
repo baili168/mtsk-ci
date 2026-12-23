@@ -24,6 +24,7 @@ struct SourceBatchImport {
     private var documents: [Document] = []
     private(set) var warnings: [String] = []
     private(set) var preview = SourceImportPreview(items: [])
+    private(set) var candidateSources: [String: Set<String>] = [:]
     private(set) var subscriptionFailure = "未识别到有效的书源文件，请检查更新地址。"
 
     /// Split on Character, not CharacterSet: CRLF is one newline. Keep empty lines for numbering.
@@ -49,9 +50,11 @@ struct SourceBatchImport {
     @MainActor
     static func prepare(_ input: String, using importer: ImportSourcesUseCase, scanned: Set<String> = [],
                         subscribeAll: Bool = false,
+                        existingSubscriptionOwners: [String: String] = [:],
                         download: Download, progress: (String) -> Void) async throws -> Self {
         let inputs = try await links(in: input, scanned: scanned, subscribeAll: subscribeAll)
-        return try await prepareLinks(inputs, using: importer, download: download, progress: progress)
+        return try await prepareLinks(inputs, using: importer, existingSubscriptionOwners: existingSubscriptionOwners,
+                                      download: download, progress: progress)
     }
 
     @MainActor
@@ -66,8 +69,10 @@ struct SourceBatchImport {
 
     @MainActor
     private static func prepareLinks(_ inputs: [Input], using importer: ImportSourcesUseCase,
+                                     existingSubscriptionOwners: [String: String] = [:],
                                      download: Download, progress: (String) -> Void) async throws -> Self {
-        return try await prepare(inputs: inputs, using: importer, progress: progress) { url in
+        return try await prepare(inputs: inputs, using: importer, existingSubscriptionOwners: existingSubscriptionOwners,
+                                 progress: progress) { url in
             let (data, response): (Data, URLResponse)
             do { (data, response) = try await download(url) }
             catch is CancellationError { throw CancellationError() }
@@ -93,10 +98,12 @@ struct SourceBatchImport {
     /// document never invalidates earlier previews. Nothing writes to the DB in this phase.
     @MainActor
     private static func prepare(inputs: [Input], using importer: ImportSourcesUseCase,
+                                existingSubscriptionOwners: [String: String] = [:],
                                 progress: (String) -> Void, load: ReadFile) async throws -> Self {
         var batch = Self()
         var items: [SourceImportPreview.Item] = []
         var skipped: [SourceImportPreview.Skipped] = []
+        var claimedBy: [String: String] = [:]
         for (index, input) in inputs.enumerated() {
             try Task.checkCancellation()
             guard let url = input.url else {
@@ -134,6 +141,26 @@ struct SourceBatchImport {
                     preview = SourceImportPreview(items: owned, skipped: preview.skipped)
                 } else {
                     preview = try await importer.previewImport(decodedJSON: json)
+                }
+                if let address = input.subscription?.address {
+                    for item in preview.items {
+                        candidateSources[item.alias, default: []].insert(address)
+                    }
+                }
+                if input.subscription != nil {
+                    var accepted: [SourceImportPreview.Item] = []
+                    for item in preview.items {
+                        let owner = existingSubscriptionOwners[item.alias] ?? claimedBy[item.alias]
+                        if let owner {
+                            batch.warnings.append(
+                                "\(input.label)：\(item.sourceName) 已由 \(owner) 订阅管理，已跳过。"
+                            )
+                        } else {
+                            claimedBy[item.alias] = input.label
+                            accepted.append(item)
+                        }
+                    }
+                    preview = SourceImportPreview(items: accepted, skipped: preview.skipped)
                 }
                 if preview.replacementRules != nil && inputs.count > 1 {
                     batch.warnings.append("\(input.label)：包含替换规则，请单独导入。")

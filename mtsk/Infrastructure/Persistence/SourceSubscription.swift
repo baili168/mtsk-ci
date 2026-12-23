@@ -131,6 +131,52 @@ enum SourceSubscriptionImport: Sendable {
     }
 }
 
+/// Lightweight, non-authoritative index of subscriptions that have referenced a
+/// source. The single binding in `source_subscriptions` remains the active
+/// update source; this index powers the “available sources” badge and picker.
+enum SourceSubscriptionCandidateStore {
+    private static let key = "source.subscription.candidates.v1"
+
+    static func load() -> [String: [String]] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    static func record(alias: String, address: String) {
+        var values = load()
+        var addresses = values[alias] ?? []
+        if !addresses.contains(address) {
+            addresses.append(address)
+            values[alias] = addresses
+            if let data = try? JSONEncoder().encode(values) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+
+    static func remove(address: String) {
+        var values = load()
+        for alias in values.keys {
+            values[alias]?.removeAll { $0 == address }
+            if values[alias]?.isEmpty == true { values.removeValue(forKey: alias) }
+        }
+        if let data = try? JSONEncoder().encode(values) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    static func addresses(for alias: String) -> [String] {
+        load()[alias] ?? []
+    }
+
+    static func counts() -> [String: Int] {
+        load().mapValues(\.count)
+    }
+}
+
 extension Database {
     /// Invoked inside the same immediate transaction as the first read/write.
     /// Build 34's flat links have no persistent file ID. Keep them separate;

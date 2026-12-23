@@ -778,10 +778,23 @@ final class SourceLibraryViewModel: ObservableObject {
 
     func importFromURL(_ urlString: String, scanned: Set<String> = [], subscribeAll: Bool = false,
                        download: SourceBatchImport.Download) async {
+        let owners = await subscriptionOwnerMap()
         await prepareBatch { progress in
             try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, scanned: scanned,
-                                                subscribeAll: subscribeAll, download: download, progress: progress)
+                                                subscribeAll: subscribeAll, existingSubscriptionOwners: owners,
+                                                download: download, progress: progress)
         }
+    }
+
+    private func subscriptionOwnerMap() async -> [String: String] {
+        let feeds = (try? await subscriptions()) ?? subscriptionFeeds
+        var owners: [String: String] = [:]
+        for feed in feeds {
+            for alias in feed.members.keys {
+                owners[alias] = feed.displayTitle
+            }
+        }
+        return owners
     }
 
     func subscriptions() async throws -> [SourceSubscription] {
