@@ -320,7 +320,8 @@ private final class ReaderProgressSaveGate: @unchecked Sendable {
     }
 }
 
-private struct ReaderProgressSaveSnapshot: Sendable {    let bookID: String
+private struct ReaderProgressSaveSnapshot: Sendable {
+    let bookID: String
     let bookTitle: String
     let bookAuthor: String?
     let bookCoverURL: String?
@@ -1608,8 +1609,10 @@ final class ReaderStore: ObservableObject {
 
     func flushPendingProgressSave() async {
         let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
-        debouncedProgressSaveTask?.cancel()
+        let pendingSave = debouncedProgressSaveTask
+        pendingSave?.cancel()
         debouncedProgressSaveTask = nil
+        await pendingSave?.value
         await persist(snapshot: snapshot)
     }
 
@@ -1631,7 +1634,43 @@ final class ReaderStore: ObservableObject {
         update: ReaderProgressUpdate,
         notifyBookshelfWhenSaved: Bool = false
     ) {
-        guard sourceID == currentChapter.sourceID, content != nil else { return }
+        let expectedGeneration = navigationGeneration
+        let expectedBookID = bookID
+        Task { [self] in
+            let saved = await self.flushProgressSave(
+                chapterID: chapterID,
+                chapterURL: chapterURL,
+                chapterTitle: chapterTitle,
+                chapterIndex: chapterIndex,
+                sourceID: sourceID,
+                expectedGeneration: expectedGeneration,
+                update: update
+            )
+            // 书架只在启动、下拉和少数事件时重载，读完退回书架看到的还是旧进度；
+            // 退出阅读页时进度落盘后通知一次（不在每次翻页保存时通知，避免打扰其他监听者）。
+            if saved && notifyBookshelfWhenSaved && self.bookID == expectedBookID {
+                NotificationCenter.default.post(name: .bookshelfDidChange, object: expectedBookID)
+            }
+        }
+    }
+
+    /// Cancels the debounce and drains any save it already started before
+    /// persisting the explicitly captured visible-page context.
+    @discardableResult
+    func flushProgressSave(
+        chapterID: String,
+        chapterURL: String,
+        chapterTitle: String,
+        chapterIndex: Int,
+        sourceID: String,
+        expectedGeneration: UInt64,
+        update: ReaderProgressUpdate
+    ) async -> Bool {
+        guard expectedGeneration == navigationGeneration,
+              sourceID == currentChapter.sourceID, content != nil,
+              chapterID == currentChapter.id || chapters.contains(where: {
+                  $0.id == chapterID && $0.url == chapterURL && $0.sourceID == sourceID
+              }) else { return false }
         let clampedUpdate = clampedProgressUpdate(update)
         lastProgressUpdate = clampedUpdate
         lastSavedOffset = Double(clampedUpdate.pageIndex)
@@ -1645,16 +1684,11 @@ final class ReaderStore: ObservableObject {
             update: clampedUpdate
         )
         visibleProgress = snapshot
-        debouncedProgressSaveTask?.cancel()
+        let pendingSave = debouncedProgressSaveTask
+        pendingSave?.cancel()
         debouncedProgressSaveTask = nil
-        Task { [self] in
-            let saved = await self.persist(snapshot: snapshot)
-            // 书架只在启动、下拉和少数事件时重载，读完退回书架看到的还是旧进度；
-            // 退出阅读页时进度落盘后通知一次（不在每次翻页保存时通知，避免打扰其他监听者）。
-            if saved && notifyBookshelfWhenSaved && self.bookID == snapshot.bookID {
-                NotificationCenter.default.post(name: .bookshelfDidChange, object: snapshot.bookID)
-            }
-        }
+        await pendingSave?.value
+        return await persist(snapshot: snapshot)
     }
 
     private func clampedProgressUpdate(_ update: ReaderProgressUpdate) -> ReaderProgressUpdate {

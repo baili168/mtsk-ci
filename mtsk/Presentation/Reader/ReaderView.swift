@@ -946,8 +946,11 @@ private struct ReaderScreen: View {
             speechFollowTargetChapterIndex = nil
             updateSourceToastScope(nil)
             // PR-D：全局听书不再随页面消失停止；终止权只属于用户主动关闭/播完/数据失效
-            flushVisibleProgressInBackground(reason: "disappear", notifyBookshelf: true)
-            viewModel.stopAutoSave()
+            let progressFlushTask = flushVisibleProgressInBackground(reason: "disappear", notifyBookshelf: true)
+            Task { @MainActor in
+                await progressFlushTask.value
+                viewModel.stopAutoSave()
+            }
             #if canImport(UIKit)
             restoreOriginalBrightness()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -4656,17 +4659,49 @@ private struct ReaderScreen: View {
         currentVisibleChapterContext.chapterTitle
     }
 
-    private func flushVisibleProgressInBackground(reason: String, notifyBookshelf: Bool = false) {
+    @discardableResult
+    private func flushVisibleProgressInBackground(reason: String, notifyBookshelf: Bool = false) -> Task<Void, Never> {
+        progressCommitTask?.cancel()
+        progressCommitTask = nil
         let context = currentVisibleChapterContext
+        let update = currentProgressUpdate()
+        let contextBookID = viewModel.bookID
+        let contextGeneration = viewModel.currentGeneration
+        let page = currentPage
+        let pageCount = max(totalPages, 1)
+        logReaderEvent("\(reason) flushVisibleProgress chapterIndex=\(context.chapterIndex) page=\(page + 1)/\(pageCount)")
+        return Task { @MainActor in
+            let saved = await viewModel.flushProgressSave(
+                chapterID: context.chapterID,
+                chapterURL: context.chapterURL,
+                chapterTitle: context.chapterTitle,
+                chapterIndex: context.chapterIndex,
+                sourceID: context.sourceID,
+                expectedGeneration: contextGeneration,
+                update: update
+            )
+            if saved && notifyBookshelf && viewModel.bookID == contextBookID {
+                NotificationCenter.default.post(name: .bookshelfDidChange, object: contextBookID)
+            }
+        }
+    }
+
+    @discardableResult
+    private func flushVisibleProgressAndWait(reason: String) async -> Bool {
+        progressCommitTask?.cancel()
+        progressCommitTask = nil
+        let context = currentVisibleChapterContext
+        let update = currentProgressUpdate()
+        let expectedGeneration = viewModel.currentGeneration
         logReaderEvent("\(reason) flushVisibleProgress chapterIndex=\(context.chapterIndex) page=\(currentPage + 1)/\(max(totalPages, 1))")
-        viewModel.flushProgressSaveInBackground(
+        return await viewModel.flushProgressSave(
             chapterID: context.chapterID,
             chapterURL: context.chapterURL,
             chapterTitle: context.chapterTitle,
             chapterIndex: context.chapterIndex,
             sourceID: context.sourceID,
-            update: currentProgressUpdate(),
-            notifyBookshelfWhenSaved: notifyBookshelf
+            expectedGeneration: expectedGeneration,
+            update: update
         )
     }
 
@@ -6061,7 +6096,7 @@ private struct ReaderScreen: View {
         let previousPageLocation = currentPageLocation
         let previousPageLocationChapterID = currentPageLocationChapterID
         let previousVisiblePageText = currentVisiblePageText
-        flushVisibleProgressInBackground(reason: "switchChapterBefore")
+        _ = await flushVisibleProgressAndWait(reason: "switchChapterBefore")
 
         let previousPendingJump = pendingJumpToLastPage
         pendingJumpToLastPage = jumpToLastInTarget
