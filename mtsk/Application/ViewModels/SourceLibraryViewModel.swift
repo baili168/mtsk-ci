@@ -1115,7 +1115,8 @@ final class SourceLibraryViewModel: ObservableObject {
                     if result.updated == 0 { failed += updateSelections.count }
                 }
                 if !newSelections.isEmpty {
-                    let report = try await group.batch.confirm(newSelections, using: importSourcesUseCase)
+                    let additionBatch = try group.batch.additions(forRefresh: group.feed)
+                    let report = try await additionBatch.confirm(newSelections, using: importSourcesUseCase)
                     imported += report.importedCount
                     failed += report.failedCount
                 }

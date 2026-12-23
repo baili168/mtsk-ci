@@ -258,6 +258,22 @@ struct SourceBatchImport {
         return result
     }
 
+    /// Build an addition-only batch from a full refresh preview. The refresh
+    /// document is retained for review, but new rows must commit through the
+    /// addMissing path because `.refresh` rejects identities outside the feed.
+    func additions(forRefresh feed: SourceSubscription) throws -> Self {
+        guard documents.count == 1, let input = documents.first,
+              preview.replacementRules == nil else { throw ReaderError.invalidSource(subscriptionFailure) }
+        let newItems = preview.items.filter { $0.status == .new && feed.members[$0.alias] == nil }
+        guard !newItems.isEmpty else { throw ReaderError.invalidSource("当前没有可新增的书源。") }
+        let keys = Set(newItems.map(\.selectionAlias))
+        var result = Self()
+        result.preview = SourceImportPreview(items: newItems, skipped: preview.skipped)
+        result.documents = [Document(label: input.label, json: input.json, inputAddress: input.inputAddress,
+            subscription: .addMissing(feed), aliases: input.aliases.filter { keys.contains($0.key) })]
+        return result
+    }
+
     var additionsTarget: SourceSubscription? {
         guard documents.count == 1, case .addMissing(let feed) = documents[0].subscription else { return nil }
         return feed
