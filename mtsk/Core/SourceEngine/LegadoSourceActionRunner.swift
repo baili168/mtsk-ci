@@ -1250,7 +1250,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                             maxPages: maxPages,
                             depth: 1,
                             tocInvocationID: tocInvocationID,
-                            progressBase: publishesStablePrefix ? chapters : nil
+                            progressBase: publishesStablePrefix ? chapters : nil,
+                            publish: publish
                         )
                         chapters.append(contentsOf: expansion.chapters)
                         if let expandedFinalURL = expansion.finalResponseURL {
@@ -3565,7 +3566,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         maxPages: Int,
         depth: Int,
         tocInvocationID: String,
-        progressBase: [ChapterItem]? = nil
+        progressBase: [ChapterItem]? = nil,
+        publish: ReaderCatalogSessionStore.Publish?
     ) async throws -> ChapterListVolumeExpansion {
         guard depth <= 3 else {
             return ChapterListVolumeExpansion(
@@ -3685,7 +3687,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                     let prefix = LegadoChapterListOrderPipeline.finalizeChapters(
                         progressBase + chapters, listRule: rule.chapterList,
                         reverseToc: Self.isReverseToc(runtimeContext.runtimeParams.book))
-                    await Self.catalogProgress?(prefix)
+                    await publish?(prefix)
                     lastPrefixPublish = ProcessInfo.processInfo.systemUptime
                     await Task.yield()
                 }
@@ -3709,7 +3711,8 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                         maxPages: maxPages,
                         depth: depth + 1,
                         tocInvocationID: tocInvocationID,
-                        progressBase: progressBase.map { $0 + chapters }
+                        progressBase: progressBase.map { $0 + chapters },
+                        publish: publish
                     )
                     chapters.append(contentsOf: nested.chapters)
                     finalResponseURL = nested.finalResponseURL ?? finalResponseURL
