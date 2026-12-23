@@ -63,7 +63,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
     let rejections: SourceLoginRejectionStore
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
-        try await observing(source) {
+        try await observingReport(source) {
             try await base.runSearch(source: source, keyword: keyword, page: page)
         }
     }
@@ -77,7 +77,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         actionOverride: NormalizedSourceAction?,
         pageIndex: Int
     ) async throws -> ([SearchBookItem], SourceRunReport) {
-        let result = try await observing(source) {
+        try await observingReport(source) {
             try await base.runBookWorld(
                 source: source,
                 category: category,
@@ -88,10 +88,6 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
                 pageIndex: pageIndex
             )
         }
-        if SourceLoginRejection.isRejection(result.1) {
-            await rejections.markRejected(alias: source.alias)
-        }
-        return result
     }
 
     func runBookDetail(
@@ -99,7 +95,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         inputURL: String,
         book: [String: String]
     ) async throws -> (BookDetailModel, SourceRunReport) {
-        try await observing(source) {
+        try await observingReport(source) {
             try await base.runBookDetail(source: source, inputURL: inputURL, book: book)
         }
     }
@@ -110,7 +106,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         book: [String: String],
         runPreUpdateJs: Bool
     ) async throws -> ([ChapterItem], SourceRunReport) {
-        try await observing(source) {
+        try await observingReport(source) {
             try await base.runChapterList(source: source, inputURL: inputURL, book: book, runPreUpdateJs: runPreUpdateJs)
         }
     }
@@ -123,7 +119,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         chapterTitle: String?,
         book: [String: String]
     ) async throws -> (ChapterContentModel, SourceRunReport) {
-        try await observing(source) {
+        try await observingReport(source) {
             try await base.runChapterContent(
                 source: source,
                 inputURL: inputURL,
@@ -145,7 +141,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         book: [String: String],
         chapterVariables: [String: String]
     ) async throws -> (ChapterContentModel, SourceRunReport) {
-        try await observing(source) {
+        try await observingReport(source) {
             try await base.runChapterContent(
                 source: source,
                 inputURL: inputURL,
@@ -164,7 +160,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         title: String?,
         nextChapterURL: String?
     ) async throws -> ([LegadoChapterReviewItem], SourceRunReport) {
-        try await observing(source) {
+        try await observingReport(source) {
             try await base.runChapterReviews(source: source, chapterURL: chapterURL, title: title, nextChapterURL: nextChapterURL)
         }
     }
@@ -209,5 +205,18 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
             }
             throw error
         }
+    }
+
+    /// Observes completed user requests as well as thrown request failures.
+    /// Batch/update/internal work intentionally stays on `observing` only.
+    private func observingReport<Output>(
+        _ source: NormalizedBookSource,
+        _ body: () async throws -> (Output, SourceRunReport)
+    ) async throws -> (Output, SourceRunReport) {
+        let result = try await observing(source, body)
+        if SourceLoginRejection.isRejection(result.1) {
+            await rejections.markRejected(alias: source.alias)
+        }
+        return result
     }
 }
