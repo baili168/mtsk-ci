@@ -679,10 +679,8 @@ struct RootView: View {
         // 书源脚本提示的根宿主：登录弹窗关闭后，未显示完的提示（如“登录成功”）在这里继续显示。
         .sheet(isPresented: $showsDocumentImport, onDismiss: {
             // 等文件选择器完全收起再导航，避免书源预览与选择器竞争展示。
-            let urls = pickedDocuments
             pickedDocuments = []
             shelfImportScope = .all
-            for url in urls { handleOpenURL(url) }
             // The document picker can still be finishing its dismissal while
             // scenePhase is not active yet. Retry once after it settles.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -700,7 +698,12 @@ struct RootView: View {
                 allowsMultipleSelection: true,
                 onPick: { result in
                     switch result {
-                    case .success(let urls): pickedDocuments = urls
+                    case .success(let urls):
+                        pickedDocuments = []
+                        // Handle here, while the picker still owns its
+                        // security-scoped URLs; onDismiss can race with state
+                        // propagation for large EPUB files.
+                        for url in urls { handleOpenURL(normalizedLocalImportURL(url)) }
                     case .failure(let error): appState.showToast(String(localized: "文件选择失败：\(error.localizedDescription)"))
                     }
                     showsDocumentImport = false
@@ -1923,6 +1926,27 @@ struct RootView: View {
         }
     }
     #endif
+
+    /// Some providers hand back a copied EPUB URL without its filename
+    /// extension. Recover it from the resource content type before routing.
+    private func normalizedLocalImportURL(_ url: URL) -> URL {
+        let ext = url.pathExtension.lowercased()
+        if ["pdf", "epub", "txt"].contains(ext) { return url }
+        guard let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType,
+              let preferredExtension = contentType.preferredFilenameExtension else {
+            return url
+        }
+        let target = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-import-\(UUID().uuidString).\(preferredExtension)")
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            try FileManager.default.copyItem(at: url, to: target)
+            return target
+        } catch {
+            return url
+        }
+    }
 
     private func processExternalSourceFilesIfNeeded() {
         guard didCompleteBootstrap, externalSourceImportTask == nil, !externalSourceFiles.isEmpty,
