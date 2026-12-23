@@ -104,6 +104,7 @@ struct SourceBatchImport {
         var items: [SourceImportPreview.Item] = []
         var skipped: [SourceImportPreview.Skipped] = []
         var claimedBy: [String: String] = [:]
+        var candidateSources: [String: Set<String>] = [:]
         for (index, input) in inputs.enumerated() {
             try Task.checkCancellation()
             guard let url = input.url else {
@@ -212,6 +213,7 @@ struct SourceBatchImport {
         }
         try Task.checkCancellation()
         batch.preview = SourceImportPreview(items: items, skipped: skipped)
+        batch.candidateSources = candidateSources
         return batch
     }
 

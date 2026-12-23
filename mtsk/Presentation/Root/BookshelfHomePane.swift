@@ -231,7 +231,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 selectedShelf: selectedShelf,
                 customGroups: customGroups,
                 hiddenBookID: hiddenLocalHeroBookID,
-                pinnedBookIDs: $pinnedBookIDs,
                 onToast: onToast,
                 onCreateGroupAndMove: onCreateGroupAndMoveLocal,
                 selectedBookIDs: selectedLocalBookIDs,
@@ -241,7 +240,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                     isEditing = true
                 },
                 onSelectBook: { id in Self.toggleSelection(id, in: &selectedLocalBookIDs) },
-                onRemoveBook: removeLocalBook
+                onRemoveBook: removeLocalBook,
+                pinnedBookIDs: $pinnedBookIDs
             )
         }
     }
