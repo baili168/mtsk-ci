@@ -133,6 +133,17 @@ enum LocalBookArchive {
             let bookDirectory = staging.appendingPathComponent("books/\(book.id)", isDirectory: true)
             let original = bookDirectory.appendingPathComponent(originalName(book))
             guard FileManager.default.fileExists(atPath: original.path) else { result.failed.append(book.title); continue }
+            let digest: ICloudBackupPackage.Entry
+            do {
+                digest = try ICloudBackupPackage.digest(original, limit: Int64(LocalBook.maximumImportBytes))
+            } catch {
+                result.failed.append(book.title)
+                continue
+            }
+            guard digest.bytes > 0, digest.sha256 == book.id else {
+                result.failed.append(book.title)
+                continue
+            }
             do {
                 // 导入用文件名当缺省书名，扩展名决定格式。
                 let named = staging.appendingPathComponent("import-\(book.id).\(book.format.rawValue)")

@@ -40,6 +40,8 @@ struct LocalBook: Codable, Identifiable, Equatable, Sendable {
     var pendingArchiveRestore: Bool? = nil
     /// Custom bookshelf group ID; nil or missing in legacy libraries means the default shelf.
     var groupID: String? = nil
+    /// PDF page count is not represented by `chapters`; persist it for shelf/history progress.
+    var pdfPageCount: Int? = nil
 
     /// Whole-book progress (0…1): chapter index + in-chapter progress, divided
     /// by total chapters. Shelf and reader footer must use this one algorithm.
@@ -52,7 +54,7 @@ struct LocalBook: Codable, Identifiable, Equatable, Sendable {
 
     var storedWholeBookProgress: Double {
         if format == .pdf {
-            let pages = max(chapters.count, 0)
+            let pages = max(pdfPageCount ?? chapters.count, 0)
             guard pages > 1 else { return 0 }
             return min(max(Double(chapterIndex) / Double(pages - 1), 0), 1)
         }

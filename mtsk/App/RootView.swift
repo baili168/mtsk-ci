@@ -711,7 +711,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $showsChapterRuleImport) {
             if let chapterRuleURL {
-                LocalBookSettingsView(library: container.localBookLibrary, initialRuleURL: chapterRuleURL)
+                CompatibleNavigationRoot {
+                    LocalBookSettingsView(library: container.localBookLibrary, initialRuleURL: chapterRuleURL)
+                }
             }
         }
         .sheet(isPresented: $showsWiFiTransfer) {
@@ -1936,8 +1938,13 @@ struct RootView: View {
               let preferredExtension = contentType.preferredFilenameExtension else {
             return url
         }
-        let target = FileManager.default.temporaryDirectory
-            .appendingPathComponent("local-import-\(UUID().uuidString).\(preferredExtension)")
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-import-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let target = folder.appendingPathComponent(
+            (baseName.isEmpty ? "book" : baseName) + "." + preferredExtension
+        )
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {

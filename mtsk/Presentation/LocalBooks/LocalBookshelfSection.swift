@@ -26,7 +26,7 @@ struct LocalBookshelfSection: View {
     @State private var epubSpineLayout = EPUBPublicationParser.SpineLayout.unknown
     @State private var recognizingBook: LocalBook?
     @State private var preloadedPaging: (bookID: String, store: LocalBookPagingStore)?
-    @State private var pinnedBookIDs = BookshelfPinStore.load()
+    @Binding var pinnedBookIDs: [String]
     @State private var revealedSwipeID: String?
 
     private func open(_ book: LocalBook) {
@@ -346,7 +346,8 @@ struct LocalBookshelfSection: View {
 
     private func progressText(_ book: LocalBook) -> String {
         if book.format == .pdf {
-            let remaining = max(0, book.chapters.count - book.chapterIndex - 1)
+            let pages = book.pdfPageCount ?? book.chapters.count
+            let remaining = max(0, pages - book.chapterIndex - 1)
             return "读到第 \(book.chapterIndex + 1) 页 · PDF · 剩\(remaining)页"
         }
         let title = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : "继续阅读"

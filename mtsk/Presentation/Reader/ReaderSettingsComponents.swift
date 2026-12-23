@@ -175,7 +175,9 @@ struct ReaderQuickSettingsPanel: View {
                 .padding(.vertical, 14)
             }
 
-            ReaderSettingsDivider()
+            if showsThemeStrip {
+                ReaderSettingsDivider()
+            }
 
             ReaderSettingsModeRow(
                 onOpenPageSettings: onOpenPageSettings,

@@ -128,7 +128,8 @@ actor LocalBookLibraryWorker {
             }
             let metadata = pdf.documentAttributes ?? [:]
             book = LocalBook(id: id, title: (metadata[PDFDocumentAttribute.titleAttribute] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? title,
-                             author: metadata[PDFDocumentAttribute.authorAttribute] as? String ?? "", format: .pdf, chapters: [], navigation: [], coverPath: nil, importedAt: Date())
+                             author: metadata[PDFDocumentAttribute.authorAttribute] as? String ?? "", format: .pdf, chapters: [], navigation: [], coverPath: nil, importedAt: Date(),
+                             pdfPageCount: pdf.pageCount)
         case .epub:
             let resources = staging.appendingPathComponent("contents", isDirectory: true)
             try manager.createDirectory(at: resources, withIntermediateDirectories: true)
@@ -486,9 +487,16 @@ final class LocalBookLibrary: ObservableObject {
     }
 
     func rebuildAllTXTChapters(pattern: String, replacement: String = "") async throws -> Int {
-        let count = try await worker.rebuildAllTXTChapters(pattern: pattern, replacement: replacement)
-        books = try await worker.load()
-        return count
+        do {
+            let count = try await worker.rebuildAllTXTChapters(pattern: pattern, replacement: replacement)
+            books = try await worker.load()
+            return count
+        } catch {
+            // Earlier books in the batch may have been committed before a
+            // later one failed; reload so the shelf does not show stale paths.
+            books = (try? await worker.load()) ?? books
+            throw error
+        }
     }
     @discardableResult func remove(_ book: LocalBook) async -> Bool {
         do { books = try await worker.remove(id: book.id); return true }

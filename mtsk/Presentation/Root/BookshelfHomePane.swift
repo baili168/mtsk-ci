@@ -187,6 +187,10 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     }
 
     private func localHeroSubtitle(_ local: LocalBook) -> String {
+        if local.format == .pdf {
+            let pages = local.pdfPageCount ?? local.chapters.count
+            return "\(String(localized: "本地书籍")) · 剩\(max(0, pages - local.chapterIndex - 1))页"
+        }
         let title = local.chapters.indices.contains(local.chapterIndex)
             ? local.chapters[local.chapterIndex].title : String(localized: "本地书籍")
         let remaining = max(0, local.chapters.count - local.chapterIndex - 1)
@@ -241,6 +245,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                             selectedShelf: selectedShelf,
                             customGroups: customGroups,
                             hiddenBookID: mastheadLocalBook.flatMap { shouldShowLocalHero($0) ? $0.id : nil },
+                            pinnedBookIDs: $pinnedBookIDs,
                             onToast: onToast,
                             onCreateGroupAndMove: onCreateGroupAndMoveLocal,
                             selectedBookIDs: selectedLocalBookIDs,

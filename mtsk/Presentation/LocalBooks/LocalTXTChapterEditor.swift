@@ -178,6 +178,7 @@ struct LocalTXTChapterEditor: View {
 struct LocalBookSettingsView: View {
     @ObservedObject var library: LocalBookLibrary
     var initialRuleURL: URL? = nil
+    @Environment(\.dismiss) private var dismiss
     @State private var rules: [LocalTXTChapterRuleImport.Rule] = []
     @State private var defaultRule = LocalTXTChapterDefaults.current
     @State private var showingImporter = false
@@ -272,6 +273,11 @@ struct LocalBookSettingsView: View {
         .disabled(busy)
         .navigationTitle("本地书设置")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("完成") { dismiss() }
+            }
+        }
         .sheet(isPresented: $showingImporter) {
             LocalDocumentImportPicker(
                 allowedContentTypes: [.json, .plainText],

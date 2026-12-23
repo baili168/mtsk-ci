@@ -211,6 +211,19 @@ struct FetchChapterListUseCase {
         sourceID: String, chapterListURL: String, bookContext: [String: String],
         chapterURL: String? = nil, chapterIndex: Int? = nil, followingCount: Int = 1
     ) async throws -> [ChapterItem] {
+        // For the common first/chapter-near-start case, avoid paying for a full
+        // catalog parse before the reader can open.
+        let head = max(12, min(64, (chapterIndex ?? 0) + followingCount + 2))
+        if let prefix = try? await openingHead(
+            sourceID: sourceID, chapterListURL: chapterListURL,
+            bookContext: bookContext, limit: head
+        ), !prefix.isEmpty {
+            if let chapterURL, !chapterURL.isEmpty {
+                if prefix.contains(where: { $0.url == chapterURL }) { return prefix }
+            } else if (chapterIndex ?? 0) < prefix.count {
+                return prefix
+            }
+        }
         try await readerOpeningCatalogResult(sourceID: sourceID, chapterListURL: chapterListURL,
             bookContext: bookContext, chapterURL: chapterURL, chapterIndex: chapterIndex,
             followingCount: followingCount).0

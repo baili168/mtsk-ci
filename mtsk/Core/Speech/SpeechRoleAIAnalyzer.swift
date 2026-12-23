@@ -8,7 +8,7 @@ struct SpeechRoleAISettings: Codable, Equatable {
     var consentFingerprint: String?
     private var trimmedEndpoint: String { endpoint.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var usesOfficialGateway: Bool { useOfficialGateway ?? (trimmedEndpoint.isEmpty && trimmedModel.isEmpty) }
+    var usesOfficialGateway: Bool { useOfficialGateway ?? false }
     var isConfigured: Bool { usesOfficialGateway || url != nil }
     var fingerprint: String {
         if usesOfficialGateway {

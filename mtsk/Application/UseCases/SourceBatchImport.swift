@@ -311,15 +311,17 @@ struct SourceBatchImport {
     @MainActor
     func applyUpdate(for feed: SourceSubscription, using importer: ImportSourcesUseCase) async throws -> UpdateSummary {
         guard isUpdate(for: feed) else { throw ReaderError.invalidSource("订阅范围已变更，请重新检查。") }
-        let changes = Set(preview.items.filter { $0.status == .update }.map(\.selectionAlias))
+        let memberItems = preview.items.filter { feed.members[$0.alias] != nil }
+        let changes = Set(memberItems.filter { $0.status == .update }.map(\.selectionAlias))
         var result = UpdateSummary()
+        result.additions = preview.items.filter { $0.status == .new && feed.members[$0.alias] == nil }.count
         if !changes.isEmpty {
             let report = try await confirm(changes, using: importer)
             result.updated = report.updatedCount
             result.failed = report.failedCount
         }
-        result.unchanged = preview.items.count - result.failed - result.updated
-        result.failed += feed.members.count - preview.items.count
+        result.unchanged = max(0, memberItems.count - result.failed - result.updated)
+        result.failed += max(0, feed.members.count - memberItems.count)
         return result
     }
 

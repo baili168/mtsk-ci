@@ -2182,6 +2182,7 @@ final class MeViewModel: ObservableObject {
     }
 
     private func applyBackupSettings(_ settings: [BackupSettingRecord]) throws {
+        let savedReaderThemeIndex = settings.first(where: { $0.key == "reader.theme.index" }).flatMap { Int($0.value) }
         for item in settings {
             switch item.kind {
             case .string:
@@ -2208,7 +2209,10 @@ final class MeViewModel: ObservableObject {
         }
         if let themeID = userDefaults.string(forKey: AppSkinStore.themeDefaultsKey) {
             try? skinStore?.apply(themeID: themeID)
-        } else if (13...19).contains(userDefaults.integer(forKey: "reader.theme.index")) {
+            if let savedReaderThemeIndex {
+                userDefaults.set(savedReaderThemeIndex, forKey: "reader.theme.index")
+            }
+        } else if let savedReaderThemeIndex, (13...19).contains(savedReaderThemeIndex) {
             // Older full backups did not contain app.theme. The dengxia paper
             // indexes (13...19) are a safe fallback for that legacy format.
             try? skinStore?.apply(themeID: AppTheme.dengxiaID)
