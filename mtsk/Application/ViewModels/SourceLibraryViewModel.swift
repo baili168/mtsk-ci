@@ -717,8 +717,10 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    func importFromURL(_ urlString: String, scanned: Set<String> = [], subscribeAll: Bool = false) async {
-        await importFromURL(urlString, scanned: scanned, subscribeAll: subscribeAll, download: subscriptionDownload)
+    func importFromURL(_ urlString: String, scanned: Set<String> = [], subscribeAll: Bool = false,
+                       allowingExistingOwnerFeedID: UUID? = nil) async {
+        await importFromURL(urlString, scanned: scanned, subscribeAll: subscribeAll,
+                            allowingExistingOwnerFeedID: allowingExistingOwnerFeedID, download: subscriptionDownload)
     }
 
     private static let downloadImport: SourceBatchImport.Download = { url in
@@ -778,8 +780,9 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     func importFromURL(_ urlString: String, scanned: Set<String> = [], subscribeAll: Bool = false,
+                       allowingExistingOwnerFeedID: UUID? = nil,
                        download: SourceBatchImport.Download) async {
-        let owners = await subscriptionOwnerMap()
+        let owners = await subscriptionOwnerMap(excludingFeedID: allowingExistingOwnerFeedID)
         await prepareBatch { progress in
             try await SourceBatchImport.prepare(urlString, using: importSourcesUseCase, scanned: scanned,
                                                 subscribeAll: subscribeAll, existingSubscriptionOwners: owners,
@@ -787,10 +790,11 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    private func subscriptionOwnerMap() async -> [String: String] {
+    private func subscriptionOwnerMap(excludingFeedID: UUID? = nil) async -> [String: String] {
         let feeds = (try? await subscriptions()) ?? subscriptionFeeds
         var owners: [String: String] = [:]
         for feed in feeds {
+            guard feed.feedID != excludingFeedID else { continue }
             for alias in feed.members.keys {
                 owners[alias] = feed.displayTitle
             }

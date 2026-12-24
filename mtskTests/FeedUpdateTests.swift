@@ -215,6 +215,30 @@ final class FeedUpdateTests: XCTestCase {
         XCTAssertEqual(vm.sources, initial)
     }
 
+    @MainActor func testReboundFeedPreviewIncludesExistingRowsAndNewRows() async throws {
+        let fixture = Fixture()
+        let vm = model(fixture)
+        await vm.importFromURL(address, subscribeAll: true)
+        await vm.confirmImportPreview(selectedAliases: ["甲", "乙"])
+        let original = try XCTUnwrap(vm.subscriptionFeeds.first)
+        fixture.rows = [("新版甲", "a"), ("乙", "b"), ("丙", "c")]
+        let members = try await vm.previewSubscriptionBinding(address: replacement, aliases: Set(original.members.keys))
+        try await vm.bindSubscription(original, address: replacement, members: members)
+
+        await vm.importFromURL(replacement, subscribeAll: true, allowingExistingOwnerFeedID: original.feedID)
+        let preview = try XCTUnwrap(vm.importPreview)
+        XCTAssertEqual(preview.items.count, 3)
+        XCTAssertEqual(Set(preview.items.filter { $0.status == .update }.map(\.sourceName)), ["新版甲"])
+        XCTAssertEqual(Set(preview.items.filter { $0.status == .unchanged }.map(\.sourceName)), ["乙"])
+        XCTAssertEqual(Set(preview.items.filter { $0.status == .new }.map(\.sourceName)), ["丙"])
+
+        await vm.confirmImportPreview(selectedAliases: Set(preview.items.map(\.selectionAlias)))
+        let rebound = try XCTUnwrap(vm.subscriptionFeeds.first)
+        XCTAssertEqual(rebound.address, replacement)
+        XCTAssertEqual(Set(rebound.members.keys), ["甲", "乙", "丙"])
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "乙", "丙"])
+    }
+
     @MainActor func testImportRequiresConsentAndFailureDoesNotExposeLink() async throws {
         let fixture = Fixture()
         let vm = model(fixture)

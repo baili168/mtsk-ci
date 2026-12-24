@@ -23,6 +23,7 @@ struct SiteManagerReplicaView: View {
     @State private var showingSubscriptions = false
     @State private var subscriptionAddressFeed: SourceSubscription?
     @State private var pendingSubscriptionReviewAddress: String?
+    @State private var pendingSubscriptionReviewFeedID: UUID?
     @State private var subscriptionDeleteTarget: SourceSubscription?
     @State private var subscriptionRenameTarget: SourceSubscription?
     @State private var subscriptionRenameDraft = ""
@@ -104,13 +105,22 @@ struct SiteManagerReplicaView: View {
             .sheet(item: $subscriptionAddressFeed, onDismiss: {
                 guard let address = pendingSubscriptionReviewAddress else { return }
                 pendingSubscriptionReviewAddress = nil
+                let feedID = pendingSubscriptionReviewFeedID
+                pendingSubscriptionReviewFeedID = nil
                 Task { @MainActor in
                     await Task.yield()
-                    await viewModel.importFromURL(address, subscribeAll: true)
+                    await viewModel.importFromURL(address, subscribeAll: true,
+                                                  allowingExistingOwnerFeedID: feedID)
                 }
             }) { feed in
                 SourceFeedAddressSheet(library: viewModel, feed: feed) { address in
                     pendingSubscriptionReviewAddress = address
+                    // Rebinding to an already-known direct file can move the
+                    // members to that file's feed ID. Capture the post-bind
+                    // owner so the preview exception remains feed-scoped.
+                    pendingSubscriptionReviewFeedID = viewModel.subscriptionFeeds.first {
+                        $0.address == address && Set($0.members.keys) == Set(feed.members.keys)
+                    }?.feedID ?? feed.feedID
                     subscriptionAddressFeed = nil
                 }
             }
