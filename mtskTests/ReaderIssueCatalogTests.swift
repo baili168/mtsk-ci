@@ -8,7 +8,9 @@ final class ReaderIssueCatalogTests: XCTestCase {
     }
 
     private func reader(seed: [ChapterItem], loader: @escaping ReaderChapterListLoader,
-                        resultLoader: ReaderChapterListResultLoader? = nil) async throws
+                        resultLoader: ReaderChapterListResultLoader? = nil,
+                        contentRunner: DeniedRunner = DeniedRunner(),
+                        expectBlockingIssue: Bool = true) async throws
         -> (ReaderStore, DeniedRunner, SQLiteProgressRepository) {
         let name = "catalog-issue-\(UUID()).sqlite"
         let root = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
@@ -20,7 +22,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
         let sources = SQLiteSourceRepository(database: db)
         let progress = SQLiteProgressRepository(database: db)
         let cache = SQLiteCacheRepository(database: db)
-        let runner = DeniedRunner()
+        let runner = contentRunner
         let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
             repository: sources, logger: AppLogger(), xbsDecoder: XBSDecoder())
         let report = try await importer.execute(rawJSON: #"{"bookSourceName":"catalog-offline","bookSourceUrl":"https://fixture.invalid"}"#)
@@ -38,11 +40,15 @@ final class ReaderIssueCatalogTests: XCTestCase {
             saveReadingProgressUseCase: SaveReadingProgressUseCase(progressRepository: progress, coverStore: CoverStore()),
             progressRepository: progress, restoreSavedProgress: false, commitPreparedSourceSwitchUseCase: NoSwitch())
         await store.load()
-        XCTAssertNil(store.content)
-        XCTAssertTrue(store.hasBlockingIssue)
-        XCTAssertTrue(store.issue?.actions.contains(.openLogin) == true)
-        XCTAssertTrue(store.issue?.actions.contains(.openCatalog) == true)
-        XCTAssertTrue(store.issue?.actions.contains(.reloadCatalog) == true)
+        if expectBlockingIssue {
+            XCTAssertNil(store.content)
+            XCTAssertTrue(store.hasBlockingIssue)
+            XCTAssertTrue(store.issue?.actions.contains(.openLogin) == true)
+            XCTAssertTrue(store.issue?.actions.contains(.openCatalog) == true)
+            XCTAssertTrue(store.issue?.actions.contains(.reloadCatalog) == true)
+        } else {
+            XCTAssertNotNil(store.content)
+        }
         return (store, runner, progress)
     }
 
@@ -166,7 +172,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
                 return ReaderChapterListLoadResult(chapters: expanded, report: SourceRunReport(
                     sourceID: "catalog-offline", sourceName: "catalog-offline", actionID: "chapterList",
                     success: true, runtimeEngine: "test", requestURL: nil, message: "complete", elapsedMs: 1))
-            })
+            }, contentRunner: DeniedRunner(denyContent: false), expectBlockingIssue: false)
         let browsed = await store.browseCatalog(forceRefresh: false)
         XCTAssertTrue(browsed)
         XCTAssertEqual(store.catalogState, .truncated)
@@ -245,8 +251,21 @@ private struct NoSwitch: CommitPreparedSourceSwitchUseCaseProtocol {
 
 private actor DeniedRunner: SourceActionRunning {
     private(set) var calls: [String] = []
+    private let denyContent: Bool
+
+    init(denyContent: Bool = true) {
+        self.denyContent = denyContent
+    }
+
     func runChapterContent(source: NormalizedBookSource, inputURL: String, maxPageCount: Int, nextChapterURL: String?, chapterTitle: String?, book: [String: String]) async throws -> (ChapterContentModel, SourceRunReport) {
         calls.append(inputURL)
+        if !denyContent {
+            let text = "这是目录重定位测试使用的章节正文。为了保证正文可读性判断通过，内容需要足够长，并且包含正常的句子。这里继续补充测试文字，用于验证尾端继续加载时当前章节会按照身份重新定位而不是沿用旧索引。测试正文再增加一些普通段落，确保长度稳定超过阅读器可读阈值，并覆盖目录追加后的章节身份重定位与正文加载路径。"
+            return (ChapterContentModel(sourceID: source.id, title: chapterTitle, rawContent: text,
+                cleanContent: text, nextPageUrl: nil, finalURL: inputURL), SourceRunReport(sourceID: source.id,
+                sourceName: source.sourceName, actionID: "chapterContent", success: true,
+                runtimeEngine: "fixture", requestURL: inputURL, message: nil, elapsedMs: 1))
+        }
         throw ReaderError.sourceAccessDenied(SourceAccessFailure(kind: .authentication, statusCode: 401, message: "需要阅读令牌"))
     }
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) { throw ReaderError.invalidRequestInfo }

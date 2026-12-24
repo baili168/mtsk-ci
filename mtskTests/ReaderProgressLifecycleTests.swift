@@ -112,7 +112,7 @@ private struct ProgressNoSwitch: CommitPreparedSourceSwitchUseCaseProtocol {
 
 private actor ProgressFixtureRunner: SourceActionRunning {
     func runChapterContent(source: NormalizedBookSource, inputURL: String, maxPageCount: Int, nextChapterURL: String?, chapterTitle: String?, book: [String: String]) async throws -> (ChapterContentModel, SourceRunReport) {
-        let text = "这是用于进度持久化测试的章节正文。"
+        let text = "这是用于进度持久化测试的章节正文。为了满足正文可读性判断，内容需要包含足够多的文字，确保生命周期保存测试能够真正进入阅读状态并验证最新一页是否落盘。这里继续补充测试正文内容，避免因为正文过短而被阅读器当成错误页。测试正文继续增加一些普通句子，让内容长度稳定超过阅读器的可读阈值，并覆盖最终页、章节切换和旧代次保存等关键路径。"
         return (ChapterContentModel(sourceID: source.id, title: chapterTitle, rawContent: text,
             cleanContent: text, nextPageUrl: nil, finalURL: inputURL), SourceRunReport(sourceID: source.id,
             sourceName: source.sourceName, actionID: "chapterContent", success: true, runtimeEngine: "fixture",

@@ -285,7 +285,8 @@ extension SQLiteCacheRepository {
             chapters: chapters,
             fetchedAt: Date(timeIntervalSince1970: row.double("fetched_at")),
             tocHtml: row.optionalString("toc_html"),
-            contextScope: row.optionalString("context_scope") ?? ""
+            contextScope: row.optionalString("context_scope") ?? "",
+            catalogState: ChapterCatalogState(rawValue: row.string("catalog_state")) ?? .complete
         )
     }
 
@@ -302,9 +303,9 @@ extension SQLiteCacheRepository {
             insert = SQLiteStatement(
                 """
                 INSERT OR REPLACE INTO chapter_list_cache (
-                    id, source_id, chapter_list_url, chapters_json, fetched_at, toc_html, context_scope
+                    id, source_id, chapter_list_url, chapters_json, fetched_at, toc_html, context_scope, catalog_state
                 )
-                SELECT ?, ?, ?, ?, ?, ?, ?
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?
                 WHERE EXISTS (SELECT 1 FROM sources WHERE raw_json = ?);
                 """,
                 bindings: [
@@ -315,6 +316,7 @@ extension SQLiteCacheRepository {
                     .double(entry.fetchedAt.timeIntervalSince1970),
                     entry.tocHtml.map(SQLiteValue.text) ?? .null,
                     .text(entry.contextScope),
+                    .text(entry.catalogState.rawValue),
                     .text(expecting)
                 ]
             )
@@ -322,8 +324,8 @@ extension SQLiteCacheRepository {
             insert = SQLiteStatement(
                 """
                 INSERT OR REPLACE INTO chapter_list_cache (
-                    id, source_id, chapter_list_url, chapters_json, fetched_at, toc_html, context_scope
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
+                    id, source_id, chapter_list_url, chapters_json, fetched_at, toc_html, context_scope, catalog_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 bindings: [
                     .text(normalizedID),
@@ -332,7 +334,8 @@ extension SQLiteCacheRepository {
                     .text(String(bytes: data, encoding: .utf8) ?? ""),
                     .double(entry.fetchedAt.timeIntervalSince1970),
                     entry.tocHtml.map(SQLiteValue.text) ?? .null,
-                    .text(entry.contextScope)
+                    .text(entry.contextScope),
+                    .text(entry.catalogState.rawValue)
                 ]
             )
         }

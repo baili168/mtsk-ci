@@ -62,6 +62,7 @@ actor Database {
     private static let readingDailyStatsMigrationID = "016_reading_daily_stats"
     /// 多书签：书签锚点、备注与上下文列。
     private static let bookmarkAnchorMigrationID = "017_bookmark_anchor"
+    private static let chapterCatalogStateMigrationID = "018_chapter_catalog_state"
 
     private let dbPointer: OpaquePointer?
     private let unavailableMessage: String?
@@ -682,6 +683,19 @@ actor Database {
                 try ensureColumnExists(dbPointer: dbPointer, table: "bookmarks", column: "note_text", definition: "TEXT")
                 try execute(
                     "INSERT INTO schema_migrations (id, applied_at) VALUES ('\(bookmarkAnchorMigrationID)', \(Date().timeIntervalSince1970));",
+                    dbPointer: dbPointer
+                )
+            }
+
+            if try migrationApplied(chapterCatalogStateMigrationID, dbPointer: dbPointer) == false {
+                try ensureColumnExists(
+                    dbPointer: dbPointer,
+                    table: "chapter_list_cache",
+                    column: "catalog_state",
+                    definition: "TEXT NOT NULL DEFAULT 'complete'"
+                )
+                try execute(
+                    "INSERT INTO schema_migrations (id, applied_at) VALUES ('\(chapterCatalogStateMigrationID)', \(Date().timeIntervalSince1970));",
                     dbPointer: dbPointer
                 )
             }
