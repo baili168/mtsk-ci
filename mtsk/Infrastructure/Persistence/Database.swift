@@ -94,6 +94,11 @@ actor Database {
                 guard journalMode.caseInsensitiveCompare("wal") == .orderedSame else {
                     throw ReaderError.storageFailure("sqlite WAL mode unavailable (actual journal_mode: \(journalMode))")
                 }
+                // Keep the busy handler active after switching journal mode;
+                // some SQLite builds reset connection-level handlers here.
+                guard sqlite3_busy_timeout(pointer, 5_000) == SQLITE_OK else {
+                    throw ReaderError.storageFailure("resetting sqlite busy timeout failed")
+                }
                 try Self.runMigrations(dbPointer: pointer)
                 try Self.repairLegacySourceMetadata(dbPointer: pointer)
                 try Self.repairLegacyVideoSourceTypes(dbPointer: pointer)

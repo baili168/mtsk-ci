@@ -11,7 +11,8 @@ final class ReaderIssueCatalogTests: XCTestCase {
                         resultLoader: ReaderChapterListResultLoader? = nil,
                         contentRunner: DeniedRunner = DeniedRunner(),
                         expectBlockingIssue: Bool = true,
-                        loadStore: Bool = true) async throws
+                        loadStore: Bool = true,
+                        initialCatalogNeedsRefresh: Bool = false) async throws
         -> (ReaderStore, DeniedRunner, SQLiteProgressRepository) {
         let name = "catalog-issue-\(UUID()).sqlite"
         let root = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
@@ -32,6 +33,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
             chapterListURL: "https://fixture.invalid/toc", chapter: chapters[1], chapters: seed,
             chapterListLoader: loader,
             chapterListResultLoader: resultLoader,
+            initialCatalogNeedsRefresh: initialCatalogNeedsRefresh,
             searchBooksUseCase: SearchBooksUseCase(environment: .current, sourceRepository: sources, runner: runner,
                 deduplicator: SearchResultDeduplicator()),
             fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: sources, runner: runner),
@@ -47,7 +49,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
             XCTAssertTrue(store.issue?.actions.contains(.openLogin) == true)
             XCTAssertTrue(store.issue?.actions.contains(.openCatalog) == true)
             XCTAssertTrue(store.issue?.actions.contains(.reloadCatalog) == true)
-        } else {
+        } else if loadStore {
             XCTAssertNotNil(store.content)
         }
         return (store, runner, progress)
@@ -173,7 +175,8 @@ final class ReaderIssueCatalogTests: XCTestCase {
                 return ReaderChapterListLoadResult(chapters: expanded, report: SourceRunReport(
                     sourceID: "catalog-offline", sourceName: "catalog-offline", actionID: "chapterList",
                     success: true, runtimeEngine: "test", requestURL: nil, message: "complete", elapsedMs: 1))
-            }, contentRunner: DeniedRunner(denyContent: false), expectBlockingIssue: false, loadStore: false)
+            }, contentRunner: DeniedRunner(denyContent: false), expectBlockingIssue: false,
+            loadStore: false, initialCatalogNeedsRefresh: true)
         let browsed = await store.browseCatalog(forceRefresh: false)
         XCTAssertTrue(browsed)
         XCTAssertEqual(store.catalogState, .truncated)
