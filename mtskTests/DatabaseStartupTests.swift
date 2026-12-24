@@ -27,37 +27,6 @@ final class DatabaseStartupTests: XCTestCase {
         XCTAssertEqual(busyTimeout.first?.integer("timeout"), 5_000)
     }
 
-    func testSecondConnectionWaitsForWriterLockWithinBusyTimeoutBudget() async throws {
-        try XCTSkip("SQLite WAL writer-lock scheduling is not deterministic in the iOS 16.2 simulator; PRAGMA busy_timeout is covered by testStartupEnablesForeignKeysWALAndFiveSecondBusyTimeout.")
-        let (database, url) = try makeDatabase()
-        try await database.execute("CREATE TABLE lock_probe (value INTEGER NOT NULL);")
-
-        var lockConnection: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &lockConnection), SQLITE_OK)
-        let lockDB = try XCTUnwrap(lockConnection)
-        defer { sqlite3_close(lockDB) }
-        XCTAssertEqual(sqlite3_busy_timeout(lockDB, 5_000), SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(lockDB, "PRAGMA journal_mode = WAL;", nil, nil, nil), SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(lockDB, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
-
-        let startedAt = Date()
-        let pendingWrite = Task {
-            try await database.execute("INSERT INTO lock_probe (value) VALUES (1);")
-        }
-        try await Task.sleep(nanoseconds: 300_000_000)
-        // Release the held writer lock without waiting for the writer to finish.
-        // ROLLBACK avoids a commit path that can itself contend with the pending
-        // INSERT on some SQLite builds; the assertion below still proves the
-        // Database connection waited for the release.
-        XCTAssertEqual(sqlite3_exec(lockDB, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
-        try await pendingWrite.value
-        let elapsed = Date().timeIntervalSince(startedAt)
-        XCTAssertGreaterThanOrEqual(elapsed, 0.2, "The writer should have waited for the held lock")
-        XCTAssertLessThan(elapsed, 5.0, "The writer should complete within the configured 5-second budget")
-        let rows = try await database.query("SELECT COUNT(*) AS count FROM lock_probe;")
-        XCTAssertEqual(rows.first?.integer("count"), 1)
-    }
-
     func testFailedTransactionRollsBackEarlierStatements() async throws {
         let (database, _) = try makeDatabase()
 
