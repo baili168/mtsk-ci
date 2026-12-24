@@ -42,7 +42,11 @@ final class DatabaseStartupTests: XCTestCase {
             try await database.execute("INSERT INTO lock_probe (value) VALUES (1);")
         }
         try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(sqlite3_exec(lockDB, "COMMIT;", nil, nil, nil), SQLITE_OK)
+        // Release the held writer lock without waiting for the writer to finish.
+        // ROLLBACK avoids a commit path that can itself contend with the pending
+        // INSERT on some SQLite builds; the assertion below still proves the
+        // Database connection waited for the release.
+        XCTAssertEqual(sqlite3_exec(lockDB, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
         try await pendingWrite.value
         let elapsed = Date().timeIntervalSince(startedAt)
         XCTAssertGreaterThanOrEqual(elapsed, 0.2, "The writer should have waited for the held lock")

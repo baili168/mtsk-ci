@@ -10,7 +10,8 @@ final class ReaderIssueCatalogTests: XCTestCase {
     private func reader(seed: [ChapterItem], loader: @escaping ReaderChapterListLoader,
                         resultLoader: ReaderChapterListResultLoader? = nil,
                         contentRunner: DeniedRunner = DeniedRunner(),
-                        expectBlockingIssue: Bool = true) async throws
+                        expectBlockingIssue: Bool = true,
+                        loadStore: Bool = true) async throws
         -> (ReaderStore, DeniedRunner, SQLiteProgressRepository) {
         let name = "catalog-issue-\(UUID()).sqlite"
         let root = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
@@ -39,7 +40,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
                 cacheRepository: cache, runner: runner, contentCleaner: ContentCleaner()),
             saveReadingProgressUseCase: SaveReadingProgressUseCase(progressRepository: progress, coverStore: CoverStore()),
             progressRepository: progress, restoreSavedProgress: false, commitPreparedSourceSwitchUseCase: NoSwitch())
-        await store.load()
+        if loadStore { await store.load() }
         if expectBlockingIssue {
             XCTAssertNil(store.content)
             XCTAssertTrue(store.hasBlockingIssue)
@@ -172,7 +173,7 @@ final class ReaderIssueCatalogTests: XCTestCase {
                 return ReaderChapterListLoadResult(chapters: expanded, report: SourceRunReport(
                     sourceID: "catalog-offline", sourceName: "catalog-offline", actionID: "chapterList",
                     success: true, runtimeEngine: "test", requestURL: nil, message: "complete", elapsedMs: 1))
-            }, contentRunner: DeniedRunner(denyContent: false), expectBlockingIssue: false)
+            }, contentRunner: DeniedRunner(denyContent: false), expectBlockingIssue: false, loadStore: false)
         let browsed = await store.browseCatalog(forceRefresh: false)
         XCTAssertTrue(browsed)
         XCTAssertEqual(store.catalogState, .truncated)
