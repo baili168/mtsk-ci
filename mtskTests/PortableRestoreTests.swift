@@ -256,7 +256,8 @@ final class PortableRestoreTests: XCTestCase {
             XCTFail("A future backup version must be rejected during validation")
         } catch {
             rejected = true
-            XCTAssertTrue(error.localizedDescription.contains("版本"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.localizedCaseInsensitiveContains("version")
+                || error.localizedDescription.contains("版本"), error.localizedDescription)
         }
 
         XCTAssertTrue(rejected)
