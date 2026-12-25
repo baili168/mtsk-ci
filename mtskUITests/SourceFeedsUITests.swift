@@ -388,7 +388,9 @@ final class SourceFeedsUITests: XCTestCase {
         tap(app.buttons["source.import.button"].firstMatch, "import")
         let address = app.descendants(matching: .any)["source.urlimport.field"].firstMatch
         tap(address, "subscription address")
-        address.typeText("https://feed.invalid/rtl")
+        // Reuse the deterministic UI fixture endpoint; arbitrary paths fall
+        // through to the real network downloader in this launch configuration.
+        address.typeText("https://feed.invalid/one")
         tap(app.buttons["source.urlimport.confirm.button"].firstMatch, "review source")
         tap(app.buttons["source.import.confirmSelected.button"].firstMatch, "confirm source")
 
