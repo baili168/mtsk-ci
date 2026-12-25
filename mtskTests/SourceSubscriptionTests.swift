@@ -195,6 +195,48 @@ final class SourceSubscriptionTests: XCTestCase {
         XCTAssertTrue(empty.isEmpty)
     }
 
+    @MainActor func testTwoPreparedUpdatesUseCompareAndSwapWithoutOverwritingFirstCommit() async throws {
+        let (db, repository, importer) = try library()
+        let address = "https://feed.example/cas"
+        try await subscribe(address, data: Self.rows([("甲", "1")]), using: importer)
+        let feeds = try await db.sourceSubscriptions()
+        let feed = try XCTUnwrap(feeds.first)
+        let first = try await SourceBatchImport.prepareUpdate(feed, using: importer, download: { url in
+            try Self.response(url, Self.rows([("第一次更新", "1")]))
+        }, progress: { _ in })
+        let second = try await SourceBatchImport.prepareUpdate(feed, using: importer, download: { url in
+            try Self.response(url, Self.rows([("过期第二次更新", "1")]))
+        }, progress: { _ in })
+        let selected = Set(first.preview.items.map(\.selectionAlias))
+        let committed = try await first.confirm(selected, using: importer)
+        XCTAssertEqual(committed.updatedCount, 1)
+        let stale = try await second.confirm(Set(second.preview.items.map(\.selectionAlias)), using: importer)
+        XCTAssertEqual(stale.failedCount, 1, "A second snapshot must fail its stale owner/revision check")
+        let retained = try await repository.fetchSource(alias: "甲")
+        XCTAssertEqual(retained?.source.sourceName, "第一次更新")
+        let afterFirst = try await db.sourceSubscriptions()
+        XCTAssertEqual(afterFirst.first?.address, address)
+    }
+
+    @MainActor func testPreparedUpdateRejectsAfterSubscriptionRebindAndKeepsNewOwnerAddress() async throws {
+        let (db, repository, importer) = try library()
+        let originalAddress = "https://feed.example/rebind-old"
+        let reboundAddress = "https://feed.example/rebind-new"
+        try await subscribe(originalAddress, data: Self.rows([("甲", "1")]), using: importer)
+        let feeds = try await db.sourceSubscriptions()
+        let original = try XCTUnwrap(feeds.first)
+        let stale = try await SourceBatchImport.prepareUpdate(original, using: importer, download: { url in
+            try Self.response(url, Self.rows([("不应写入", "1")]))
+        }, progress: { _ in })
+        try await db.rebindSourceSubscription(original, to: reboundAddress, members: original.members)
+        let result = try await stale.confirm(Set(stale.preview.items.map(\.selectionAlias)), using: importer)
+        XCTAssertEqual(result.failedCount, 1, "A batch prepared before rebind must be rejected")
+        let retained = try await repository.fetchSource(alias: "甲")
+        XCTAssertEqual(retained?.source.sourceName, "甲")
+        let afterRebind = try await db.sourceSubscriptions()
+        XCTAssertEqual(afterRebind.first?.address, reboundAddress)
+    }
+
     @MainActor func testFailedOwnershipWriteRollsBackSourceAndKeepsSubscription() async throws {
         let (db, repository, importer) = try library()
         let address = "https://feed.example/list"
