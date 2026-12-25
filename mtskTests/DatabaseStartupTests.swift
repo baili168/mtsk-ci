@@ -3,6 +3,23 @@ import SQLite3
 import XCTest
 @testable import mtsk
 
+private final class DatabaseStartupTraceRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var captured: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        captured.append(line)
+        lock.unlock()
+    }
+
+    func snapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return captured
+    }
+}
+
 final class DatabaseStartupTests: XCTestCase {
     private func makeDatabase(filename: String = "database-startup-\(UUID().uuidString).sqlite") throws -> (Database, URL) {
         let directory = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
@@ -97,5 +114,54 @@ final class DatabaseStartupTests: XCTestCase {
         XCTAssertEqual(reopenedSchema.first?.integer("count"), freshSchema.first?.integer("count"))
         let reopenedTables = try await reopened.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sources';")
         XCTAssertEqual(reopenedTables.count, 1)
+    }
+
+    /// Large-database reopen characterization. The event is emitted by the real
+    /// synchronous Database initializer; there is intentionally no wall-clock
+    /// threshold because CI machine speed is not a product contract.
+    func testLargeSourceDatabaseReopenEmitsStartupDurationTrace() async throws {
+        let filename = "large-startup-\(UUID().uuidString).sqlite"
+        do {
+            let (seeded, _) = try makeDatabase(filename: filename)
+            try await seeded.execute("""
+                WITH RECURSIVE numbers(value) AS (
+                    SELECT 1
+                    UNION ALL SELECT value + 1 FROM numbers WHERE value < 10000
+                )
+                INSERT INTO sources (
+                    id, alias, book_source_url, source_group, source_name, source_url,
+                    enable, weight, raw_json, normalized_json, created_at, updated_at
+                )
+                SELECT
+                    'large-' || value,
+                    'large-' || value,
+                    'https://large-' || value || '.example',
+                    'P1 fixture',
+                    'Large source ' || value,
+                    'https://large-' || value || '.example',
+                    1, 0,
+                    '{"bookSourceName":"Large source","bookSourceUrl":"https://fixture.invalid"}',
+                    '{}', 1700000000, 1700000000
+                FROM numbers;
+                """)
+            let seededCount = try await seeded.query("SELECT COUNT(*) AS count FROM sources;")
+            XCTAssertEqual(seededCount.first?.integer("count"), 10_000)
+        }
+
+        let recorder = DatabaseStartupTraceRecorder()
+        PerfTrace.install { recorder.append($0) }
+        defer { PerfTrace.install { _ in } }
+
+        let reopened = Database(filename: filename)
+        let reopenedCount = try await reopened.query("SELECT COUNT(*) AS count FROM sources;")
+        XCTAssertEqual(reopenedCount.first?.integer("count"), 10_000)
+        let events = recorder.snapshot()
+        let end = try XCTUnwrap(events.first(where: {
+            $0.contains("event=database.init.end")
+                && $0.contains("status=success")
+                && $0.contains("kind=named")
+        }))
+        XCTAssertTrue(end.contains("ms="), end)
+        print("P1_DATABASE_LARGE_REOPEN_TRACE \(end)")
     }
 }
