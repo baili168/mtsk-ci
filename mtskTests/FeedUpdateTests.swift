@@ -85,7 +85,7 @@ final class FeedUpdateTests: XCTestCase {
         } catch { }
     }
 
-    @MainActor func testAdditionCannotOverwriteNewLocalIdentityOrResurrectDeletedFeed() async throws {
+    @MainActor func testAdditionBindsMatchingLocalSourceWithoutOverwritingItAndCannotResurrectDeletedFeed() async throws {
         let fixture = Fixture()
         let vm = model(fixture)
         await vm.importFromURL(address, subscribeAll: true)
@@ -96,10 +96,15 @@ final class FeedUpdateTests: XCTestCase {
         await vm.importFromURL(replacement, subscribeAll: false)
         await vm.confirmImportPreview(selectedAliases: ["本机另行安装"])
         let result = try await vm.addMissingSources(proposal, selected: ["乙"])
-        XCTAssertEqual(result.failedCount, 1)
+        XCTAssertEqual(result.failedCount, 0)
+        XCTAssertEqual(result.importedCount, 0, "Matching local identity is attached without replacing rules")
+        XCTAssertEqual(result.updatedCount, 0, "Attaching an existing identity does not rewrite its local rules")
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "本机另行安装"])
-        XCTAssertEqual(vm.subscriptionFeeds.first?.members.count, 1)
-        try await vm.unsubscribe(feed)
+        await vm.reloadSubscriptions()
+        let expanded = try XCTUnwrap(vm.subscriptionFeeds.first)
+        XCTAssertEqual(expanded.members.count, 2)
+        XCTAssertTrue(expanded.members["本机另行安装"] != nil)
+        try await vm.unsubscribe(expanded)
         do {
             _ = try await vm.addMissingSources(proposal, selected: ["乙"])
             XCTFail("A removed subscription must not be recreated")
@@ -239,7 +244,7 @@ final class FeedUpdateTests: XCTestCase {
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "乙", "丙"])
     }
 
-    @MainActor func testImportRequiresConsentAndFailureDoesNotExposeLink() async throws {
+    @MainActor func testOtherFeedOwnerIsSkippedAndFailureDoesNotExposeLink() async throws {
         let fixture = Fixture()
         let vm = model(fixture)
         let signed = address + "?private=hidden"
@@ -247,18 +252,11 @@ final class FeedUpdateTests: XCTestCase {
         await vm.confirmImportPreview(selectedAliases: ["甲"])
         let feed = try XCTUnwrap(vm.subscriptionFeeds.first)
         await vm.importFromURL(replacement, subscribeAll: true)
-        let warning = try XCTUnwrap(vm.importSubscriptionBlockMessage(for: ["甲"]))
-        XCTAssertFalse(warning.contains("hidden"))
-        XCTAssertNil(vm.importSubscriptionBlockMessage(for: ["乙"]))
-        await vm.confirmImportPreview(selectedAliases: ["甲"], allowSubscriptionChange: true)
-        XCTAssertNotNil(vm.importPreview)
-        vm.cancelImportPreview()
-        fixture.rows = [("新甲", "a")]
-        await vm.importFromURL(replacement, subscribeAll: false)
-        XCTAssertNotNil(vm.importSubscriptionConflictMessage(for: ["新甲"]))
-        await vm.confirmImportPreview(selectedAliases: ["新甲"])
-        XCTAssertNotNil(vm.importPreview)
-        XCTAssertEqual(vm.subscriptionFeeds.map(\.address), [signed])
+        let preview = try XCTUnwrap(vm.importPreview)
+        XCTAssertFalse(preview.items.contains(where: { $0.alias == "甲" }),
+                       "A source owned by another feed is filtered out of a generic subscription import")
+        XCTAssertTrue(vm.importWarnings.joined().contains("已由"))
+        XCTAssertFalse(vm.importWarnings.joined().contains("hidden"))
         vm.cancelImportPreview()
         fixture.failure = true
         do {

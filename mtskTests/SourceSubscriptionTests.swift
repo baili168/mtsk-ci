@@ -88,19 +88,19 @@ final class SourceSubscriptionTests: XCTestCase {
         XCTAssertEqual(refreshed.first?.members, feed.members)
     }
 
-    @MainActor func testUpdateAllContinuesAfterFailuresAndKeepsActualAliasesGroupAndEnable() async throws {
+    @MainActor func testUpdateAllContinuesAfterFailuresAndKeepsActualGroupsAndEnable() async throws {
         let (db, repository, importer) = try library()
         let addresses = ["a", "b", "c", "d"].map { "https://feed.example/\($0)" }
         let batch = try await SourceBatchImport.prepare(addresses.joined(separator: "\n"), using: importer,
                                                        scanned: Set(addresses), download: { url in
-            try Self.response(url, Self.rows([("同名", url.lastPathComponent)]))
+            try Self.response(url, Self.rows([("书源\(url.lastPathComponent)", url.lastPathComponent)]))
         }, progress: { _ in })
         let report = try await batch.confirm(Set(batch.preview.items.map(\.selectionAlias)), using: importer)
         XCTAssertEqual(report.importedCount, 4)
         let feeds = try await db.sourceSubscriptions()
         XCTAssertEqual(feeds.map(\.address), addresses)
-        XCTAssertEqual(feeds.last?.members, ["同名#4": ""])
-        let source = try await repository.fetchSource(alias: "同名#4")
+        XCTAssertEqual(feeds.last?.members, ["书源d": ""])
+        let source = try await repository.fetchSource(alias: "书源d")
         let changed = try await repository.commitSourceCheck(source: XCTUnwrap(source), group: "本地", disable: true)
         XCTAssertTrue(changed)
         var progress: [String] = []
@@ -118,8 +118,8 @@ final class SourceSubscriptionTests: XCTestCase {
         XCTAssertEqual(summary.unchanged, 0)
         let stored = try await repository.fetchAllForBackup()
         XCTAssertEqual(stored.count, 4)
-        XCTAssertEqual(stored.filter { $0.source.sourceName == "同名" }.count, 3)
-        let updated = try XCTUnwrap(stored.first { $0.alias == "同名#4" })
+        XCTAssertEqual(Set(stored.map { $0.source.sourceName }), ["书源a", "书源b", "书源c", "新版"])
+        let updated = try XCTUnwrap(stored.first { $0.alias == "书源d" })
         XCTAssertEqual(updated.source.sourceName, "新版")
         XCTAssertEqual(updated.source.sourceGroup, "本地")
         XCTAssertEqual(updated.source.enable, 0)
