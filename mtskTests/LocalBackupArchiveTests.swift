@@ -125,6 +125,9 @@ final class LocalBackupArchiveTests: XCTestCase {
             try sentinel.write(to: preserved)
             XCTAssertThrowsError(try LocalBackupArchive.extract(archive: good, to: directory))
             XCTAssertEqual(try Data(contentsOf: preserved), sentinel)
+            let afterConflict = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            XCTAssertFalse(afterConflict.contains { $0.hasSuffix(".partial") },
+                           "A destination conflict must clean its staging directory")
             try sentinel.write(to: package.appendingPathComponent("unknown"))
             let invalid = root.appendingPathComponent("invalid.mtskfull")
             XCTAssertThrowsError(try LocalBackupArchive.create(package: package, to: invalid))

@@ -64,6 +64,23 @@ final class PortableRestoreTests: XCTestCase {
         return copy
     }
 
+    private func dataOnlyBackupURL(version: Int, name: String, sources: [StoredSource] = []) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("portable-\(name)-\(UUID().uuidString).mtskbackup")
+        let package = BackupPackage(version: version, exportedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            sources: sources, readingProgress: [], searchHistory: [], settings: [])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(package)) as? [String: Any])
+        // Version 1 predates these optional fields; exercise their actual absence on the wire.
+        object.removeValue(forKey: "bookData")
+        object.removeValue(forKey: "localBookAnnotations")
+        object.removeValue(forKey: "subscriptions")
+        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
     private func seed(_ source: Installation, alias: String = "旧版书源") async throws {
         let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current), normalizer: SourceNormalizer(),
             repository: source.sources, logger: AppLogger(), xbsDecoder: XBSDecoder())
@@ -194,6 +211,65 @@ final class PortableRestoreTests: XCTestCase {
             XCTAssertEqual(progress.first?.locator?.textOffset, 30)
             XCTAssertTrue(target.controller.records.isEmpty)
         }
+    }
+
+    func testVersionOneBackupWithoutLaterOptionalFieldsRestoresWithSafeDefaults() async throws {
+        let sourceInstallation = try installation("legacy-v1-source")
+        try await seed(sourceInstallation)
+        let sourceRows = try await sourceInstallation.sources.fetchAllForBackup()
+        let legacySource = try XCTUnwrap(sourceRows.first)
+        let target = try installation("legacy-v1")
+        let url = try dataOnlyBackupURL(version: 1, name: "legacy-v1", sources: [legacySource])
+        let bytes = try Data(contentsOf: url)
+        let decoded = try MeViewModel.decodeValidatedICloudBackupOffMainActor(from: bytes)
+        XCTAssertEqual(decoded.version, 1)
+        XCTAssertNil(decoded.bookData)
+        XCTAssertNil(decoded.localBookAnnotations)
+        XCTAssertNil(decoded.subscriptions)
+
+        let summary = try await target.controller.prepareRestore(url: url)
+        XCTAssertEqual(summary.sourceCount, 1)
+        XCTAssertEqual(summary.shelfCount, 0)
+        XCTAssertEqual(summary.settingsCount, 0)
+        try await target.controller.confirmRestore()
+
+        let restoredSources = try await target.sources.fetchAllForBackup()
+        let restoredProgress = try await target.progress.fetchAll(limit: 10)
+        XCTAssertEqual(restoredSources.map(\.alias), ["旧版书源"])
+        XCTAssertEqual(restoredSources.first?.source.sourceName, "旧版书源")
+        XCTAssertTrue(restoredProgress.isEmpty)
+        XCTAssertNil(target.controller.pendingRestore)
+    }
+
+    func testFutureVersionBackupIsRejectedBeforeAnyRestoreMutation() async throws {
+        let target = try installation("future-version")
+        try await seed(target, alias: "existing-source")
+        let sourceBefore = try await target.sources.fetchAllForBackup()
+        let progressBefore = try await target.progress.fetchAll(limit: 10)
+        let historyBefore = FetchSearchHistoryUseCase(defaults: target.defaults).execute()
+        let fontBefore = target.defaults.double(forKey: "tr_fontSize")
+        let url = try dataOnlyBackupURL(version: BackupConstants.version + 1, name: "future-version")
+
+        var rejected = false
+        do {
+            _ = try await target.controller.prepareRestore(url: url)
+            XCTFail("A future backup version must be rejected during validation")
+        } catch {
+            rejected = true
+            XCTAssertTrue(error.localizedDescription.contains("版本"), error.localizedDescription)
+        }
+
+        XCTAssertTrue(rejected)
+        XCTAssertNil(target.controller.pendingRestore)
+        XCTAssertFalse(target.controller.isWorking)
+        XCTAssertTrue(target.library.books.isEmpty)
+        let sourceAfter = try await target.sources.fetchAllForBackup()
+        let progressAfter = try await target.progress.fetchAll(limit: 10)
+        XCTAssertEqual(sourceAfter.map(\.alias), sourceBefore.map(\.alias))
+        XCTAssertEqual(sourceAfter.first?.rawJSON, sourceBefore.first?.rawJSON)
+        XCTAssertEqual(progressAfter.map(\.bookID), progressBefore.map(\.bookID))
+        XCTAssertEqual(FetchSearchHistoryUseCase(defaults: target.defaults).execute(), historyBefore)
+        XCTAssertEqual(target.defaults.double(forKey: "tr_fontSize"), fontBefore)
     }
 
     func testPublicFeedOnRestoredLibraryKeepsEnabledRowsAndRespectsNewDefaults() async throws {
