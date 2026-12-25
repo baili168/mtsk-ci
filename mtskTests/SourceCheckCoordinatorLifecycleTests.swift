@@ -45,8 +45,14 @@ final class SourceCheckCoordinatorLifecycleTests: XCTestCase {
         let fixture = try await makeFixture()
         let sources = try await fixture.repository.fetchAll()
         let jobID = await fixture.coordinator.startJob(targets: sources, mode: .quick)
-        let firstStarted = await fixture.runner.waitUntilStarted(atLeast: 1)
-        XCTAssertTrue(firstStarted, "First source check must actually start")
+        let concurrency = SourceCheckCoordinator.maxConcurrency(
+            mode: .quick,
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        try XCTSkipUnless(concurrency > 0, "Source checks are intentionally held while the device is thermally constrained")
+        let allInFlightStarted = await fixture.runner.waitUntilStarted(atLeast: concurrency)
+        XCTAssertTrue(allInFlightStarted, "All currently reserved source checks must enter the gated runner before pause")
         fixture.coordinator.pause()
         let startedAtPause = await fixture.runner.startedCount
         await fixture.runner.releaseAll()
