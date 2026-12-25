@@ -79,4 +79,23 @@ final class DatabaseStartupTests: XCTestCase {
         let secondRows = try await second.query("SELECT COUNT(*) AS count FROM schema_migrations;")
         XCTAssertEqual(secondRows.first?.integer("count"), firstCount)
     }
+
+    /// Characterization fixture for P1 startup tracing: exercise both a fresh
+    /// named database and a reopen without asserting a machine-dependent time.
+    /// The production `Database.init` emits begin/end PerfTrace rows; this test
+    /// only proves that the traced path remains usable and migration-idempotent.
+    func testFreshAndReopenedDatabaseRemainUsableForStartupCharacterization() async throws {
+        let filename = "temporary-startup-characterization-\(UUID().uuidString).sqlite"
+        let (fresh, _) = try makeDatabase(filename: filename)
+        let freshSchema = try await fresh.query("SELECT COUNT(*) AS count FROM schema_migrations;")
+        XCTAssertGreaterThan(freshSchema.first?.integer("count") ?? 0, 0)
+        let freshTables = try await fresh.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sources';")
+        XCTAssertEqual(freshTables.count, 1)
+
+        let reopened = Database(filename: filename)
+        let reopenedSchema = try await reopened.query("SELECT COUNT(*) AS count FROM schema_migrations;")
+        XCTAssertEqual(reopenedSchema.first?.integer("count"), freshSchema.first?.integer("count"))
+        let reopenedTables = try await reopened.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sources';")
+        XCTAssertEqual(reopenedTables.count, 1)
+    }
 }

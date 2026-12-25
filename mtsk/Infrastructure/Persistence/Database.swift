@@ -67,7 +67,18 @@ actor Database {
     private let dbPointer: OpaquePointer?
     private let unavailableMessage: String?
 
+    private static func perfFilenameKind(_ filename: String) -> String {
+        if filename == "mtsk.sqlite" { return "default" }
+        if filename.lowercased().contains("temporary") || filename.lowercased().contains("temp") {
+            return "temporary"
+        }
+        return "named"
+    }
+
     init(filename: String = "mtsk.sqlite") {
+        let perfStart = ProcessInfo.processInfo.systemUptime
+        let perfKind = Self.perfFilenameKind(filename)
+        PerfTrace.mark("database.init.begin", "kind=\(perfKind)")
         let url = Self.databaseURL(filename: filename)
         var pointer: OpaquePointer?
         if sqlite3_open(url.path, &pointer) != SQLITE_OK {
@@ -75,10 +86,12 @@ actor Database {
             sqlite3_close(pointer)
             self.dbPointer = nil
             self.unavailableMessage = "database open failed: \(message)"
+            PerfTrace.mark("database.init.end", "status=failure kind=\(perfKind) ms=\(PerfTrace.elapsedMs(since: perfStart))")
         } else {
             guard let pointer else {
                 self.dbPointer = nil
                 self.unavailableMessage = "database open failed: sqlite returned no handle"
+                PerfTrace.mark("database.init.end", "status=failure kind=\(perfKind) ms=\(PerfTrace.elapsedMs(since: perfStart))")
                 return
             }
             do {
@@ -105,10 +118,12 @@ actor Database {
                 Self.ensureSourceLookupIndexes(dbPointer: pointer)
                 self.dbPointer = pointer
                 self.unavailableMessage = nil
+                PerfTrace.mark("database.init.end", "status=success kind=\(perfKind) ms=\(PerfTrace.elapsedMs(since: perfStart))")
             } catch {
                 sqlite3_close(pointer)
                 self.dbPointer = nil
                 self.unavailableMessage = "database setup failed: \(error.localizedDescription)"
+                PerfTrace.mark("database.init.end", "status=failure kind=\(perfKind) ms=\(PerfTrace.elapsedMs(since: perfStart))")
             }
         }
     }
