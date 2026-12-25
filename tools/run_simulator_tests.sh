@@ -64,7 +64,10 @@ case "$MODE" in
     # the target lets the video test owner name it without editing this script.
     SCOPE=(-only-testing:"${MTSK_LIVE_TEST_TARGET:-mtskTests/Y5VideoLiveTests}")
     ;;
-  tests|ui|all)
+  ui)
+    SCOPE=(-only-testing:mtskUITests)
+    ;;
+  tests|all)
     SCOPE=(-only-testing:mtskTests -only-testing:mtskUITests)
     ;;
   *)
