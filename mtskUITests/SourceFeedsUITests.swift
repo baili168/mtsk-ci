@@ -359,4 +359,68 @@ final class SourceFeedsUITests: XCTestCase {
         button("source.manager.back.button")
         XCTAssertTrue(app.buttons["root.drawer.button"].waitForExistence(timeout: 10))
     }
+
+    func testArabicRTLSubscriptionRowControlsAndSwipeActionRemainReachable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-ui-testing", "-ui-test-reset-navigation", "-ui-test-source-feeds",
+            "-AppleLanguages", "(ar)", "-AppleLocale", "ar_SA"
+        ]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "source-feeds-rtl-\(UUID()).sqlite"
+        app.launch()
+        defer { app.terminate() }
+
+        func ready(_ element: XCUIElement, _ id: String, timeout: TimeInterval = 30) -> XCUIElement {
+            let predicate = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                element.exists && element.isEnabled && element.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: timeout), .completed,
+                           "\(id): \(app.debugDescription)")
+            return element
+        }
+        func tap(_ element: XCUIElement, _ id: String, timeout: TimeInterval = 30) {
+            ready(element, id, timeout: timeout).tap()
+        }
+
+        tap(app.buttons["root.drawer.button"].firstMatch, "root drawer")
+        tap(app.buttons["drawer.siteManager"].firstMatch, "source manager")
+        tap(app.buttons["source.import.button"].firstMatch, "import")
+        let address = app.descendants(matching: .any)["source.urlimport.field"].firstMatch
+        tap(address, "subscription address")
+        address.typeText("https://feed.invalid/rtl")
+        tap(app.buttons["source.urlimport.confirm.button"].firstMatch, "review source")
+        tap(app.buttons["source.import.confirmSelected.button"].firstMatch, "confirm source")
+
+        let tabs = app.descendants(matching: .any)["source.manager.tabs"].firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 20), app.debugDescription)
+        let tabButtons = tabs.buttons
+        XCTAssertEqual(tabButtons.count, 2, app.debugDescription)
+        tabButtons.element(boundBy: 1).tap()
+
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.row."))
+            .firstMatch
+        ready(row, "subscription row")
+        let title = row.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.title."))
+            .firstMatch
+        let members = row.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members."))
+            .firstMatch
+        let enabled = row.descendants(matching: .any)["source.subscription.enabled"].firstMatch
+        ready(title, "subscription title")
+        ready(members, "member count")
+        ready(enabled, "subscription enabled toggle")
+        XCTAssertFalse(title.frame.intersects(members.frame), "RTL title and member count must not overlap")
+        XCTAssertFalse(members.frame.intersects(enabled.frame), "Member count and toggle must not overlap")
+
+        row.swipeLeft()
+        let updateAction = app.descendants(matching: .any)["source.subscription.update"].firstMatch
+        if !updateAction.exists || !updateAction.isHittable {
+            row.swipeRight()
+        }
+        XCTAssertTrue(ready(updateAction, "semantic subscription update action", timeout: 12).isHittable,
+                      app.debugDescription)
+    }
 }
