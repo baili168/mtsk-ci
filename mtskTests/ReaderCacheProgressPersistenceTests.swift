@@ -49,7 +49,7 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
             progressPercent: 0.35,
             fontSize: 18,
             lineHeight: 26,
-            screenSize: CGSize(width: 390, height: 844),
+            screenSize: ReaderScreenSize(width: 390, height: 844),
             readingMode: .paged,
             updatedAt: date)
         let entry = ReadingProgressEntry(
