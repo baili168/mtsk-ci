@@ -316,7 +316,6 @@ struct RootView: View {
                 logger: container.logger,
                 fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
                 discoverEntryResolver: container.discoverEntryResolver,
-                sourceCheckService: container.sourceCheckService,
                 checkCoordinator: container.sourceCheckCoordinator
             )
         )

@@ -194,7 +194,6 @@ final class SourceLibraryViewModel: ObservableObject {
     private let logger: AppLogger
     private let fetchSourceBookWorldUseCase: FetchSourceBookWorldUseCase
     private let discoverEntryResolver: DiscoverEntryResolver
-    private let sourceCheckService: SourceCheckService
     private let checkCoordinator: SourceCheckCoordinator
     private let healthStore: SourceSearchHealthStore
     private let mirrorStore: SourceMirrorStore
@@ -211,7 +210,6 @@ final class SourceLibraryViewModel: ObservableObject {
         logger: AppLogger,
         fetchSourceBookWorldUseCase: FetchSourceBookWorldUseCase,
         discoverEntryResolver: DiscoverEntryResolver,
-        sourceCheckService: SourceCheckService,
         checkCoordinator: SourceCheckCoordinator,
         healthStore: SourceSearchHealthStore = .shared,
         mirrorStore: SourceMirrorStore = .shared,
@@ -223,7 +221,6 @@ final class SourceLibraryViewModel: ObservableObject {
         self.logger = logger
         self.fetchSourceBookWorldUseCase = fetchSourceBookWorldUseCase
         self.discoverEntryResolver = discoverEntryResolver
-        self.sourceCheckService = sourceCheckService
         self.checkCoordinator = checkCoordinator
         self.healthStore = healthStore
         self.mirrorStore = mirrorStore

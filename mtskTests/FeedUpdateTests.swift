@@ -37,7 +37,7 @@ final class FeedUpdateTests: XCTestCase {
             sourceRepository: container.sourceRepository, logger: container.logger,
             fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
             discoverEntryResolver: container.discoverEntryResolver,
-            sourceCheckService: container.sourceCheckService, checkCoordinator: container.sourceCheckCoordinator,
+            checkCoordinator: container.sourceCheckCoordinator,
             subscriptionDownload: { url in try await fixture.download(url) })
     }
 

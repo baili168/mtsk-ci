@@ -26,7 +26,7 @@ final class LightBuildTests: XCTestCase {
             sourceRepository: container.sourceRepository, logger: container.logger,
             fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
             discoverEntryResolver: container.discoverEntryResolver,
-            sourceCheckService: container.sourceCheckService, checkCoordinator: container.sourceCheckCoordinator)
+            checkCoordinator: container.sourceCheckCoordinator)
         var release: CheckedContinuation<Void, Never>?
         var attempts = 0
         let slow = Task { @MainActor in
