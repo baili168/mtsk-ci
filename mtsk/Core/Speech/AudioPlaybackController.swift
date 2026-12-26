@@ -65,6 +65,32 @@ extension AudioPlaybackControlling {
     func syncQueuedAudioFiles(_ upcoming: [QueuedAudioSegment]) {}
 }
 
+/// Captures the one-shot intent created by a system audio interruption.
+/// This is deliberately value-only: the session decides whether a resume
+/// callback should actually continue reading, while the controller only owns
+/// interruption bookkeeping.
+internal struct AudioInterruptionResumePolicy: Sendable, Equatable {
+    private var pendingResume = false
+
+    var hasPendingResume: Bool { pendingResume }
+
+    mutating func began(wasPlaying: Bool) {
+        pendingResume = wasPlaying
+    }
+
+    mutating func cancel() {
+        pendingResume = false
+    }
+
+    /// Consumes the intent exactly once. A denied system resume also consumes
+    /// it so a later unrelated notification cannot resurrect playback.
+    mutating func ended(systemAllowsResume: Bool) -> Bool {
+        let shouldResume = pendingResume && systemAllowsResume
+        pendingResume = false
+        return shouldResume
+    }
+}
+
 /// 系统语音回调代际门（PR-B）。
 /// `AVSpeechSynthesizerDelegate` 回调发生在非隔离上下文，不能同步读 `@MainActor`
 /// 状态；此门用锁保护代际与 base，供 delegate 在回调瞬间做快照，
@@ -132,9 +158,8 @@ final class AudioPlaybackController: NSObject, AudioPlaybackControlling, AVAudio
 
     private var isSystemSpeechActive = false
     private var systemSpeechStartTime: Date?
-    /// 中断开始前是否真的在播放（审计）：只有“播中被打断”才允许自动恢复，
-    /// 用户原本手动暂停时收到 ended+shouldResume 不得自行恢复。
-    private var wasPlayingBeforeInterruption = false
+    /// System interruption resume intent; the session owns the actual resume decision.
+    private var interruptionResumePolicy = AudioInterruptionResumePolicy()
     /// pause 前已累积的朗读时长（暂停期间 wall clock 不再推进，修复旧实现暂停后时间轴漂移）。
     private var systemSpeechElapsedBeforePause: TimeInterval = 0
     private var systemSpeechEstimatedDuration: TimeInterval = 0
@@ -311,17 +336,15 @@ final class AudioPlaybackController: NSObject, AudioPlaybackControlling, AVAudio
         case .began:
             let shouldResume = isPlaying
             if shouldResume { pause() }
-            wasPlayingBeforeInterruption = shouldResume
-            onDiagnosticEvent?("audioInterruptionBegan wasPlaying=\(wasPlayingBeforeInterruption)", .info)
+            interruptionResumePolicy.began(wasPlaying: shouldResume)
+            onDiagnosticEvent?("audioInterruptionBegan wasPlaying=\(shouldResume)", .info)
             onPlaybackPausedExternally?()
         case .ended:
-            defer { wasPlayingBeforeInterruption = false }
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume), wasPlayingBeforeInterruption {
-                    // 不直接恢复业务状态：由 Session 按 phase 决策（审计 P1）
-                    onPlaybackShouldResumeExternally?()
-                }
+            let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+            if interruptionResumePolicy.ended(systemAllowsResume: options.contains(.shouldResume)) {
+                // 不直接恢复业务状态：由 Session 按 phase 决策（审计 P1）
+                onPlaybackShouldResumeExternally?()
             }
         @unknown default:
             break
@@ -663,7 +686,7 @@ final class AudioPlaybackController: NSObject, AudioPlaybackControlling, AVAudio
     }
 
     func pause() {
-        wasPlayingBeforeInterruption = false
+        interruptionResumePolicy.cancel()
         if isSystemSpeechActive {
             // 无论 synthesizer 是否已起音，只要时钟在走就冻结（pause 幂等，不重复累积）
             if let start = systemSpeechStartTime {
@@ -691,7 +714,7 @@ final class AudioPlaybackController: NSObject, AudioPlaybackControlling, AVAudio
     /// 段内重置：停掉当前声音但不碰 AudioSession（play/切段/切句内部用）。
     /// 与 stop() 的区别：stop() 面向“用户结束整个听书 Session”，会 deactivate 会话。
     func resetPlayback() {
-        wasPlayingBeforeInterruption = false
+        interruptionResumePolicy.cancel()
         if isSystemSpeechActive {
             activeUtterance = nil
             speechSynthesizer.stopSpeaking(at: .immediate)
