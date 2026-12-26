@@ -55,7 +55,8 @@ case "$MODE" in
                 -only-testing:mtskTests/SourceBatchImportTests)
     UI_SCOPE=(-only-testing:mtskUITests/SearchDetailFlowSmokeTests
               -only-testing:mtskUITests/SourceDetailNavigationUITests
-              -only-testing:mtskUITests/SourceImportSmokeTests)
+              -only-testing:mtskUITests/SourceImportSmokeTests
+              -only-testing:mtskUITests/SourceFeedsUITests/testAccessibilityXXXLSubscriptionRowControlsRemainReachable)
     HOSTED_SCOPE=-only-testing:mtskTests/HostedSearchTests
     SCOPE=("${UNIT_SCOPE[@]}" "${UI_SCOPE[@]}" "$HOSTED_SCOPE")
     ;;
@@ -64,10 +65,7 @@ case "$MODE" in
     # the target lets the video test owner name it without editing this script.
     SCOPE=(-only-testing:"${MTSK_LIVE_TEST_TARGET:-mtskTests/Y5VideoLiveTests}")
     ;;
-  ui)
-    SCOPE=(-only-testing:mtskUITests)
-    ;;
-  tests|all)
+  tests|ui|all)
     SCOPE=(-only-testing:mtskTests -only-testing:mtskUITests)
     ;;
   *)
