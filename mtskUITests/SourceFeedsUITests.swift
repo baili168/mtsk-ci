@@ -425,4 +425,74 @@ final class SourceFeedsUITests: XCTestCase {
         XCTAssertTrue(ready(updateAction, "semantic subscription update action", timeout: 12).isHittable,
                       app.debugDescription)
     }
+
+    func testAccessibilityXXXLSubscriptionRowControlsRemainReachable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-ui-testing", "-ui-test-reset-navigation", "-ui-test-source-feeds",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ]
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "source-feeds-dynamic-type-\(UUID()).sqlite"
+        app.launchInSimplifiedChinese()
+        defer { app.terminate() }
+
+        func ready(_ element: XCUIElement, _ id: String, timeout: TimeInterval = 30) -> XCUIElement {
+            let predicate = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                element.exists && element.isEnabled && element.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: timeout), .completed,
+                           "\(id): \(app.debugDescription)")
+            return element
+        }
+        func tap(_ element: XCUIElement, _ id: String, timeout: TimeInterval = 30) {
+            ready(element, id, timeout: timeout).tap()
+        }
+
+        tap(app.buttons["root.drawer.button"].firstMatch, "root drawer")
+        tap(app.buttons["drawer.siteManager"].firstMatch, "source manager")
+        tap(app.buttons["source.import.button"].firstMatch, "import")
+        let address = app.descendants(matching: .any)["source.urlimport.field"].firstMatch
+        tap(address, "subscription address")
+        address.typeText("https://feed.invalid/one")
+        tap(app.buttons["source.urlimport.confirm.button"].firstMatch, "review source")
+        tap(app.buttons["source.import.confirmSelected.button"].firstMatch, "confirm source")
+
+        let tabs = app.descendants(matching: .any)["source.manager.tabs"].firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertEqual(tabs.buttons.count, 2, app.debugDescription)
+        tabs.buttons.element(boundBy: 1).tap()
+
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.row."))
+            .firstMatch
+        _ = ready(row, "subscription row")
+        let title = row.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.title."))
+            .firstMatch
+        let members = row.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "source.subscription.members."))
+            .firstMatch
+        let enabled = row.descendants(matching: .any)["source.subscription.enabled"].firstMatch
+        _ = ready(title, "subscription title")
+        _ = ready(members, "member count")
+        _ = ready(enabled, "subscription enabled toggle")
+        let window = app.windows.firstMatch.frame
+        for (id, frame) in [("title", title.frame), ("members", members.frame), ("enabled", enabled.frame)] {
+            XCTAssertGreaterThan(frame.width, 0, "XXXL \(id) should have a visible width")
+            XCTAssertGreaterThan(frame.height, 0, "XXXL \(id) should have a visible height")
+            XCTAssertGreaterThanOrEqual(frame.minX, window.minX, "XXXL \(id) must not clip left")
+            XCTAssertGreaterThanOrEqual(frame.minY, window.minY, "XXXL \(id) must not clip top")
+            XCTAssertLessThanOrEqual(frame.maxX, window.maxX, "XXXL \(id) must not clip right")
+            XCTAssertLessThanOrEqual(frame.maxY, window.maxY, "XXXL \(id) must not clip bottom")
+        }
+        XCTAssertFalse(title.frame.intersects(members.frame), "XXXL title and member count must not overlap")
+        XCTAssertFalse(members.frame.intersects(enabled.frame), "XXXL member count and toggle must not overlap")
+
+        row.swipeLeft()
+        let updateAction = app.descendants(matching: .any)["source.subscription.update"].firstMatch
+        if !updateAction.exists || !updateAction.isHittable { row.swipeRight() }
+        XCTAssertTrue(ready(updateAction, "XXXL semantic subscription update action", timeout: 12).isHittable,
+                      app.debugDescription)
+    }
 }
