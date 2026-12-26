@@ -37,6 +37,42 @@ final class SourceSubscriptionTests: XCTestCase {
         XCTAssertEqual(report.failedCount, 0)
     }
 
+    func testCandidateIndexIsIdempotentAndExplicitRemovalOnlyDropsRequestedAddress() {
+        let token = UUID().uuidString
+        let alias = "candidate-\(token)"
+        let otherAlias = "candidate-other-\(token)"
+        let firstAddress = "https://feed.example/\(token)/first?signed=one"
+        let secondAddress = "https://feed.example/\(token)/second?signed=two"
+        let unrelatedAddress = "https://feed.example/\(token)/unrelated"
+        defer {
+            SourceSubscriptionCandidateStore.remove(address: firstAddress)
+            SourceSubscriptionCandidateStore.remove(address: secondAddress)
+            SourceSubscriptionCandidateStore.remove(address: unrelatedAddress)
+        }
+
+        SourceSubscriptionCandidateStore.record(alias: alias, address: firstAddress)
+        SourceSubscriptionCandidateStore.record(alias: alias, address: firstAddress)
+        SourceSubscriptionCandidateStore.record(alias: alias, address: secondAddress)
+        SourceSubscriptionCandidateStore.record(alias: otherAlias, address: firstAddress)
+        SourceSubscriptionCandidateStore.record(alias: otherAlias, address: unrelatedAddress)
+
+        XCTAssertEqual(SourceSubscriptionCandidateStore.addresses(for: alias), [firstAddress, secondAddress])
+        XCTAssertEqual(SourceSubscriptionCandidateStore.counts()[alias], 2,
+                       "Repeated check/update references must not duplicate a candidate address")
+        XCTAssertEqual(SourceSubscriptionCandidateStore.addresses(for: otherAlias), [firstAddress, unrelatedAddress])
+
+        SourceSubscriptionCandidateStore.remove(address: firstAddress)
+        XCTAssertEqual(SourceSubscriptionCandidateStore.addresses(for: alias), [secondAddress])
+        XCTAssertEqual(SourceSubscriptionCandidateStore.addresses(for: otherAlias), [unrelatedAddress])
+        XCTAssertEqual(SourceSubscriptionCandidateStore.counts()[alias], 1)
+
+        SourceSubscriptionCandidateStore.remove(address: secondAddress)
+        XCTAssertTrue(SourceSubscriptionCandidateStore.addresses(for: alias).isEmpty,
+                      "An alias is removed when its final candidate address is explicitly removed")
+        XCTAssertNil(SourceSubscriptionCandidateStore.counts()[alias])
+        XCTAssertEqual(SourceSubscriptionCandidateStore.addresses(for: otherAlias), [unrelatedAddress])
+    }
+
     @MainActor func testScanPersistsOnlyConfirmedRowsAndPreservesSignedQuery() async throws {
         let (db, repository, importer) = try library()
         let wrapped = "legado://import/bookSource?src=https%3A%2F%2Ffeed.example%2Fa%3Fx%3D1%26x%3D2%26q%3Da%252Bb%2Bc%253D"
