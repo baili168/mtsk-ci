@@ -55,8 +55,8 @@ case "$MODE" in
                 -only-testing:mtskTests/SourceBatchImportTests)
     UI_SCOPE=(-only-testing:mtskUITests/SearchDetailFlowSmokeTests
               -only-testing:mtskUITests/SourceDetailNavigationUITests
-              -only-testing:mtskUITests/SourceImportSmokeTests
-              -only-testing:mtskUITests/SourceFeedsUITests/testAccessibilityXXXLSubscriptionRowControlsRemainReachable)
+              -only-testing:mtskUITests/SourceImportSmokeTests)
+    UI_SCOPE+=(-only-testing:mtskUITests/SourceFeedsUITests)
     HOSTED_SCOPE=-only-testing:mtskTests/HostedSearchTests
     SCOPE=("${UNIT_SCOPE[@]}" "${UI_SCOPE[@]}" "$HOSTED_SCOPE")
     ;;
@@ -209,6 +209,7 @@ if [[ "$MODE" == "search" || "$MODE" == "tests" || "$MODE" == "all" ]]; then
   if [[ "$MODE" == search ]]; then
     run_tests_without_building "$result_dir/state.xcresult" build/import.log "${UNIT_SCOPE[@]}" || unit_status=$?
   else
+    UI_SCOPE+=(-only-testing:mtskUITests/SourceFeedsUITests)
     HOSTED_SCOPE=-only-testing:mtskTests/HostedSearchTests
     run_tests_without_building "$result_dir/state.xcresult" build/import.log -only-testing:mtskTests \
       -skip-testing:mtskTests/HostedSearchTests || unit_status=$?
