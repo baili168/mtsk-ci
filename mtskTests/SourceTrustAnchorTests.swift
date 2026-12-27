@@ -8,7 +8,13 @@ final class SourceTrustAnchorTests: XCTestCase {
     private let root = Data(base64Encoded: "MIIBNzCB3aADAgECAghd/ujbvTB40DAKBggqhkjOPQQDAjAXMRUwEwYDVQQDEwxGaXh0dXJlIFJvb3QwHhcNMjMwMTAxMDAwMDAwWhcNNDAwMTAxMDAwMDAwWjAXMRUwEwYDVQQDEwxGaXh0dXJlIFJvb3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARLGOG1lFhWOPKAyDKVy4CMKOyveBfAU813hg82VePL4OFJg5vHnJA9E/S88iclv0F7RpVpG0IR7cgEAq+4iWdFoxMwETAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQDpAI1Hw2T3rBkG6UCxaYwbet0dRPKhO5QKg9UIvgebNgIhANixYNG7JEKnuEApTlrRuhL9C8Mao75b7l2IEroa+pYA")!
     private let leaf = Data(base64Encoded: "MIIBYTCCAQagAwIBAgIEAQIDBDAKBggqhkjOPQQDAjAXMRUwEwYDVQQDEwxGaXh0dXJlIFJvb3QwHhcNMjUwMTAxMDAwMDAwWhcNMjUwNjAxMDAwMDAwWjAYMRYwFAYDVQQDEw1ib29rcy5leGFtcGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErMnRaUuix94HJe1/2mYVeq9wREs9ifK+eriUTU+lp12qDKzGpI2cqX3J+LAy07OvI+4WCO8Vx/+8FufVDpQwuKM/MD0wGAYDVR0RBBEwD4INYm9va3MuZXhhbXBsZTAMBgNVHRMBAf8EAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0kAMEYCIQDJz/yF937ekb/5x6TIdGtNrx3PS0dn3UfrcWbIrZYuAAIhAKGFWI9OukVcQaiJstRw8MSlUMgppfWJqfyGnWuIBDYf")!
 
-    func testPrivateCAStillRequiresCorrectHostPortAndValidDate() throws {
+    func testPrivateCAStillRequiresCorrectHostPortAndValidDate() async throws {
+        let (ca, site) = (root, leaf)
+        try await Task.detached { try Self.checkCertificate(root: ca, leaf: site) }.value
+    }
+
+    private static func checkCertificate(root: Data, leaf: Data) throws {
+        XCTAssertFalse(Thread.isMainThread)
         let grant = try XCTUnwrap(SourceTrustAnchor(sourceURL: "https://books.example:8443/library", certificate: root))
         XCTAssertTrue(grant.matches(host: "BOOKS.EXAMPLE", port: 8443))
         XCTAssertFalse(grant.matches(host: "books.example", port: 443))
@@ -28,6 +34,24 @@ final class SourceTrustAnchorTests: XCTestCase {
         XCTAssertFalse(SecTrustEvaluateWithError(trust, nil), "The original system trust must remain unchanged")
         XCTAssertEqual(SecTrustSetVerifyDate(trust, Date(timeIntervalSince1970: 1_760_000_000) as CFDate), errSecSuccess)
         XCTAssertFalse(grant.validates(trust))
+    }
+
+    @MainActor func testWebViewUsesSystemHandlingForNonTrustChallenges() async throws {
+        let grant = try XCTUnwrap(SourceTrustAnchor(sourceURL: "https://books.example", certificate: root))
+        let space = URLProtectionSpace(host: grant.host, port: grant.port, protocol: "https", realm: nil,
+                                       authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
+        let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil,
+            previousFailureCount: 0, failureResponse: nil, error: nil, sender: TestChallengeSender())
+        for anchor in [nil, grant] {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                SourceTrustAnchor.respondToWebView(challenge, anchor: anchor) { disposition, credential in
+                    XCTAssertTrue(Thread.isMainThread)
+                    XCTAssertEqual(disposition, .performDefaultHandling)
+                    XCTAssertNil(credential)
+                    done.resume()
+                }
+            }
+        }
     }
 
     func testJSSourceWorkerInheritsOnlyItsCallingTaskAnchor() async throws {
@@ -88,4 +112,12 @@ final class SourceTrustAnchorTests: XCTestCase {
         let afterDelete = try await repo.trustAnchor(for: reimported.normalized)
         XCTAssertNil(afterDelete)
     }
+}
+
+private final class TestChallengeSender: NSObject, URLAuthenticationChallengeSender {
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) { XCTFail() }
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) { XCTFail() }
+    func cancel(_ challenge: URLAuthenticationChallenge) { XCTFail() }
+    func performDefaultHandling(for challenge: URLAuthenticationChallenge) { XCTFail() }
+    func rejectProtectionSpaceAndContinue(with challenge: URLAuthenticationChallenge) { XCTFail() }
 }

@@ -1218,7 +1218,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKScript
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        SourceTrustAnchor.respond(to: challenge, anchor: anchor, completion: completionHandler)
+        SourceTrustAnchor.respondToWebView(challenge, anchor: anchor, completion: completionHandler)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

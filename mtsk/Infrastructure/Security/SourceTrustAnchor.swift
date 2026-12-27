@@ -62,18 +62,36 @@ struct SourceTrustAnchor: Hashable, Sendable {
         return SecTrustEvaluateWithError(candidate, nil)
     }
 
-    static func respond(to challenge: URLAuthenticationChallenge, anchor: Self?,
-                        completion: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    private static func credential(for challenge: URLAuthenticationChallenge, anchor: Self?) -> URLCredential? {
         let space = challenge.protectionSpace
         guard let anchor, challenge.previousFailureCount == 0,
               space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               space.protocol?.lowercased() == "https", space.proxyType == nil,
               anchor.matches(host: space.host, port: space.port),
-              let trust = space.serverTrust, anchor.validates(trust) else {
+              let trust = space.serverTrust, anchor.validates(trust) else { return nil }
+        return URLCredential(trust: trust)
+    }
+
+    static func respond(to challenge: URLAuthenticationChallenge, anchor: Self?,
+                        completion: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let result = credential(for: challenge, anchor: anchor)
+        completion(result == nil ? .performDefaultHandling : .useCredential, result)
+    }
+
+    /// WebKit calls its navigation delegate on the main actor. Only return the
+    /// disposition there; chain evaluation can synchronously contact trustd.
+    @MainActor static func respondToWebView(_ challenge: URLAuthenticationChallenge, anchor: Self?,
+        completion: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let anchor else {
             completion(.performDefaultHandling, nil)
             return
         }
-        completion(.useCredential, URLCredential(trust: trust))
+        Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.credential(for: challenge, anchor: anchor)
+            }.value
+            completion(result == nil ? .performDefaultHandling : .useCredential, result)
+        }
     }
 }
 
