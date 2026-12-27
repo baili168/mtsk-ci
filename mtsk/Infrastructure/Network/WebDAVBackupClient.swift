@@ -90,6 +90,12 @@ enum WebDAVBackupError: LocalizedError {
 struct WebDAVBackupClient {
     var session: URLSession = .shared
 
+    /// Depth-1 PROPFIND should be modest, while this permits large backup directories.
+    /// The body is streamed so even chunked responses cannot grow memory without bound.
+    static let maxListingResponseBytes: Int64 = 8 * 1_024 * 1_024
+    /// PUT/DELETE error responses are diagnostic only; never retain an arbitrary server body.
+    private static let maxErrorExcerptBytes: Int64 = 4 * 1_024
+
     func upload(
         data: Data,
         suggestedFilename: String,
@@ -115,23 +121,19 @@ struct WebDAVBackupClient {
         applyAuthorization(authorization, policy: policy, to: &request)
 
         let redirectDelegate = WebDAVRedirectDelegate(policy: policy, authorization: authorization)
-        let (responseData, response) = try await session.upload(
-            for: request,
-            from: data,
-            delegate: redirectDelegate
-        )
+        request.httpBody = data
+        let (bytes, response) = try await session.bytes(for: request, delegate: redirectDelegate)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw WebDAVBackupError.invalidResponse
         }
-        guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 201 || httpResponse.statusCode == 204 else {
-            let body = String(data: responseData, encoding: .utf8) ?? ""
-            throw WebDAVBackupError.uploadFailed(httpResponse.statusCode, body)
-        }
-        let finalURL = httpResponse.url ?? endpoint
-        guard policy.allows(finalURL) else {
+        guard let responseURL = httpResponse.url, policy.allows(responseURL) else {
             throw WebDAVBackupError.untrustedRemoteURL
         }
-        return WebDAVBackupUploadResult(finalURL: finalURL, statusCode: httpResponse.statusCode)
+        let body = try await Self.readBounded(bytes, limit: Self.maxErrorExcerptBytes, throwing: false)
+        guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 201 || httpResponse.statusCode == 204 else {
+            throw WebDAVBackupError.uploadFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
+        }
+        return WebDAVBackupUploadResult(finalURL: responseURL, statusCode: httpResponse.statusCode)
     }
 
     func listBackups(configuration: WebDAVBackupConfiguration) async throws -> [WebDAVBackupRemoteFile] {
@@ -159,19 +161,23 @@ struct WebDAVBackupClient {
         applyAuthorization(authorization, policy: policy, to: &request)
 
         let redirectDelegate = WebDAVRedirectDelegate(policy: policy, authorization: authorization)
-        let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
+        let (bytes, response) = try await session.bytes(for: request, delegate: redirectDelegate)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw WebDAVBackupError.invalidResponse
         }
         guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 207 else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw WebDAVBackupError.listFailed(httpResponse.statusCode, body)
+            let body = try await Self.readBounded(bytes, limit: Self.maxErrorExcerptBytes, throwing: false)
+            throw WebDAVBackupError.listFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
         }
 
         guard let responseURL = httpResponse.url, policy.allows(responseURL) else {
             throw WebDAVBackupError.untrustedRemoteURL
         }
 
+        if httpResponse.expectedContentLength > Self.maxListingResponseBytes {
+            throw WebDAVBackupError.responseTooLarge(Self.maxListingResponseBytes)
+        }
+        let data = try await Self.readBounded(bytes, limit: Self.maxListingResponseBytes, throwing: true)
         let parsedFiles: [WebDAVBackupRemoteFile] = WebDAVPropfindParser.parse(data: data, policy: policy)
         let backupFiles: [WebDAVBackupRemoteFile] = parsedFiles.filter { file in
             file.isLikelyBackup
@@ -263,16 +269,16 @@ struct WebDAVBackupClient {
         applyAuthorization(authorization, policy: policy, to: &request)
 
         let redirectDelegate = WebDAVRedirectDelegate(policy: policy, authorization: authorization)
-        let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
+        let (bytes, response) = try await session.bytes(for: request, delegate: redirectDelegate)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw WebDAVBackupError.invalidResponse
         }
         guard let responseURL = httpResponse.url, policy.allows(responseURL) else {
             throw WebDAVBackupError.untrustedRemoteURL
         }
+        let body = try await Self.readBounded(bytes, limit: Self.maxErrorExcerptBytes, throwing: false)
         guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 404 else {
-            let body = String(data: data, encoding: .utf8) ?? ""
-            throw WebDAVBackupError.deleteFailed(httpResponse.statusCode, body)
+            throw WebDAVBackupError.deleteFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
         }
     }
 
