@@ -854,6 +854,22 @@ actor Database {
         )
     }
 
+    // Both initial import and repair use one identity projection. Never use the
+    // site URL of a native source or retry a different identity on conflict.
+    private static func projectLegacySourceURLs(dbPointer: OpaquePointer) throws {
+        try execute("""
+            UPDATE OR IGNORE sources
+            SET book_source_url = CASE WHEN json_valid(raw_json) THEN COALESCE(
+                NULLIF(TRIM(json_extract(raw_json, '$.bookSourceUrl')), ''),
+                NULLIF(TRIM(json_extract(raw_json, '$.legadoSource.bookSourceUrl')), ''),
+                source_url) ELSE source_url END
+            WHERE (book_source_url = '' OR book_source_url IS NULL)
+              AND CASE WHEN json_valid(normalized_json) THEN
+                COALESCE(json_extract(normalized_json, '$.ruleEngine'), '') NOT IN ('xiangse-adapter', 'legacy-xiangse')
+                ELSE 0 END;
+            """, dbPointer: dbPointer)
+    }
+
     private static func createTables(dbPointer: OpaquePointer?) throws {
         guard let dbPointer else {
             throw ReaderError.storageFailure("database unavailable")
@@ -895,39 +911,25 @@ actor Database {
             column: "custom_order",
             definition: "INTEGER NOT NULL DEFAULT 0"
         )
+        // An unmarked old database may already have the partial unique index.
+        // Rebuild it inside this migration transaction after resolving collisions.
+        try execute("DROP INDEX IF EXISTS idx_sources_book_source_url;", dbPointer: dbPointer)
+        try projectLegacySourceURLs(dbPointer: dbPointer)
         try execute(
             """
-            UPDATE sources
-            SET book_source_url = TRIM(json_extract(raw_json, '$.bookSourceUrl'))
-            WHERE (book_source_url = '' OR book_source_url IS NULL)
-              AND json_valid(raw_json) = 1
-              AND json_extract(raw_json, '$.bookSourceUrl') IS NOT NULL
-              AND TRIM(json_extract(raw_json, '$.bookSourceUrl')) <> '';
+            UPDATE sources SET book_source_url = ''
+            WHERE CASE WHEN json_valid(normalized_json) THEN
+                json_extract(normalized_json, '$.ruleEngine') IN ('xiangse-adapter', 'legacy-xiangse')
+                ELSE 0 END;
             """,
             dbPointer: dbPointer
         )
+        // Preserve every primary key and its dependents. Only the last ordinary
+        // row owns the URL projection, as before; older aliases remain addressable
+        // but disabled, so upgrading cannot silently enable duplicate searches.
         try execute(
             """
-            UPDATE sources
-            SET book_source_url = TRIM(json_extract(raw_json, '$.legadoSource.bookSourceUrl'))
-            WHERE (book_source_url = '' OR book_source_url IS NULL)
-              AND json_valid(raw_json) = 1
-              AND json_extract(raw_json, '$.legadoSource.bookSourceUrl') IS NOT NULL
-              AND TRIM(json_extract(raw_json, '$.legadoSource.bookSourceUrl')) <> '';
-            """,
-            dbPointer: dbPointer
-        )
-        try execute(
-            """
-            UPDATE sources
-            SET book_source_url = source_url
-            WHERE book_source_url = '' OR book_source_url IS NULL;
-            """,
-            dbPointer: dbPointer
-        )
-        try execute(
-            """
-            DELETE FROM sources
+            UPDATE sources SET book_source_url = '', enable = 0
             WHERE book_source_url <> ''
               AND rowid NOT IN (
                 SELECT MAX(rowid)
@@ -1442,40 +1444,7 @@ actor Database {
         try withTransaction(dbPointer: dbPointer) {
             let migrationID = "012_source_metadata_repair_once"
             guard try !migrationApplied(migrationID, dbPointer: dbPointer) else { return }
-            try execute(
-                """
-                UPDATE OR IGNORE sources
-                SET book_source_url = TRIM(json_extract(raw_json, '$.bookSourceUrl'))
-                WHERE (book_source_url = '' OR book_source_url IS NULL)
-                  AND json_valid(raw_json) = 1
-                  AND json_extract(raw_json, '$.bookSourceUrl') IS NOT NULL
-                  AND TRIM(json_extract(raw_json, '$.bookSourceUrl')) <> '';
-                """,
-                dbPointer: dbPointer
-            )
-            try execute(
-                """
-                UPDATE OR IGNORE sources
-                SET book_source_url = TRIM(json_extract(raw_json, '$.legadoSource.bookSourceUrl'))
-                WHERE (book_source_url = '' OR book_source_url IS NULL)
-                  AND json_valid(raw_json) = 1
-                  AND json_extract(raw_json, '$.legadoSource.bookSourceUrl') IS NOT NULL
-                  AND TRIM(json_extract(raw_json, '$.legadoSource.bookSourceUrl')) <> '';
-                """,
-                dbPointer: dbPointer
-            )
-            // 原生香色源的 book_source_url 故意留空（同站多源共用网址，见 SQLiteSourceRepository.upsertLocked），
-            // 每次启动的修复不能把网址填回去，否则其中一行又会被按网址认成「已有书源」。
-            try execute(
-                """
-                UPDATE OR IGNORE sources
-                SET book_source_url = source_url
-                WHERE (book_source_url = '' OR book_source_url IS NULL)
-                  AND NOT (json_valid(normalized_json) = 1
-                           AND json_extract(normalized_json, '$.ruleEngine') = 'xiangse-adapter');
-                """,
-                dbPointer: dbPointer
-            )
+            try projectLegacySourceURLs(dbPointer: dbPointer)
             try execute(
                 """
                 UPDATE sources

@@ -97,6 +97,38 @@ final class DatabaseStartupTests: XCTestCase {
         XCTAssertEqual(secondRows.first?.integer("count"), firstCount)
     }
 
+    func testUnmarkedSchemaKeepsSameSiteAliasesAndProgressAcrossMigrationAndReopen() async throws {
+        // Synthetic pre-marker fixture, not a claim about the prevalence of old installations.
+        let file = "unmarked-sources-\(UUID().uuidString).sqlite"
+        let (seed, _) = try makeDatabase(filename: file)
+        try await seed.execute("DELETE FROM schema_migrations WHERE id IN ('001_initial_schema', '012_source_metadata_repair_once');")
+        for (alias, engine) in [("old", "legado"), ("owner", "legado"), ("a", "xiangse-adapter"), ("b", "legacy-xiangse")] {
+            try await seed.execute("""
+                INSERT INTO sources(id, alias, source_name, source_url, enable, weight, raw_json, normalized_json, created_at, updated_at)
+                VALUES (?1, ?1, ?1, 'https://same.example', 1, 1, '{}', ?2, 1, 1);
+                """, bindings: [.text(alias), .text("{\"ruleEngine\":\"\(engine)\"}")])
+            try await seed.execute("""
+                INSERT INTO reading_progress(id, book_id, source_id, chapter_url, chapter_title, offset, created_at, updated_at)
+                VALUES (?1, ?1, ?1, 'chapter', 'title', 42, 1, 1);
+                """, bindings: [.text(alias)])
+        }
+        for _ in 0..<2 {
+            let db = Database(filename: file)
+            let rows = try await db.query("""
+                SELECT s.id, s.book_source_url, s.enable, p.offset FROM sources s
+                JOIN reading_progress p ON p.source_id = s.id ORDER BY s.id;
+                """)
+            XCTAssertEqual(rows.map { $0.string("id") }, ["a", "b", "old", "owner"])
+            XCTAssertEqual(rows.map { $0.string("book_source_url") }, ["", "", "", "https://same.example"])
+            XCTAssertEqual(rows.map { $0.integer("enable") }, [1, 1, 0, 1])
+            XCTAssertTrue(rows.allSatisfy { $0.double("offset") == 42 })
+            let index = try await db.query("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sources_book_source_url';")
+            XCTAssertEqual(index.count, 1)
+            let violations = try await db.query("PRAGMA foreign_key_check;")
+            XCTAssertTrue(violations.isEmpty)
+        }
+    }
+
     /// Characterization fixture for P1 startup tracing: exercise both a fresh
     /// named database and a reopen without asserting a machine-dependent time.
     /// The production `Database.init` emits begin/end PerfTrace rows; this test

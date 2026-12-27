@@ -59,6 +59,12 @@ final class SourceMutationIsolationTests: XCTestCase {
 
     @MainActor func testBatchDeleteOnlyTouchesSelectedIDsEvenIfXBSIDIsURL() async throws {
         let (db, repository) = try await library(legadoID: "阅读", xbsID: sharedURL)
+        let exact = try await repository.fetchSource(alias: sharedURL)
+        let owner = try await repository.fetchSource(bookSourceUrl: sharedURL)
+        let stamp = try await repository.fetchSourceStamp(alias: sharedURL)
+        XCTAssertEqual(exact?.alias, sharedURL)
+        XCTAssertEqual(owner?.alias, "阅读")
+        XCTAssertEqual(stamp?.ruleEngine, exact?.normalized.ruleEngine)
         try await repository.deleteSources([sharedURL, sharedURL, "", " 不存在 "])
         try await assertRows(db, ["阅读": true, "乙": true])
     }

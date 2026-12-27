@@ -2,10 +2,9 @@ import Foundation
 
 extension SQLiteSourceRepository {
     func fetchSourceType(alias: String) async throws -> String? {
-        let rows = try await database.query("""
-            SELECT list_metadata FROM sources
-            WHERE alias = ? OR id = ? OR book_source_url = ? OR source_url = ? LIMIT 1;
-            """, bindings: [.text(alias), .text(alias), .text(alias), .text(alias)])
+        guard !alias.isEmpty else { return nil }
+        let rows = try await database.query("SELECT list_metadata FROM sources " + Self.sourceLookupClause,
+                                            bindings: [.text(alias)])
         guard let row = rows.first else { return nil }
         if let metadata = try? JSONDecoder().decode(SourceSummary.Metadata.self,
             from: Data(row.string("list_metadata").utf8)) { return metadata.sourceType }

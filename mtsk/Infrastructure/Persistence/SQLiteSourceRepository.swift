@@ -463,10 +463,18 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         return source
     }
 
+    // Exact row identity beats the URL owner, which beats a legacy site URL.
+    // Keep detail, execution stamps and shelf routing on the same row.
+    static let sourceLookupClause = """
+        WHERE alias = ?1 OR id = ?1 OR book_source_url = ?1 OR source_url = ?1
+        ORDER BY CASE WHEN id = ?1 THEN 0 WHEN alias = ?1 THEN 1
+                      WHEN book_source_url = ?1 THEN 2 ELSE 3 END, rowid DESC LIMIT 1;
+        """
+
     func fetchSource(alias: String) async throws -> StoredSource? {
+        guard !alias.isEmpty else { return nil }
         let rows = try await database.query(
-            "SELECT * FROM sources WHERE alias = ? OR id = ? OR book_source_url = ? OR source_url = ? LIMIT 1;",
-            bindings: [.text(alias), .text(alias), .text(alias), .text(alias)]
+            "SELECT * FROM sources " + Self.sourceLookupClause, bindings: [.text(alias)]
         )
         guard let row = rows.first else {
             return nil
@@ -477,12 +485,10 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     /// 香色内核的分流每次都要确认书源有没有改过；只读版本戳与规则引擎，不解码整行
     /// （`decodeStoredSource` 要解两份 JSON，实测每条约 1 ms）。查找条件与 `fetchSource(alias:)` 相同。
     func fetchSourceStamp(alias: String) async throws -> (updatedAt: Date, ruleEngine: String?)? {
+        guard !alias.isEmpty else { return nil }
         let rows = try await database.query(
-            """
-            SELECT updated_at, json_extract(normalized_json, '$.ruleEngine') AS rule_engine FROM sources
-            WHERE alias = ? OR id = ? OR book_source_url = ? OR source_url = ? LIMIT 1;
-            """,
-            bindings: [.text(alias), .text(alias), .text(alias), .text(alias)]
+            "SELECT updated_at, json_extract(normalized_json, '$.ruleEngine') AS rule_engine FROM sources "
+                + Self.sourceLookupClause, bindings: [.text(alias)]
         )
         guard let row = rows.first else { return nil }
         let engine = row.string("rule_engine")
@@ -495,8 +501,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
             return nil
         }
         let rows = try await database.query(
-            "SELECT * FROM sources WHERE book_source_url = ? OR source_url = ? LIMIT 1;",
-            bindings: [.text(trimmed), .text(trimmed)]
+            "SELECT * FROM sources WHERE book_source_url = ?1 OR source_url = ?1 ORDER BY (book_source_url = ?1) DESC, rowid DESC LIMIT 1;",
+            bindings: [.text(trimmed)]
         )
         guard let row = rows.first else {
             return nil
