@@ -75,15 +75,16 @@ private final class WebDAVResponseLimitURLProtocol: URLProtocol {
         }
         let status: Int
         let bodySize: Int
+        let requestBody = Self.readBody(request)
         switch (request.httpMethod ?? "GET", url.path) {
         case ("PROPFIND", let path) where path.contains("oversized-list"):
             status = 207
             bodySize = Int(WebDAVBackupClient.maxListingResponseBytes) + 1
         case ("PUT", let path) where path.contains("put-error"):
-            status = request.httpBody?.count == 6 ? 507 : 400
+            status = requestBody == Data("backup".utf8) ? 507 : 400
             bodySize = 128 * 1_024
         case ("PUT", let path) where path.contains("put-large-success"):
-            status = request.httpBody?.count == 6 ? 200 : 400
+            status = requestBody == Data("backup".utf8) ? 200 : 400
             bodySize = 128 * 1_024
         case ("DELETE", let path) where path.contains("delete-error"):
             status = 500
@@ -111,4 +112,19 @@ private final class WebDAVResponseLimitURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    private static func readBody(_ request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 8 * 1_024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            body.append(contentsOf: buffer.prefix(count))
+        }
+        return body
+    }
 }
