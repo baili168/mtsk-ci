@@ -375,8 +375,12 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         defer { invalidateExecutionIndex() }
         try await operationGate.acquire()
         do {
-            let invalidatedFilePaths = try await contentFilePaths(aliases: unique)
             let chunkSize = 400
+            var invalidatedFilePaths: [String] = []
+            for start in stride(from: 0, to: unique.count, by: chunkSize) {
+                let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
+                invalidatedFilePaths += try await contentFilePaths(aliases: chunk)
+            }
             var statements: [SQLiteStatement] = []
             statements += invalidateSourceCacheStatements(aliases: unique)
             var start = 0

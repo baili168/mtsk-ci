@@ -283,4 +283,27 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         XCTAssertNil(removed)
         XCTAssertEqual(retained?.cleanContent, "body-keep-b")
     }
+
+    func testLargeBatchDeleteCollectsCachePathsWithinSQLiteBindingLimit() async throws {
+        let filename = try databaseFixture("large-batch-delete")
+        let database = Database(filename: filename)
+        let repository = SQLiteSourceRepository(database: database)
+        let aliases = (0..<1_100).map { "bulk-delete-\($0)" }
+        let statements = aliases.map { alias in
+            SQLiteStatement(
+                """
+                INSERT INTO sources (id, alias, source_name, source_url, enable, weight,
+                                     raw_json, normalized_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, 0, '{}', '{}', 1, 1);
+                """,
+                bindings: [.text(alias), .text(alias), .text(alias), .text("https://\(alias).example")]
+            )
+        }
+        try await database.executeTransaction(statements)
+
+        try await repository.deleteSources(aliases)
+
+        let remaining = try await database.query("SELECT COUNT(*) AS count FROM sources;")
+        XCTAssertEqual(remaining.first?.integer("count"), 0)
+    }
 }
