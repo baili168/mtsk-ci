@@ -748,7 +748,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
         let wasInBookshelf = isPersistedBookshelfEntry
         let belongsToShelf = wasInBookshelf || defaults.bool(forKey: "bs_autoAddOnRead")
         do {
-            try await persistProgress(isInBookshelf: belongsToShelf, shouldCacheCover: false)
+            try await persistProgress(isInBookshelf: belongsToShelf, explicitAdd: false)
             // 数据库对书架标记只升不降，这里也只升不降：并发的加入书架不会被旧保存冲掉。
             if belongsToShelf {
                 isPersistedBookshelfEntry = true
@@ -769,22 +769,22 @@ final class AudioBookPlayerViewModel: ObservableObject {
         }
         isAddingToBookshelf = true
         defer { isAddingToBookshelf = false }
-        try await persistProgress(isInBookshelf: true, shouldCacheCover: true)
+        try await persistProgress(isInBookshelf: true, explicitAdd: true)
         isPersistedBookshelfEntry = true
         NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
     }
 
-    private func persistProgress(isInBookshelf: Bool, shouldCacheCover: Bool) async throws {
+    private func persistProgress(isInBookshelf: Bool, explicitAdd: Bool) async throws {
         let previous = progressWriteTail
         let write = Task { @MainActor [weak self] in
             await previous?.value
-            try await self?.writeProgress(isInBookshelf: isInBookshelf, shouldCacheCover: shouldCacheCover)
+            try await self?.writeProgress(isInBookshelf: isInBookshelf, explicitAdd: explicitAdd)
         }
         progressWriteTail = Task { _ = try? await write.value }
         try await write.value
     }
 
-    private func writeProgress(isInBookshelf: Bool, shouldCacheCover: Bool) async throws {
+    private func writeProgress(isInBookshelf: Bool, explicitAdd: Bool) async throws {
         let offset = currentTime
         let chapter = currentChapter
         let locator = ReaderLocator.legacy(
@@ -808,7 +808,8 @@ final class AudioBookPlayerViewModel: ObservableObject {
             locator: locator,
             isInBookshelf: isInBookshelf,
             updatedAt: Date(),
-            shouldCacheCover: shouldCacheCover
+            shouldCacheCover: explicitAdd,
+            shelfIntent: explicitAdd ? .addToCurrentShelf : nil
         )
     }
 

@@ -3,6 +3,28 @@ import XCTest
 
 @MainActor
 final class ReaderProgressLifecycleTests: XCTestCase {
+    func testExplicitRemovalSurvivesNextAutosaveEvenWhenAutoAddIsEnabled() async throws {
+        let (store, progress, _) = try await makeReader()
+        let defaults = UserDefaults.standard
+        let old = defaults.object(forKey: "bs_autoAddOnRead")
+        defer { defaults.set(old, forKey: "bs_autoAddOnRead") }
+        defaults.set(true, forKey: "bs_autoAddOnRead")
+        try await store.addToBookshelf()
+        let onShelf = try await progress.fetch(bookID: store.bookID)
+        XCTAssertEqual(onShelf?.isInBookshelf, true)
+        try await store.removeFromBookshelf()
+        XCTAssertFalse(store.isPersistedBookshelfEntry)
+        let offShelf = try await progress.fetch(bookID: store.bookID)
+        XCTAssertEqual(offShelf?.isInBookshelf, false)
+        await store.persist(offset: 4)
+        let afterSave = try await progress.fetch(bookID: store.bookID)
+        XCTAssertEqual(afterSave?.isInBookshelf, false)
+        XCTAssertEqual(afterSave?.offset, 4)
+        try await store.addToBookshelf()
+        let readded = try await progress.fetch(bookID: store.bookID)
+        XCTAssertEqual(readded?.isInBookshelf, true)
+    }
+
     func testFlushCancelsPendingDebounceAndPersistsCapturedVisiblePage() async throws {
         let (store, progress, chapter) = try await makeReader()
         let expectedGeneration = store.currentGeneration

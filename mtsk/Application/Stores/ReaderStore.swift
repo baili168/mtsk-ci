@@ -481,6 +481,8 @@ final class ReaderStore: ObservableObject {
     )
     private var sourceSwitchOperationID: UUID?
     @Published private(set) var isPersistedBookshelfEntry: Bool
+    // Explicit removal wins over automatic re-add during this reading session.
+    private var manuallyRemovedBookID: String?
     @Published private(set) var isAddingToBookshelf = false
     private let progressSaveGate = ReaderProgressSaveGate()
     private var progressSavesSuspended = false
@@ -1406,43 +1408,20 @@ final class ReaderStore: ObservableObject {
     /// New saves are suspended until membership is durable, so they cannot
     /// overwrite it with a captured `false` value. Source switches share this gate.
     func addToBookshelf() async throws {
-        guard !isAddingToBookshelf, !isSwitchingSource,
-              !progressSavesSuspended, sourceSwitchConflict == nil else {
-            throw ReaderError.storageFailure("正在保存或换源，请稍后再试。")
-        }
-        guard !isPersistedBookshelfEntry else { return }
-        let expectedBookID = bookID
-        isAddingToBookshelf = true
-        suspendProgressSaves()
-        defer {
-            resumeProgressSaves()
-            isAddingToBookshelf = false
-        }
-        try await progressSaveGate.waitUntilDrained()
-        try Task.checkCancellation()
-        guard bookID == expectedBookID else { throw CancellationError() }
-        let snapshot = makeProgressSaveSnapshot(offset: lastSavedOffset, update: lastProgressUpdate)
-        try await progressService.save(
-            bookID: snapshot.bookID, bookTitle: snapshot.bookTitle,
-            bookAuthor: snapshot.bookAuthor, coverURL: snapshot.bookCoverURL,
-            chapterURL: snapshot.chapterURL, chapterTitle: snapshot.chapterTitle,
-            offset: snapshot.offset, locator: snapshot.locator,
-            isInBookshelf: true, updatedAt: snapshot.updatedAt
-        )
-        // There is no suspension between confirming identity and publishing it.
-        guard bookID == expectedBookID else { throw CancellationError() }
-        isPersistedBookshelfEntry = true
-        NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
+        try await changeShelfMembership(to: true)
     }
 
-    /// Remove from the shelf while keeping the reading position, bookmarks and
-    /// notes. Only the shelf flag changes; the reader's current page is kept.
+    /// Unlike shelf deletion, keep the book's position, bookmarks and notes.
     func removeFromBookshelf() async throws {
+        try await changeShelfMembership(to: false)
+    }
+
+    private func changeShelfMembership(to onShelf: Bool) async throws {
         guard !isAddingToBookshelf, !isSwitchingSource,
               !progressSavesSuspended, sourceSwitchConflict == nil else {
             throw ReaderError.storageFailure("正在保存或换源，请稍后再试。")
         }
-        guard isPersistedBookshelfEntry else { return }
+        guard onShelf != isPersistedBookshelfEntry else { return }
         let expectedBookID = bookID
         isAddingToBookshelf = true
         suspendProgressSaves()
@@ -1459,10 +1438,12 @@ final class ReaderStore: ObservableObject {
             bookAuthor: snapshot.bookAuthor, coverURL: snapshot.bookCoverURL,
             chapterURL: snapshot.chapterURL, chapterTitle: snapshot.chapterTitle,
             offset: snapshot.offset, locator: snapshot.locator,
-            isInBookshelf: false, updatedAt: snapshot.updatedAt
+            isInBookshelf: onShelf, updatedAt: snapshot.updatedAt,
+            shelfIntent: onShelf ? .addToCurrentShelf : .removeKeepingProgress
         )
         guard bookID == expectedBookID else { throw CancellationError() }
-        isPersistedBookshelfEntry = false
+        manuallyRemovedBookID = onShelf ? nil : expectedBookID
+        isPersistedBookshelfEntry = onShelf
         NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
     }
 
@@ -1497,7 +1478,8 @@ final class ReaderStore: ObservableObject {
             }
         }
         do {
-            let belongsToShelf = isPersistedBookshelfEntry || UserDefaults.standard.bool(forKey: "bs_autoAddOnRead")
+            let belongsToShelf = isPersistedBookshelfEntry || (manuallyRemovedBookID != snapshot.bookID
+                && UserDefaults.standard.bool(forKey: "bs_autoAddOnRead"))
             try await progressService.save(
                 bookID: snapshot.bookID,
                 bookTitle: snapshot.bookTitle,
@@ -2461,7 +2443,7 @@ final class ReaderStore: ObservableObject {
             lastSavedOffset = 0
             lastProgressUpdate = nil
         }
-        isPersistedBookshelfEntry = persisted?.isInBookshelf == true || targetExtra != nil
+        isPersistedBookshelfEntry = persisted?.isInBookshelf ?? (targetExtra != nil)
         // One-shot restore consumed here; load() must not re-apply it.
         didBootstrapProgress = true
         clearChapterContentMemoryCache()

@@ -221,22 +221,20 @@ struct FetchBookshelfUseCase {
         sourceID: String,
         bookID: String,
         detailURL: String?,
-        chapterURL: String
+        chapterURL: String,
+        retryIfChanged: Bool = true
     ) async -> BookshelfCatalogSummary? {
         guard let cacheRepository else { return nil }
-        var candidateURLs = Self.directCatalogCandidates(detailURL: detailURL, bookID: bookID)
+        let generation = await cacheRepository.catalogGeneration(for: sourceID)
+        let direct = Self.directCatalogCandidates(detailURL: detailURL, bookID: bookID)
         let prior = try? await cacheRepository.fetchBookshelfCatalogSummary(bookID: bookID)
-        if let prior, prior.sourceID == sourceID, prior.chapterCount > 1 {
-            // A stale detail-keyed one-row cache must not shadow the bound full TOC.
-            candidateURLs.insert(prior.cacheChapterListURL, at: 0)
-        }
         if let stored = prior,
-           await isCurrent(stored, sourceID: sourceID, directCandidates: candidateURLs, repository: cacheRepository) {
+           await isCurrent(stored, sourceID: sourceID, directCandidates: direct, repository: cacheRepository) {
             return stored
         }
         guard let entry = await cachedChapterListEntry(
             sourceID: sourceID,
-            candidateURLs: candidateURLs,
+            candidateURLs: direct, prior: prior,
             chapterURL: chapterURL,
             repository: cacheRepository
         ) else { return nil }
@@ -250,12 +248,23 @@ struct FetchBookshelfUseCase {
             latestChapterTitle: chapters.last(where: { !$0.isVolume })?.title,
             catalogURL: ReadingDataHealth.trustedChapterListURL(entry.chapterListURL) ?? Self.catalogURL(in: chapters)
         )
-        try? await cacheRepository.saveBookshelfCatalogSummary(summary)
+        do {
+            try await cacheRepository.saveBookshelfCatalogSummary(summary, expecting: generation)
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            if await cacheRepository.catalogGeneration(for: sourceID) != generation {
+                guard retryIfChanged else { return nil }
+                return await catalogSummary(sourceID: sourceID, bookID: bookID, detailURL: detailURL,
+                                            chapterURL: chapterURL, retryIfChanged: false)
+            }
+            // Caching is optional, but a deleted/replaced target cannot be presented.
+            guard await isCurrent(summary, sourceID: sourceID, directCandidates: direct, repository: cacheRepository) else { return nil }
+        }
         return summary
     }
 
-    /// 摘要仍有效：来源一致、它取自的缓存行抓取时间没变；并且详情地址若已有直查能命中的目录行，
-    /// 那一行就是摘要用的那一行（原逻辑直查优先，不能被更早的同源查找结果顶替）。
+    /// Only reuse a complete row at its original revision. A newer direct
+    /// candidate requires re-selection, not unconditional reuse of the prior URL.
     private func isCurrent(
         _ stored: BookshelfCatalogSummary,
         sourceID: String,
@@ -266,12 +275,12 @@ struct FetchBookshelfUseCase {
               let fetchedAts = try? await repository.chapterListFetchedAt(
                 sourceID: sourceID, chapterListURL: stored.cacheChapterListURL
               ),
-              fetchedAts.contains(where: { abs($0 - stored.cacheFetchedAt) < 0.001 }) else { return false }
+              fetchedAts.contains(where: { abs($0 - stored.cacheFetchedAt) < 0.000001 }) else { return false }
         let storedKey = normalizedChapterURLMatchText(stored.cacheChapterListURL)
         for candidate in directCandidates {
-            guard let rows = try? await repository.chapterListFetchedAt(sourceID: sourceID, chapterListURL: candidate),
-                  !rows.isEmpty else { continue }
-            return normalizedChapterURLMatchText(candidate) == storedKey
+            if normalizedChapterURLMatchText(candidate) == storedKey { return true }
+            if let rows = try? await repository.chapterListFetchedAt(sourceID: sourceID, chapterListURL: candidate),
+               rows.contains(where: { $0 > stored.cacheFetchedAt }) { return false }
         }
         return true
     }
@@ -291,15 +300,22 @@ struct FetchBookshelfUseCase {
     private func cachedChapterListEntry(
         sourceID: String,
         candidateURLs: [String],
+        prior: BookshelfCatalogSummary?,
         chapterURL: String,
         repository: any CacheRepositoryProtocol
     ) async -> ChapterListCacheEntry? {
+        var candidates = candidateURLs
+        if let prior, prior.sourceID == sourceID, prior.chapterCount > 1,
+           !candidates.contains(where: { normalizedChapterURLMatchText($0) == normalizedChapterURLMatchText(prior.cacheChapterListURL) }) {
+            candidates.append(prior.cacheChapterListURL)
+        }
         var single: ChapterListCacheEntry?
-        for candidateURL in candidateURLs {
+        for candidateURL in candidates {
             if let cached = try? await repository.fetchChapterList(
                 sourceID: sourceID,
                 chapterListURL: candidateURL
-            ), !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == sourceID }) {
+            ), cached.isUsableCompleteCatalog, cached.sourceID == sourceID,
+               !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == sourceID }) {
                 if cached.chapters.count == 1 { single = cached; continue }
                 return cached
             }
@@ -307,7 +323,8 @@ struct FetchBookshelfUseCase {
         if let cached = try? await repository.fetchChapterListContaining(
             sourceID: sourceID,
             chapterURL: chapterURL
-        ), !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == sourceID }) {
+        ), cached.isUsableCompleteCatalog, cached.sourceID == sourceID,
+           !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == sourceID }) {
             return cached
         }
         return single
@@ -317,16 +334,20 @@ struct FetchBookshelfUseCase {
     /// 没有摘要（测试替身、旧数据）时按原路径查找。
     func cachedChapters(for item: BookshelfItemViewData) async -> [ChapterItem]? {
         guard let cacheRepository else { return nil }
-        if let stored = try? await cacheRepository.fetchBookshelfCatalogSummary(bookID: item.bookID),
-           stored.sourceID == item.sourceID,
+        let direct = Self.directCatalogCandidates(detailURL: item.detailURL, bookID: item.bookID)
+        let prior = try? await cacheRepository.fetchBookshelfCatalogSummary(bookID: item.bookID)
+        if let stored = prior,
+           await isCurrent(stored, sourceID: item.sourceID, directCandidates: direct, repository: cacheRepository),
            let cached = try? await cacheRepository.fetchChapterList(
                sourceID: item.sourceID, chapterListURL: stored.cacheChapterListURL
-           ), !cached.chapters.isEmpty {
+           ), cached.isUsableCompleteCatalog, cached.sourceID == item.sourceID,
+           abs(cached.fetchedAt.timeIntervalSince1970 - stored.cacheFetchedAt) < 0.000001,
+           !cached.chapters.isEmpty, cached.chapters.allSatisfy({ $0.sourceID == item.sourceID }) {
             return ReaderCatalogOrder.normalize(cached.chapters)
         }
         guard let entry = await cachedChapterListEntry(
             sourceID: item.sourceID,
-            candidateURLs: Self.directCatalogCandidates(detailURL: item.detailURL, bookID: item.bookID),
+            candidateURLs: direct, prior: prior,
             chapterURL: item.chapterURL,
             repository: cacheRepository
         ) else { return nil }

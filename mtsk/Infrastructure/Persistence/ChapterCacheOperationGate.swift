@@ -15,6 +15,23 @@ actor ChapterCacheOperationGate {
 
     private var isHeld = false
     private var waiters: [Waiter] = []
+    // Shared by repositories backed by the same Database. Only catalog writes
+    // advance this token; body prefetches must not starve summary publication.
+    private var catalogClock: UInt64 = 0
+    private var clearedAt: UInt64 = 0
+    private var catalogWrites: [String: UInt64] = [:]
+
+    func catalogGeneration(for sourceID: String) -> UInt64 { catalogWrites[sourceID] ?? clearedAt }
+
+    func didWriteCatalog(for sourceID: String? = nil) {
+        catalogClock &+= 1
+        if let sourceID, catalogWrites.count < 4096 || catalogWrites[sourceID] != nil {
+            catalogWrites[sourceID] = catalogClock
+        } else {
+            catalogWrites.removeAll()
+            clearedAt = catalogClock
+        }
+    }
 
     func acquire() async throws {
         try Task.checkCancellation()

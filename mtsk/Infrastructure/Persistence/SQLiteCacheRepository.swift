@@ -208,7 +208,7 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
             let rows = try await database.query(
                 """
                 SELECT * FROM chapter_list_cache
-                WHERE source_id = ?
+                WHERE source_id = ? AND catalog_state = 'complete'
                 ORDER BY (instr(chapters_json, ?) > 0) DESC, fetched_at DESC
                 LIMIT 100;
                 """,
@@ -251,24 +251,35 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
         )
     }
 
-    func saveBookshelfCatalogSummary(_ summary: BookshelfCatalogSummary) async throws {
-        try await database.execute(
-            """
-            INSERT OR REPLACE INTO bookshelf_catalog_summary (
-                book_id, source_id, cache_chapter_list_url, cache_fetched_at,
-                chapter_count, latest_chapter_title, catalog_url
-            ) VALUES (?, ?, ?, ?, ?, ?, ?);
-            """,
-            bindings: [
-                .text(summary.bookID),
-                .text(summary.sourceID),
-                .text(summary.cacheChapterListURL),
-                .double(summary.cacheFetchedAt),
-                .integer(Int64(summary.chapterCount)),
-                summary.latestChapterTitle.map(SQLiteValue.text) ?? .null,
-                summary.catalogURL.map(SQLiteValue.text) ?? .null
-            ]
-        )
+    func catalogGeneration(for sourceID: String) async -> UInt64 { await operationGate.catalogGeneration(for: sourceID) }
+
+    func saveBookshelfCatalogSummary(_ summary: BookshelfCatalogSummary, expecting generation: UInt64) async throws {
+        try await withExclusiveCacheAccess {
+            // The row may still exist even when a newer TOC at another URL
+            // superseded it. Do not re-publish a snapshot across that write.
+            guard await operationGate.catalogGeneration(for: summary.sourceID) == generation else {
+                throw ReaderError.storageFailure("目录已变更，请刷新书架。")
+            }
+            let normalized = summary.sourceID + "::" + normalizedChapterURLMatchText(summary.cacheChapterListURL)
+            let legacy = summary.sourceID + "::" + summary.cacheChapterListURL
+            let rows = try await database.query("""
+                INSERT OR REPLACE INTO bookshelf_catalog_summary (
+                    book_id, source_id, cache_chapter_list_url, cache_fetched_at,
+                    chapter_count, latest_chapter_title, catalog_url
+                ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (
+                    SELECT 1 FROM chapter_list_cache WHERE source_id = ?2 AND catalog_state = 'complete'
+                      AND id = (SELECT id FROM chapter_list_cache WHERE id IN (?8, ?9)
+                                ORDER BY (id = ?8) DESC LIMIT 1)
+                      AND ABS(fetched_at - ?4) < 0.000001
+                ) RETURNING book_id;
+                """, bindings: [
+                    .text(summary.bookID), .text(summary.sourceID), .text(summary.cacheChapterListURL),
+                    .double(summary.cacheFetchedAt), .integer(Int64(summary.chapterCount)),
+                    summary.latestChapterTitle.map(SQLiteValue.text) ?? .null,
+                    summary.catalogURL.map(SQLiteValue.text) ?? .null, .text(normalized), .text(legacy)
+                ])
+            guard !rows.isEmpty else { throw ReaderError.storageFailure("目录缓存已失效，请刷新书架。") }
+        }
     }
 
     func chapterListFetchedAt(sourceID: String, chapterListURL: String) async throws -> [Double] {
@@ -276,8 +287,13 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
         let normalizedID = "\(sourceID)::\(normalizedChapterURLMatchText(chapterListURL))"
         let legacyID = "\(sourceID)::\(chapterListURL)"
         let rows = try await database.query(
-            "SELECT fetched_at FROM chapter_list_cache WHERE id IN (?, ?);",
-            bindings: [.text(normalizedID), .text(legacyID)]
+            """
+            SELECT fetched_at FROM (
+                SELECT source_id, fetched_at, catalog_state FROM chapter_list_cache
+                WHERE id IN (?1, ?2) ORDER BY (id = ?1) DESC LIMIT 1
+            ) WHERE source_id = ?3 AND catalog_state = 'complete';
+            """,
+            bindings: [.text(normalizedID), .text(legacyID), .text(sourceID)]
         )
         return rows.map { $0.double("fetched_at") }
     }
@@ -301,6 +317,7 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
     func saveChapterList(_ entry: ChapterListCacheEntry, expectingRawJSON: String?) async throws {
         try await withExclusiveCacheAccess {
             try await saveChapterListLocked(entry, expectingRawJSON: expectingRawJSON)
+            await operationGate.didWriteCatalog(for: entry.sourceID)
         }
     }
 
@@ -353,8 +370,10 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
         try await withExclusiveCacheAccess {
             try await database.executeTransaction([
                 SQLiteStatement("DELETE FROM chapter_cache;"),
-                SQLiteStatement("DELETE FROM chapter_list_cache;")
+                SQLiteStatement("DELETE FROM chapter_list_cache;"),
+                SQLiteStatement("DELETE FROM bookshelf_catalog_summary;")
             ])
+            await operationGate.didWriteCatalog()
             notifyChapterContentChange()
             try fileStore.clear()
         }

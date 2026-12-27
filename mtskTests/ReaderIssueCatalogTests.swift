@@ -243,6 +243,12 @@ final class ReaderIssueCatalogTests: XCTestCase {
         let useCase = FetchChapterListUseCase(sourceRepository: sources, cacheRepository: cache, runner: DeniedRunner())
         let opening = try await useCase.readerOpeningCatalog(sourceID: "partial-cache", chapterListURL: toc, bookContext: context)
         XCTAssertTrue(opening.isEmpty, "head-limited cache must not be accepted as complete opening catalog")
+        let bookID = "partial-cache::https://fixture.invalid/book"
+        let bound = await useCase.bindShelfCatalog(bookID: bookID, sourceID: "partial-cache", chapterListURL: toc,
+            bookContext: context, expectedChapterURL: partialChapters[0].url)
+        XCTAssertFalse(bound, "A truncated row must not become a shelf summary")
+        let summary = try await cache.fetchBookshelfCatalogSummary(bookID: bookID)
+        XCTAssertNil(summary)
         let stored = try await cache.fetchChapterList(sourceID: "partial-cache", chapterListURL: toc)
         XCTAssertEqual(stored?.catalogState, .truncated, "partial row must remain non-complete")
     }

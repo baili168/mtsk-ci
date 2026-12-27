@@ -83,27 +83,8 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
     func testProgressAndActiveShelfGroupRollbackTogetherAndRetrySucceeds() async throws {
         let filename = try databaseFixture("shelf-group-atomic")
         let groupID = "p1-group-\(UUID().uuidString)"
-        let defaults = UserDefaults.standard
-        let previousGroups = defaults.object(forKey: BookshelfCustomGroups.storageKey)
-        let previousActiveShelf = defaults.object(forKey: BookshelfCustomGroups.activeShelfStorageKey)
-        defer {
-            if let previousGroups {
-                defaults.set(previousGroups, forKey: BookshelfCustomGroups.storageKey)
-            } else {
-                defaults.removeObject(forKey: BookshelfCustomGroups.storageKey)
-            }
-            if let previousActiveShelf {
-                defaults.set(previousActiveShelf, forKey: BookshelfCustomGroups.activeShelfStorageKey)
-            } else {
-                defaults.removeObject(forKey: BookshelfCustomGroups.activeShelfStorageKey)
-            }
-        }
-        let encodedGroups = try JSONEncoder().encode([BookshelfCustomGroup(id: groupID, name: "P1 atomic test")])
-        defaults.set(String(decoding: encodedGroups, as: UTF8.self), forKey: BookshelfCustomGroups.storageKey)
-        defaults.set(BookshelfShelfSelection.custom(groupID).rawValue, forKey: BookshelfCustomGroups.activeShelfStorageKey)
-
         let database = Database(filename: filename)
-        let progress = SQLiteProgressRepository(database: database)
+        let progress = SQLiteProgressRepository(database: database, activeGroup: { groupID })
         let entry = ReadingProgressEntry(
             bookID: "atomic::https://fixture.invalid/book",
             bookTitle: "Atomic shelf group",
@@ -139,6 +120,72 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         let groupRows = try await database.query("SELECT group_id FROM book_extra WHERE book_id = ?;",
                                                   bindings: [.text(entry.bookID)])
         XCTAssertEqual(groupRows.first?.optionalString("group_id"), groupID)
+    }
+
+    func testRejectedAutosaveDoesNotCreateMembershipButExplicitAddKeepsNewerPosition() async throws {
+        let active = "active"
+        let filename = try databaseFixture("shelf-intent")
+        let db = Database(filename: filename)
+        let repo = SQLiteProgressRepository(database: db, activeGroup: { active })
+        let key = "shelf::https://fixture.invalid/intent"
+        func position(_ page: Int, onShelf: Bool) -> ReadingProgressEntry {
+            ReadingProgressEntry(bookID: key, bookTitle: "测试", author: "", coverURL: "", coverLocalPath: "",
+                chapterURL: "chapter-\(page)", chapterTitle: "第\(page)章", offset: Double(page),
+                createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: Double(page)),
+                isInBookshelf: onShelf)
+        }
+        try await repo.save(position(8, onShelf: false))
+        let stale = position(2, onShelf: true)
+        try await repo.save(stale)
+        let extras = try await db.query("SELECT * FROM book_extra;")
+        let trial = try await repo.fetch(bookID: key)
+        XCTAssertTrue(extras.isEmpty)
+        XCTAssertEqual(trial?.isInBookshelf, false)
+
+        try await repo.save(stale, intent: .addToCurrentShelf)
+        let added = try await repo.fetchBookshelfProgress(limit: 1)
+        XCTAssertEqual(added.first?.entry.offset, 8)
+        XCTAssertEqual(added.first?.groupID, active)
+        try await repo.saveToBookshelf(stale, groupID: "chosen")
+        try await repo.save(position(9, onShelf: false))
+        let reopened = SQLiteProgressRepository(database: Database(filename: filename))
+        let saved = try await reopened.fetchBookshelfProgress(limit: 1)
+        XCTAssertEqual(saved.first?.entry.chapterURL, "chapter-9")
+        XCTAssertEqual(saved.first?.groupID, "chosen")
+    }
+
+    func testRemovalKeepsNewerProgressNotesAndBookmarksAndRollsBackOnGroupFailure() async throws {
+        let filename = try databaseFixture("shelf-remove")
+        let db = Database(filename: filename)
+        let repo = SQLiteProgressRepository(database: db)
+        let key = "shelf::https://fixture.invalid/keep"
+        let newest = ReadingProgressEntry(bookID: key, bookTitle: "测试", author: "", coverURL: "", coverLocalPath: "",
+            chapterURL: "chapter-7", chapterTitle: "第七章", offset: 7, createdAt: .distantPast, updatedAt: Date())
+        try await repo.saveToBookshelf(newest, groupID: "chosen")
+        try await db.execute("INSERT INTO bookmarks(id, book_id, chapter_url, created_at, updated_at) VALUES ('mark', ?, 'chapter-7', 1, 1);", bindings: [.text(key)])
+        try await db.execute("INSERT INTO book_annotations(id, book_id, note_text, created_at, updated_at) VALUES ('note', ?, '保留', 1, 1);", bindings: [.text(key)])
+        try await db.execute("CREATE TRIGGER reject_leave BEFORE UPDATE OF group_id ON book_extra BEGIN SELECT RAISE(ABORT, 'reject'); END;")
+        let older = ReadingProgressEntry(bookID: key, bookTitle: "测试", author: "", coverURL: "", coverLocalPath: "",
+            chapterURL: "chapter-1", chapterTitle: "第一章", offset: 1, createdAt: .distantPast, updatedAt: .distantPast, isInBookshelf: false)
+        do {
+            try await repo.save(older, intent: .removeKeepingProgress)
+            XCTFail("group failure must abort membership removal")
+        } catch ReaderError.storageFailure { }
+        let before = try await repo.fetchBookshelfProgress(limit: 1)
+        XCTAssertEqual(before.first?.groupID, "chosen")
+        try await db.execute("DROP TRIGGER reject_leave;")
+        try await repo.save(older, intent: .removeKeepingProgress)
+        let reopened = Database(filename: filename)
+        let progress = try await SQLiteProgressRepository(database: reopened).fetch(bookID: key)
+        XCTAssertEqual(progress?.isInBookshelf, false)
+        XCTAssertEqual(progress?.chapterURL, newest.chapterURL)
+        XCTAssertEqual(progress?.offset, 7)
+        let rows = try await reopened.query("""
+            SELECT b.id, a.note_text FROM bookmarks b JOIN book_annotations a ON a.book_id = b.book_id
+            JOIN book_extra e ON e.book_id = b.book_id WHERE b.book_id = ? AND e.group_id IS NULL;
+            """, bindings: [.text(key)])
+        XCTAssertEqual(rows.first?.string("id"), "mark")
+        XCTAssertEqual(rows.first?.string("note_text"), "保留")
     }
 
     func testChapterAndCatalogCachesSurviveDatabaseActorReopenIncludingCatalogState() async throws {
@@ -282,6 +329,81 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         let retained = try await cache.fetch(sourceID: "keep-b", chapterURL: "https://keep-b.example/chapter")
         XCTAssertNil(removed)
         XCTAssertEqual(retained?.cleanContent, "body-keep-b")
+    }
+
+    func testLateSummaryCannotRepublishSupersededCatalogOrShadowDirectRow() async throws {
+        let db = Database(filename: try databaseFixture("summary-generation"))
+        let cache = SQLiteCacheRepository(database: db)
+        let otherWriter = SQLiteCacheRepository(database: db)
+        let progress = SQLiteProgressRepository(database: db)
+        let direct = "https://fixture.invalid/detail"
+        let oldURL = "https://fixture.invalid/old-toc"
+        let id = "alpha::" + direct
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let chapters = (0..<4).map { ChapterItem(sourceID: "alpha", title: "第\($0)章",
+            url: "https://fixture.invalid/chapter/\($0)", index: $0) }
+        let book = ReadingProgressEntry(bookID: id, bookTitle: "书架", author: "", coverURL: "", coverLocalPath: "",
+            chapterURL: chapters[0].url, chapterTitle: chapters[0].title, offset: 0, createdAt: now, updatedAt: now)
+        try await progress.save(book)
+        let shelf = FetchBookshelfUseCase(progressRepository: progress, coverStore: CoverStore(), cacheRepository: cache)
+        try await cache.saveChapterList(.init(sourceID: "alpha", chapterListURL: oldURL,
+            chapters: Array(chapters.prefix(2)), fetchedAt: now, tocHtml: nil))
+        let oldItem = await shelf.itemForResuming(book)
+        XCTAssertEqual(oldItem.cachedChapterCount, 2)
+        let snapshot = try await cache.fetchBookshelfCatalogSummary(bookID: id)
+        let old = try XCTUnwrap(snapshot)
+        let revision = await cache.catalogGeneration(for: "alpha")
+        // Pause the producer after reading its input; another repository wins.
+        try await otherWriter.saveChapterList(.init(sourceID: "alpha", chapterListURL: direct,
+            chapters: chapters, fetchedAt: now.addingTimeInterval(1), tocHtml: nil))
+        let invalidated = try await cache.fetchBookshelfCatalogSummary(bookID: id)
+        XCTAssertNil(invalidated)
+        do {
+            try await cache.saveBookshelfCatalogSummary(old, expecting: revision)
+            XCTFail("The old producer must not resurrect its summary")
+        } catch ReaderError.storageFailure { }
+        // Even a pre-upgrade stale pointer must not win over a newer direct TOC.
+        try await db.execute("""
+            INSERT INTO bookshelf_catalog_summary(book_id,source_id,cache_chapter_list_url,cache_fetched_at,chapter_count)
+            VALUES (?, 'alpha', ?, ?, 2);
+            """, bindings: [.text(id), .text(oldURL), .double(old.cacheFetchedAt)])
+        let selected = await shelf.cachedChapters(for: oldItem)
+        XCTAssertEqual(selected?.count, 4)
+        let newItem = await shelf.itemForResuming(book)
+        XCTAssertEqual(newItem.cachedChapterCount, 4)
+    }
+
+    func testShelfIgnoresTruncatedRowsAndRejectsMissingOrStaleSummaryTargets() async throws {
+        let db = Database(filename: try databaseFixture("partial-summary"))
+        let cache = SQLiteCacheRepository(database: db)
+        let progress = SQLiteProgressRepository(database: db)
+        let shelf = FetchBookshelfUseCase(progressRepository: progress, coverStore: CoverStore(), cacheRepository: cache)
+        let direct = "https://fixture.invalid/detail"
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let chapter = ChapterItem(sourceID: "beta", title: "第一章", url: "https://fixture.invalid/chapter/1", index: 0)
+        let book = ReadingProgressEntry(bookID: "beta::" + direct, bookTitle: "书架", author: "", coverURL: "", coverLocalPath: "",
+            chapterURL: chapter.url, chapterTitle: chapter.title, offset: 0, createdAt: now, updatedAt: now)
+        try await cache.saveChapterList(.init(sourceID: "beta", chapterListURL: direct, chapters: [chapter],
+            fetchedAt: now, tocHtml: nil, catalogState: .truncated))
+        let item = await shelf.itemForResuming(book)
+        let selected = await shelf.cachedChapters(for: item)
+        XCTAssertNil(item.cachedChapterCount)
+        XCTAssertNil(selected)
+        let summary = BookshelfCatalogSummary(bookID: book.bookID, sourceID: "beta", cacheChapterListURL: direct,
+            cacheFetchedAt: now.timeIntervalSince1970, chapterCount: 1, latestChapterTitle: chapter.title, catalogURL: direct)
+        for state in [ChapterCatalogState.truncated, .complete] {
+            if state == .complete {
+                try await cache.saveChapterList(.init(sourceID: "beta", chapterListURL: direct, chapters: [chapter],
+                    fetchedAt: now.addingTimeInterval(1), tocHtml: nil))
+            }
+            let revision = await cache.catalogGeneration(for: "beta")
+            do {
+                try await cache.saveBookshelfCatalogSummary(summary, expecting: revision)
+                XCTFail("Partial or superseded target must not be bound")
+            } catch ReaderError.storageFailure { }
+        }
+        let stored = try await cache.fetchBookshelfCatalogSummary(bookID: book.bookID)
+        XCTAssertNil(stored)
     }
 
     func testLargeBatchDeleteCollectsCachePathsWithinSQLiteBindingLimit() async throws {

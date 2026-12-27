@@ -547,8 +547,7 @@ final class BookDetailViewModel: ObservableObject {
             case .primary:
                 try await progressRepository.saveToBookshelf(entry, groupID: nil)
             case nil:
-                try await progressRepository.save(entry)
-                try await ensureBookExtraExists()
+                try await progressRepository.save(entry, intent: .addFromDetail)
             }
             guard bookID == requestedID else { return false }
             await checkBookshelfStatus()
@@ -804,7 +803,7 @@ final class BookDetailViewModel: ObservableObject {
         self.detail = targetDetail
         self.currentSourceType = targetSourceType
         self.currentProgress = targetProgress
-        self.isInBookshelf = targetProgress?.isInBookshelf == true || targetExtra != nil
+        self.isInBookshelf = targetProgress?.isInBookshelf ?? (targetExtra != nil)
         self.bookExtra = isInBookshelf ? (targetExtra ?? BookExtraEntry(bookID: conflict.targetBookID)) : nil
         prepareChapterListViewModel(
             for: targetDetail,
@@ -894,7 +893,7 @@ final class BookDetailViewModel: ObservableObject {
         self.bookID = prepared.targetBookID
         self.report = prepared.reports.first
         self.currentProgress = change.progress
-        self.isInBookshelf = change.progress?.isInBookshelf == true || change.extra != nil
+        self.isInBookshelf = change.progress?.isInBookshelf ?? (change.extra != nil)
         self.bookExtra = change.extra
         self.errorMessage = nil
         self.accessFailure = nil
@@ -943,11 +942,11 @@ final class BookDetailViewModel: ObservableObject {
         bookshelfStatusRequestID = requestID
         do {
             let progress = try await progressRepository.fetch(bookID: requestedBookID)
-            // A target whose conflict came solely from book_extra is still a
-            // bookshelf book; progress alone cannot tell.
+            // A legacy extra-only target is still protected, but a durable
+            // off-shelf flag wins over retained metadata for presentation.
             let extra = try? await bookExtraRepository.fetch(bookID: requestedBookID)
             guard bookshelfStatusRequestID == requestID, bookID == requestedBookID else { return }
-            let onBookshelf = progress?.isInBookshelf == true || extra != nil
+            let onBookshelf = progress?.isInBookshelf ?? (extra != nil)
             currentProgress = progress
             isInBookshelf = onBookshelf
             if onBookshelf {
@@ -960,14 +959,6 @@ final class BookDetailViewModel: ObservableObject {
             currentProgress = nil
             bookExtra = nil
             isInBookshelf = false
-        }
-    }
-
-    private func ensureBookExtraExists() async throws {
-        if try await bookExtraRepository.fetch(bookID: bookID) == nil {
-            try await bookExtraRepository.update(bookID: bookID) { current in
-                if current.lastCheckTime == Date(timeIntervalSince1970: 0) { current.lastCheckTime = Date() }
-            }
         }
     }
 

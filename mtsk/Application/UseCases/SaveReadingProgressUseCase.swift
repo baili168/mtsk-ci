@@ -78,7 +78,8 @@ struct SaveReadingProgressUseCase {
         locator: ReaderLocator? = nil,
         isInBookshelf: Bool? = nil,
         updatedAt: Date = Date(),
-        shouldCacheCover: Bool = false
+        shouldCacheCover: Bool = false,
+        shelfIntent: ShelfWriteIntent? = nil
     ) async throws {
         let entry = try await buildEntry(
             bookID: bookID,
@@ -93,7 +94,11 @@ struct SaveReadingProgressUseCase {
             updatedAt: updatedAt,
             shouldCacheCover: shouldCacheCover
         )
-        try await progressRepository.save(entry)
+        if let shelfIntent {
+            try await progressRepository.save(entry, intent: shelfIntent)
+        } else {
+            try await progressRepository.save(entry)
+        }
     }
 
     private func normalizedString(_ value: String?) -> String? {

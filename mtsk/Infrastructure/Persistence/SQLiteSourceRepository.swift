@@ -759,7 +759,7 @@ struct SourceEnvelopeIdentity {
     }
 }
 
-/// 审计 F3：按源失效目录/正文缓存（两张表都按 `source_id` 命中）。
+/// 按源失效目录摘要、目录和正文缓存。
 /// 置于顶层而非 actor 体内，同时避免把 `SQLiteSourceRepository` 的
 /// type_body_length 再推高（存量已越线，见文件头豁免说明）。
 /// PR-16/F1: 失效语句改为纯构造 —— 由 upsert 与 INSERT OR REPLACE 合并进
@@ -768,6 +768,8 @@ struct SourceEnvelopeIdentity {
 func invalidateSourceCacheStatements(aliases: [String]) -> [SQLiteStatement] {
     var statements: [SQLiteStatement] = []
     for alias in Set(aliases) where !alias.isEmpty {
+        statements.append(SQLiteStatement("DELETE FROM bookshelf_catalog_summary WHERE source_id = ?;",
+                                          bindings: [.text(alias)]))
         statements.append(
             SQLiteStatement(
                 "DELETE FROM chapter_list_cache WHERE source_id = ?;",

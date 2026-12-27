@@ -652,7 +652,7 @@ final class VideoPlayerViewModel: ObservableObject {
 
     func saveProgress() async {
         let belongsToShelf = isPersistedBookshelfEntry || defaults.bool(forKey: "bs_autoAddOnRead")
-        guard (try? await persistProgress(isInBookshelf: belongsToShelf, shouldCacheCover: false)) == true else { return }
+        guard (try? await persistProgress(isInBookshelf: belongsToShelf, explicitAdd: false)) == true else { return }
         // 数据库对书架标记只升不降，这里也只升不降：并发的加入书架不会被旧保存冲掉。
         if belongsToShelf { didJoinBookshelf() }
     }
@@ -662,7 +662,7 @@ final class VideoPlayerViewModel: ObservableObject {
         guard !isAddingToBookshelf, !isPersistedBookshelfEntry else { return }
         isAddingToBookshelf = true
         defer { isAddingToBookshelf = false }
-        guard try await persistProgress(isInBookshelf: true, shouldCacheCover: true) else {
+        guard try await persistProgress(isInBookshelf: true, explicitAdd: true) else {
             throw ReaderError.storageFailure("选集还在加载，请稍后再加入书架。")
         }
         didJoinBookshelf()
@@ -675,17 +675,17 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     /// - Returns: 是否真的写了（无保存能力或选集地址为空时为 false）。
-    private func persistProgress(isInBookshelf: Bool, shouldCacheCover: Bool) async throws -> Bool {
+    private func persistProgress(isInBookshelf: Bool, explicitAdd: Bool) async throws -> Bool {
         let previous = progressWriteTail
         let write = Task { @MainActor [weak self] () throws -> Bool in
             await previous?.value
-            return try await self?.writeProgress(isInBookshelf: isInBookshelf, shouldCacheCover: shouldCacheCover) ?? false
+            return try await self?.writeProgress(isInBookshelf: isInBookshelf, explicitAdd: explicitAdd) ?? false
         }
         progressWriteTail = Task { _ = try? await write.value }
         return try await write.value
     }
 
-    private func writeProgress(isInBookshelf: Bool, shouldCacheCover: Bool) async throws -> Bool {
+    private func writeProgress(isInBookshelf: Bool, explicitAdd: Bool) async throws -> Bool {
         guard let saveReadingProgressUseCase else { return false }
         let chapter = currentChapter
         guard !chapter.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -712,7 +712,8 @@ final class VideoPlayerViewModel: ObservableObject {
             locator: locator,
             isInBookshelf: isInBookshelf,
             updatedAt: Date(),
-            shouldCacheCover: shouldCacheCover
+            shouldCacheCover: explicitAdd,
+            shelfIntent: explicitAdd ? .addToCurrentShelf : nil
         )
         return true
     }

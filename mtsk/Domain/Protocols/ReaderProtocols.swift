@@ -107,8 +107,9 @@ protocol CacheRepositoryProtocol: Sendable {
     func saveChapterList(_ entry: ChapterListCacheEntry, expectingRawJSON: String?) async throws
     /// 书架目录摘要（见 `BookshelfCatalogSummary`）。默认实现不存摘要，书架每次走完整目录（旧行为）。
     func fetchBookshelfCatalogSummary(bookID: String) async throws -> BookshelfCatalogSummary?
-    func saveBookshelfCatalogSummary(_ summary: BookshelfCatalogSummary) async throws
-    /// 该目录地址对应缓存行（规范 id 与旧 id 可能各有一行）的抓取时间，秒，1970 起；没有行为空。只读一列，不解码目录。
+    func catalogGeneration(for sourceID: String) async -> UInt64
+    func saveBookshelfCatalogSummary(_ summary: BookshelfCatalogSummary, expecting generation: UInt64) async throws
+    /// 读取实际命中的完整缓存行版本（规范 id 优先、旧 id 兜底），不解码目录。
     func chapterListFetchedAt(sourceID: String, chapterListURL: String) async throws -> [Double]
     /// 该目录地址缓存行里存的目录页 HTML，选行规则与 `fetchChapterList` 相同。只读一列，不解码目录：
     /// 取正文时只要这一列，书山一份目录的 JSON 约 2 MB，SE 上整份解码要一两秒。
@@ -136,7 +137,8 @@ extension CacheRepositoryProtocol {
         nil
     }
 
-    func saveBookshelfCatalogSummary(_ summary: BookshelfCatalogSummary) async throws {}
+    func catalogGeneration(for sourceID: String) async -> UInt64 { 0 }
+    func saveBookshelfCatalogSummary(_ summary: BookshelfCatalogSummary, expecting generation: UInt64) async throws {}
 
     func chapterListFetchedAt(sourceID: String, chapterListURL: String) async throws -> [Double] {
         []
@@ -174,12 +176,20 @@ struct BookshelfProgressSnapshot: Sendable {
     }
 }
 
+/// A user action is distinct from an autosave carrying a captured shelf bit.
+enum ShelfWriteIntent: Sendable, Equatable {
+    case addToCurrentShelf
+    case addFromDetail
+    case removeKeepingProgress
+}
+
 protocol ProgressRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> ReadingProgressEntry?
     func fetchAll(limit: Int) async throws -> [ReadingProgressEntry]
     func fetchBookshelf(limit: Int) async throws -> [ReadingProgressEntry]
     func fetchBookshelfProgress(limit: Int) async throws -> [BookshelfProgressSnapshot]
     func save(_ entry: ReadingProgressEntry) async throws
+    func save(_ entry: ReadingProgressEntry, intent: ShelfWriteIntent) async throws
     func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws
     /// 覆盖写：即使本地记录更新也换成 `entry`（恢复备份时用户选择以备份为准）。
     func saveReplacingNewer(_ entry: ReadingProgressEntry) async throws
@@ -194,6 +204,13 @@ protocol ReadingHistoryRepositoryProtocol: ProgressRepositoryProtocol {
 }
 
 extension ProgressRepositoryProtocol {
+    func save(_ entry: ReadingProgressEntry, intent: ShelfWriteIntent) async throws {
+        try await save(entry)
+        guard let stored = try await fetch(bookID: entry.bookID), stored.isInBookshelf == (intent != .removeKeepingProgress) else {
+            throw ReaderError.storageFailure("书架状态未保存，请重试。")
+        }
+    }
+
     func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws {
         try await save(entry)
     }

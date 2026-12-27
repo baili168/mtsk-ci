@@ -100,12 +100,15 @@ func makeProgressInsertStatement(from entry: ReadingProgressEntry, policy: Readi
 
 actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
     private let database: Database
+    private let activeGroup: @Sendable () -> String?
     private let didSave: (@MainActor @Sendable () -> Void)?
     private let didRemove: (@MainActor @Sendable () -> Void)?
 
-    init(database: Database, didSave: (@MainActor @Sendable () -> Void)? = nil,
+    init(database: Database, activeGroup: @escaping @Sendable () -> String? = { BookshelfCustomGroups.activeCustomGroupID() },
+         didSave: (@MainActor @Sendable () -> Void)? = nil,
          didRemove: (@MainActor @Sendable () -> Void)? = nil) {
         self.database = database
+        self.activeGroup = activeGroup
         self.didSave = didSave
         self.didRemove = didRemove
     }
@@ -229,19 +232,23 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
     }
 
     func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws {
-        let progress = makeProgressInsertStatement(from: entry)
-        let group = SQLiteBookExtraRepository.setGroupStatement(groupID, bookID: entry.bookID)
-        try await database.withTransaction { db in
-            try db.execute(progress.sql, bindings: progress.bindings)
-            try db.execute(group.sql, bindings: group.bindings)
-        }
-        await didSave?()
+        try await writeLocal(entry, intent: .addToCurrentShelf,
+                             explicitGroup: SQLiteBookExtraRepository.setGroupStatement(groupID, bookID: entry.bookID))
     }
 
     func save(_ entry: ReadingProgressEntry) async throws {
-        let activeGroupID = entry.isInBookshelf ? BookshelfCustomGroups.activeCustomGroupID() : nil
+        try await writeLocal(entry, intent: nil)
+    }
+
+    func save(_ entry: ReadingProgressEntry, intent: ShelfWriteIntent) async throws {
+        try await writeLocal(entry, intent: intent)
+    }
+
+    private func writeLocal(_ entry: ReadingProgressEntry, intent: ShelfWriteIntent?,
+                            explicitGroup: SQLiteStatement? = nil) async throws {
+        let activeGroupID = entry.isInBookshelf && explicitGroup == nil ? activeGroup() : nil
         let stmt = makeProgressInsertStatement(from: entry)
-        try await database.withTransaction { db in
+        let didWrite = try await database.withTransaction { db in
             let shouldAssignActiveGroup: Bool
             if activeGroupID != nil {
                 let existing = try db.query(
@@ -254,7 +261,30 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
             }
 
             try db.execute(stmt.sql, bindings: stmt.bindings)
-            if shouldAssignActiveGroup, let groupID = activeGroupID {
+            // A guarded UPSERT can succeed without changing a row. Never create
+            // book_extra or publish an update for a rejected autosave.
+            let applied = try db.query("SELECT changes() AS n;").first?.integer("n") == 1
+            switch intent {
+            case nil:
+                guard applied else { return false }
+            case .addToCurrentShelf, .addFromDetail:
+                // If a newer reader position won, promote just its membership.
+                if !applied || !entry.isInBookshelf {
+                    try db.execute("UPDATE reading_progress SET in_bookshelf = 1 WHERE id = ?;",
+                                   bindings: [.text(entry.bookID)])
+                }
+            case .removeKeepingProgress:
+                // Normal progress writes use MAX to protect against late trial
+                // snapshots; only an explicit removal may lower this flag.
+                try db.execute("UPDATE reading_progress SET in_bookshelf = 0 WHERE id = ?;",
+                               bindings: [.text(entry.bookID)])
+                try db.execute("UPDATE book_extra SET group_id = NULL WHERE book_id = ?;",
+                               bindings: [.text(entry.bookID)])
+                return true
+            }
+            if let explicitGroup {
+                try db.execute(explicitGroup.sql, bindings: explicitGroup.bindings)
+            } else if shouldAssignActiveGroup, let groupID = activeGroupID {
                 try db.execute(
                     """
                     INSERT INTO book_extra (book_id, group_id) VALUES (?, ?)
@@ -262,9 +292,14 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
                     """,
                     bindings: [.text(entry.bookID), .text(groupID)]
                 )
+            } else if intent == .addFromDetail {
+                // Detail previously created this row in a second, fallible transaction.
+                try db.execute("INSERT INTO book_extra(book_id, last_check_time) VALUES (?, ?) ON CONFLICT(book_id) DO NOTHING;",
+                               bindings: [.text(entry.bookID), .double(Date().timeIntervalSince1970)])
             }
+            return true
         }
-        await didSave?()
+        if didWrite { await didSave?() }
     }
 
     /// 恢复备份选了「云端/备份优先」时用：不受「只接受不更旧的进度」这条守卫限制。

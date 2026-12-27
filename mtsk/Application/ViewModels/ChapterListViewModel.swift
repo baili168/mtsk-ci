@@ -436,7 +436,7 @@ final class ChapterListViewModel: ObservableObject {
         catalogSnapshot = change.catalog
         didAttemptInitialLoad = !prepared.isPartialCatalog
         progress = change.progress
-        isPersistedBookshelfEntry = change.progress?.isInBookshelf == true || change.extra != nil
+        isPersistedBookshelfEntry = change.progress?.isInBookshelf ?? (change.extra != nil)
         errorMessage = nil
         didAttemptProgressHydration = true
         availableSources.removeAll { $0.sourceID == prepared.targetSourceID }
@@ -482,8 +482,8 @@ final class ChapterListViewModel: ObservableObject {
         // An extra-only conflict target is still a bookshelf book; progress
         // alone cannot tell. Without an extra repository fall back to shelf,
         // since conflicts only arise for bookshelf-classified targets.
-        if targetProgress?.isInBookshelf == true {
-            isPersistedBookshelfEntry = true
+        if let targetProgress {
+            isPersistedBookshelfEntry = targetProgress.isInBookshelf
         } else if bookExtraRepository != nil {
             isPersistedBookshelfEntry = targetExtra != nil
         } else {

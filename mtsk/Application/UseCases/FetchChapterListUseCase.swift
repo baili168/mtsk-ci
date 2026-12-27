@@ -136,9 +136,10 @@ struct FetchChapterListUseCase {
     func bindShelfCatalog(bookID: String, sourceID: String, chapterListURL: String,
                           bookContext: [String: String], expectedChapterURL: String?) async -> Bool {
         let scope = Self.bookContextScope(Self.chapterListBookContext(bookContext, chapterListURL: chapterListURL))
+        let generation = await cacheRepository.catalogGeneration(for: sourceID)
         guard !Task.isCancelled, ReadingDataHealth.sourceID(from: bookID) == sourceID,
               let entry = try? await cacheRepository.fetchChapterList(sourceID: sourceID, chapterListURL: chapterListURL),
-              entry.sourceID == sourceID, entry.contextScope.isEmpty || entry.contextScope == scope,
+              entry.isUsableCompleteCatalog, entry.sourceID == sourceID, entry.contextScope.isEmpty || entry.contextScope == scope,
               !entry.chapters.isEmpty, entry.chapters.allSatisfy({ $0.sourceID == sourceID }) else { return false }
         let chapters = ReaderCatalogOrder.normalize(entry.chapters)
         guard !cachedChapterListLooksIncomplete(entry, requestedURL: chapterListURL, normalizedChapters: chapters),
@@ -150,7 +151,7 @@ struct FetchChapterListUseCase {
             latestChapterTitle: chapters.last(where: { !$0.isVolume })?.title,
             catalogURL: ReadingDataHealth.trustedChapterListURL(chapterListURL) ?? FetchBookshelfUseCase.catalogURL(in: chapters))
         do {
-            try await cacheRepository.saveBookshelfCatalogSummary(summary)
+            try await cacheRepository.saveBookshelfCatalogSummary(summary, expecting: generation)
             return true
         } catch { return false }
     }

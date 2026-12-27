@@ -33,7 +33,8 @@ struct ReaderProgressService {
         offset: Double,
         locator: ReaderLocator?,
         isInBookshelf: Bool? = nil,
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        shelfIntent: ShelfWriteIntent? = nil
     ) async throws {
         try await saveReadingProgressUseCase.execute(
             bookID: bookID,
@@ -45,7 +46,8 @@ struct ReaderProgressService {
             offset: offset,
             locator: locator,
             isInBookshelf: isInBookshelf,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            shelfIntent: shelfIntent
         )
     }
 }

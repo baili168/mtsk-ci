@@ -286,7 +286,7 @@ extension SQLiteCacheRepository {
             fetchedAt: Date(timeIntervalSince1970: row.double("fetched_at")),
             tocHtml: row.optionalString("toc_html"),
             contextScope: row.optionalString("context_scope") ?? "",
-            catalogState: ChapterCatalogState(rawValue: row.string("catalog_state")) ?? .complete
+            catalogState: ChapterCatalogState(rawValue: row.string("catalog_state")) ?? .failed
         )
     }
 
@@ -363,7 +363,9 @@ extension SQLiteCacheRepository {
         }
         try await database.executeTransaction(statements)
         // 摘要只是加速：失效失败不影响目录落库，书架下次按原路径重算。
-        try? await invalidateBookshelfSummariesLocked(supersededBy: entry)
+        if entry.isUsableCompleteCatalog {
+            try? await invalidateBookshelfSummariesLocked(supersededBy: entry)
+        }
     }
 
     /// 新目录存在另一个地址下时，原逻辑会按当前章节找到这份更新的目录；摘要却还绑在旧地址那一行上。

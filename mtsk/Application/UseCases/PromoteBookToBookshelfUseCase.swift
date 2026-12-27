@@ -46,7 +46,7 @@ struct PromoteBookToBookshelfUseCase {
                 locator: existing.locator,
                 isInBookshelf: true
             )
-            try await progressRepository.save(promoted)
+            try await progressRepository.save(promoted, intent: .addToCurrentShelf)
             await MainActor.run {
                 NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
             }
@@ -67,7 +67,7 @@ struct PromoteBookToBookshelfUseCase {
             locator: nil,
             isInBookshelf: true
         )
-        try await progressRepository.save(entry)
+        try await progressRepository.save(entry, intent: .addToCurrentShelf)
         await MainActor.run {
             NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
         }
