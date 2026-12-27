@@ -9,7 +9,7 @@ struct LegadoHTTPPolicy: Hashable, Sendable {
     let forbidCookie: Bool
     let forbidCache: Bool
     let forbidStoredHTTPAuthentication: Bool
-    let allowsInsecureSSL: Bool
+    let trustAnchor: SourceTrustAnchor?
     let retryCount: Int
     let retryOnHTTPStatus: Bool
     let sourceKey: String?
@@ -39,7 +39,7 @@ struct LegadoHTTPPolicy: Hashable, Sendable {
         forbidCookie: Bool = false,
         forbidCache: Bool = false,
         forbidStoredHTTPAuthentication: Bool = false,
-        allowsInsecureSSL: Bool = false,
+        trustAnchor: SourceTrustAnchor? = nil,
         retryCount: Int = 0,
         retryOnHTTPStatus: Bool = false,
         sourceKey: String? = nil,
@@ -60,7 +60,7 @@ struct LegadoHTTPPolicy: Hashable, Sendable {
         self.forbidCookie = forbidCookie
         self.forbidCache = forbidCache
         self.forbidStoredHTTPAuthentication = forbidStoredHTTPAuthentication
-        self.allowsInsecureSSL = allowsInsecureSSL
+        self.trustAnchor = trustAnchor
         self.retryCount = max(retryCount, 0)
         self.sourceKey = sourceKey
         self.cookieOwnerKey = cookieOwnerKey
@@ -348,7 +348,7 @@ final class LegadoHTTPTransport: @unchecked Sendable {
         let timeout: TimeInterval
         let boundedBody: Bool
         let followRedirects: Bool
-        let allowsInsecureSSL: Bool
+        let anchorGeneration: UUID?
         let forbidCache: Bool
         let proxyURL: String?
         let persistResponseCookies: Bool
@@ -385,9 +385,6 @@ final class LegadoHTTPTransport: @unchecked Sendable {
     }
 
     private let timeout: TimeInterval
-    /// 书源流量全局不校验证书（对齐 Legado 的 unsafeTrustManager，由容器按
-    /// `AppEnvironment.allowsInsecureCertificates` 注入）。规则自己写的 `forbidCert` 仍然有效。
-    private let trustsInvalidCertificates: Bool
     private let cookieManager: CookieManager
     private let sharedSession: URLSession?
     private let sessionFactory: @Sendable (URLSessionConfiguration) -> URLSession
@@ -424,12 +421,10 @@ final class LegadoHTTPTransport: @unchecked Sendable {
         sessionFactory: @escaping @Sendable (URLSessionConfiguration) -> URLSession = { URLSession(configuration: $0) },
         configurationTransform: @escaping @Sendable (URLSessionConfiguration) -> URLSessionConfiguration = { $0 },
         callbackQueue: OperationQueue? = nil,
-        trustsInvalidCertificates: Bool = false,
         slowRequestLog: (@Sendable (String) -> Void)? = nil
     ) {
         self.timeout = max(timeout, 0.1)
         self.slowRequestLog = slowRequestLog
-        self.trustsInvalidCertificates = trustsInvalidCertificates
         self.cookieManager = cookieManager
         self.sharedSession = sharedSession
         self.sessionFactory = sessionFactory
@@ -908,11 +903,6 @@ final class LegadoHTTPTransport: @unchecked Sendable {
         )
     }
 
-    /// 这次请求用不用「不校验证书」的会话：规则显式要求，或者全局开关打开。
-    private func allowsInsecureSSL(for policy: LegadoHTTPPolicy) -> Bool {
-        policy.allowsInsecureSSL || trustsInvalidCertificates
-    }
-
     /// 注入的共享会话若挂了自定义 URLProtocol（测试桩、回放夹具），按策略新建的会话也挂上它们。
     /// 否则带 Cookie、关重定向、禁缓存的请求会绕过桩直连网络。生产环境的共享会话只有系统默认协议，这里不加任何东西。
     static func inheritCustomProtocolClasses(from sharedSession: URLSession?, into configuration: URLSessionConfiguration) {
@@ -925,14 +915,13 @@ final class LegadoHTTPTransport: @unchecked Sendable {
 
     private func sessionKey(
         for policy: LegadoHTTPPolicy,
-        insecureSSL: Bool,
         metricsObserver: (any LegadoHTTPTransportDiagnosticObserver)?
     ) -> SessionKey {
         SessionKey(
             timeout: policy.maximumResponseBytes == nil ? policy.timeout : timeout,
             boundedBody: policy.maximumResponseBytes != nil,
             followRedirects: policy.followRedirects,
-            allowsInsecureSSL: insecureSSL,
+            anchorGeneration: policy.trustAnchor?.generation,
             forbidCache: policy.forbidCache,
             proxyURL: policy.proxyURL,
             persistResponseCookies: policy.persistResponseCookies,
@@ -949,12 +938,11 @@ final class LegadoHTTPTransport: @unchecked Sendable {
 
     private func session(for policy: LegadoHTTPPolicy) -> URLSession {
         let metricsObserver = diagnosticObserver
-        let insecureSSL = allowsInsecureSSL(for: policy)
-        let key = sessionKey(for: policy, insecureSSL: insecureSSL, metricsObserver: metricsObserver)
+        let key = sessionKey(for: policy, metricsObserver: metricsObserver)
         if let sharedSession,
            policy.maximumResponseBytes == nil,
            policy.followRedirects,
-           !insecureSSL,
+            policy.trustAnchor == nil,
            !policy.forbidCache,
            !policy.forbidStoredHTTPAuthentication,
            policy.proxyURL == nil,
@@ -970,7 +958,7 @@ final class LegadoHTTPTransport: @unchecked Sendable {
         }
         lock.unlock()
 
-        let session = makeSession(for: policy, insecureSSL: insecureSSL, metricsObserver: metricsObserver)
+        let session = makeSession(for: policy, metricsObserver: metricsObserver)
 
         lock.lock()
         if let existing = sessions[key] {
@@ -987,14 +975,13 @@ final class LegadoHTTPTransport: @unchecked Sendable {
     /// 继续塞进那条死掉的 HTTP/2 连接，不换会话就一个接一个卡满超时。旧会话里还在等的请求各自走完。
     private func replaceSession(_ stale: URLSession, for policy: LegadoHTTPPolicy) -> URLSession {
         let metricsObserver = diagnosticObserver
-        let insecureSSL = allowsInsecureSSL(for: policy)
-        let key = sessionKey(for: policy, insecureSSL: insecureSSL, metricsObserver: metricsObserver)
+        let key = sessionKey(for: policy, metricsObserver: metricsObserver)
         lock.lock()
         if let current = sessions[key], current !== stale {
             lock.unlock()
             return current
         }
-        let fresh = makeSession(for: policy, insecureSSL: insecureSSL, metricsObserver: metricsObserver)
+        let fresh = makeSession(for: policy, metricsObserver: metricsObserver)
         let replaced = sessions[key] != nil
         sessions[key] = fresh
         lock.unlock()
@@ -1012,7 +999,6 @@ final class LegadoHTTPTransport: @unchecked Sendable {
 
     private func makeSession(
         for policy: LegadoHTTPPolicy,
-        insecureSSL: Bool,
         metricsObserver: (any LegadoHTTPTransportDiagnosticObserver)?
     ) -> URLSession {
         var configuration = URLSessionConfiguration.ephemeral
@@ -1036,11 +1022,10 @@ final class LegadoHTTPTransport: @unchecked Sendable {
         configuration = configurationTransform(configuration)
         if policy.forbidStoredHTTPAuthentication { configuration.urlCredentialStorage = nil }
 
-        if policy.maximumResponseBytes != nil || !policy.followRedirects || insecureSSL
+        if policy.maximumResponseBytes != nil || !policy.followRedirects || policy.trustAnchor != nil
             || policy.persistResponseCookies || policy.sendStoredCookies || metricsObserver != nil {
             let delegate = LegadoHTTPRedirectDelegate(
                 followRedirects: policy.followRedirects,
-                allowsInsecureSSL: insecureSSL,
                 cookieManager: cookieManager,
                 cookiePolicy: policy,
                 slowRequestLog: slowRequestLog,
@@ -1290,7 +1275,6 @@ private final class LegadoHTTPRedirectDelegate: NSObject, URLSessionDataDelegate
     }
 
     private let followRedirects: Bool
-    private let allowsInsecureSSL: Bool
     private let cookieManager: CookieManager
     private let cookiePolicy: LegadoHTTPPolicy
     private let metricsLock = NSLock()
@@ -1319,14 +1303,12 @@ private final class LegadoHTTPRedirectDelegate: NSObject, URLSessionDataDelegate
 
     init(
         followRedirects: Bool,
-        allowsInsecureSSL: Bool,
         cookieManager: CookieManager,
         cookiePolicy: LegadoHTTPPolicy,
         slowRequestLog: (@Sendable (String) -> Void)? = nil,
         tlsActivity: LegadoTLSActivityTracker? = nil
     ) {
         self.followRedirects = followRedirects
-        self.allowsInsecureSSL = allowsInsecureSSL
         self.cookieManager = cookieManager
         self.cookiePolicy = cookiePolicy
         self.slowRequestLog = slowRequestLog
@@ -1544,13 +1526,7 @@ private final class LegadoHTTPRedirectDelegate: NSObject, URLSessionDataDelegate
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
             tlsActivity?.recordHandshake(host: challenge.protectionSpace.host)
         }
-        guard allowsInsecureSSL,
-              challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        SourceTrustAnchor.respond(to: challenge, anchor: cookiePolicy.trustAnchor, completion: completionHandler)
     }
 
     private func canAccessCredentials(for url: URL, policy: LegadoHTTPPolicy) -> Bool {

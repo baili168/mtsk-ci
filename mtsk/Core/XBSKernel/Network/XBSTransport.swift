@@ -349,8 +349,8 @@ struct XBSTransport: @unchecked Sendable {
         let guestCopy = anonymousCopy.flatMap {
             $0.guestURL(for: request, owner: cookieOwnerKey, manager: cookieManager) == nil ? nil : $0
         }
-        let anonymousCache = XBSAnonymousResponseCache(request: request, owner: cookieOwnerKey, cache: cache, clock: now,
-                                                      copyGrant: copyCacheGrant, anonymousCopy: guestCopy)
+        let anonymousCache = SourceTrustAnchor.current == nil ? XBSAnonymousResponseCache(request: request, owner: cookieOwnerKey, cache: cache, clock: now,
+                                                      copyGrant: copyCacheGrant, anonymousCopy: guestCopy) : nil
         if let entry = anonymousCache?.entry(for: request) {
             return XBSFetchedResponse(data: entry.data, finalURL: entry.finalURL, isFromCache: true,
                                       statusCode: entry.statusCode,
@@ -528,7 +528,8 @@ struct XBSTransport: @unchecked Sendable {
 
     private static func ownerCacheKey(for request: XBSRequest, owner: String?) -> String {
         // A cookie-free request cannot reuse an older response acquired with the owner's session.
-        let key = (owner ?? "") + "\n" + request.cacheKey
+        let scope = SourceTrustAnchor.current.map { $0.generation.uuidString + "\n" } ?? ""
+        let key = scope + (owner ?? "") + "\n" + request.cacheKey
         return XBSDigest.md5(request.forbidCookie ? key + "\nforbid-cookie" : key)
     }
 

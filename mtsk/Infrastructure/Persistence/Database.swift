@@ -719,6 +719,15 @@ actor Database {
                     dbPointer: dbPointer
                 )
             }
+            // Only local user choices. Source exports and restores never contain anchors.
+            // Replacing or deleting a source removes its trust, even if the alias is reused.
+            try execute("""
+                CREATE TABLE IF NOT EXISTS source_trust_anchors (
+                    source_id TEXT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                    generation TEXT NOT NULL,
+                    certificate BLOB NOT NULL CHECK(length(certificate) BETWEEN 1 AND 65536)
+                );
+                """, dbPointer: dbPointer)
         }
     }
 

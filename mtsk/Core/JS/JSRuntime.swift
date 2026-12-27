@@ -780,7 +780,7 @@ final class JSRuntime: @unchecked Sendable {
                     }
                 }
                 evaluation.setTimeoutWorkItem(timeoutWorkItem)
-                asyncExecutionQueue.async {
+                asyncExecutionQueue.async(execute: SourceTrustAnchor.capturingCurrent {
                     if isDiag {
                         self.recordDiagnostic(
                             taskId: taskId,
@@ -877,7 +877,7 @@ final class JSRuntime: @unchecked Sendable {
                             }
                         }
                     }
-                }
+                })
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(
                     deadline: .now() + .milliseconds(Int(timeout * 1000)),
                     execute: timeoutWorkItem
@@ -4949,10 +4949,7 @@ final class JSRuntime: @unchecked Sendable {
             let requestMethod = request.httpMethod ?? "GET"
             emitLog("[js.http.low-level] \(requestMethod) \(truncated(url.absoluteString, limit: 180))")
 
-            let (httpResponse, data) = try executeLowLevelHTTP(
-                request: request,
-                allowsInsecureSSL: environment.allowsInsecureCertificates
-            )
+            let (httpResponse, data) = try executeLowLevelHTTP(request: request)
             if applyCookies {
                 currentSourceCookieJar().extractAndStoreCookies(
                     from: httpResponse,
@@ -5013,18 +5010,14 @@ final class JSRuntime: @unchecked Sendable {
         return URL(string: absolute)
     }
 
-    private func executeLowLevelHTTP(
-        request: URLRequest,
-        allowsInsecureSSL: Bool
-    ) throws -> (HTTPURLResponse, Data) {
+    private func executeLowLevelHTTP(request: URLRequest) throws -> (HTTPURLResponse, Data) {
         if let lowLevelHTTPBridgeHandler {
             return try lowLevelHTTPBridgeHandler(request)
         }
 
-        let session = nativeHTTPSession(
-            followRedirects: false,
-            allowsInsecureSSL: allowsInsecureSSL
-        )
+        let anchor = SourceTrustAnchor.current
+        let session = nativeHTTPSession(followRedirects: false, anchor: anchor)
+        defer { if anchor != nil { session.finishTasksAndInvalidate() } }
         let box = LowLevelHTTPResponseBox()
         let semaphore = DispatchSemaphore(value: 0)
         let task = session.dataTask(with: request) { data, response, error in
@@ -5039,10 +5032,8 @@ final class JSRuntime: @unchecked Sendable {
         let timeout = DispatchTime.now() + .milliseconds(Int(max(environment.requestTimeout, 1) * 1000))
         guard semaphore.wait(timeout: timeout) == .success else {
             task.cancel()
-            invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
             throw ReaderError.networkFailure("low-level HTTP request timed out")
         }
-        invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
         let result = box.snapshot()
         if let error = result.error {
             throw error
@@ -5323,7 +5314,7 @@ final class JSRuntime: @unchecked Sendable {
         queue.maxConcurrentOperationCount = max(1, min(environment.maxSearchConcurrency, rawURLs.count))
 
         for (index, rawURL) in rawURLs.enumerated() {
-            queue.addOperation { [weak self] in
+            queue.addOperation(SourceTrustAnchor.capturingCurrent { [weak self] in
                 guard let self else { return }
                 let startUptime = ProcessInfo.processInfo.systemUptime
                 do {
@@ -5394,7 +5385,7 @@ final class JSRuntime: @unchecked Sendable {
                     )
                     results.set(.success(errorResponse), at: index)
                 }
-            }
+            })
         }
         queue.waitUntilAllOperationsAreFinished()
         return (try? results.values()) ?? []
@@ -5471,7 +5462,7 @@ final class JSRuntime: @unchecked Sendable {
         queue.name = "mtsk.js.ajaxAll"
         queue.maxConcurrentOperationCount = max(1, min(environment.maxSearchConcurrency, descriptors.count))
         for (index, descriptor) in descriptors.enumerated() {
-            queue.addOperation { [weak self] in
+            queue.addOperation(SourceTrustAnchor.capturingCurrent { [weak self] in
                 guard let self else { return }
                 do {
                     let response = try self.executeNativeDescriptorThrowing(
@@ -5484,7 +5475,7 @@ final class JSRuntime: @unchecked Sendable {
                 } catch {
                     results.set(.failure(error), at: index)
                 }
-            }
+            })
         }
         queue.waitUntilAllOperationsAreFinished()
         return try results.values()
@@ -5608,7 +5599,7 @@ final class JSRuntime: @unchecked Sendable {
         )
         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
         request.httpBody = descriptor.bodyData
-        let allowsInsecureSSL = environment.allowsInsecureCertificates && descriptor.allowsInsecureSSL
+        let anchor = SourceTrustAnchor.current
         let credentialAccessAllowed = !descriptor.forbidCookie && SourceCookiePolicy.allowsAccess(
             to: url, sourceKey: sourceKey,
             allowsInsecureHTTP: environment.buildFlavor == .capability,
@@ -5630,7 +5621,7 @@ final class JSRuntime: @unchecked Sendable {
                         followRedirects: followRedirects,
                         forbidCookie: descriptor.forbidCookie,
                         forbidCache: descriptor.forbidCache,
-                        allowsInsecureSSL: allowsInsecureSSL,
+                        trustAnchor: anchor,
                         retryCount: descriptor.retryCount ?? 0,
                         retryOnHTTPStatus: descriptor.retryCount != nil,
                         sourceKey: sourceKey,
@@ -5655,7 +5646,7 @@ final class JSRuntime: @unchecked Sendable {
             if !descriptor.forbidCookie && credentialAccessAllowed {
                 cookieManager.jar(forSourceKey: sourceKey).applyCookies(to: &request, for: url)
             }
-            let (httpResponse, data) = try httpBridgeHandler(request, followRedirects, allowsInsecureSSL)
+            let (httpResponse, data) = try httpBridgeHandler(request, followRedirects, false)
             let headers = httpResponse.allHeaderFields.reduce(into: [String: String]()) { partial, entry in
                 partial[String(describing: entry.key)] = String(describing: entry.value)
             }
@@ -5679,7 +5670,8 @@ final class JSRuntime: @unchecked Sendable {
         if !descriptor.forbidCookie && credentialAccessAllowed {
             cookieManager.jar(forSourceKey: sourceKey).applyCookies(to: &request, for: url)
         }
-        let session = nativeHTTPSession(followRedirects: followRedirects, allowsInsecureSSL: allowsInsecureSSL)
+        let session = nativeHTTPSession(followRedirects: followRedirects, anchor: anchor)
+        defer { if anchor != nil { session.finishTasksAndInvalidate() } }
         let box = LegadoHTTPResponseBox()
         let semaphore = DispatchSemaphore(value: 0)
         let task = session.dataTask(with: request) { data, response, error in
@@ -5710,16 +5702,13 @@ final class JSRuntime: @unchecked Sendable {
             if semaphore.wait(timeout: min(DispatchTime.now() + .milliseconds(100), timeout)) == .success { break }
             if Task.isCancelled {
                 task.cancel()
-                invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
                 throw CancellationError()
             }
             if DispatchTime.now() >= timeout {
                 task.cancel()
-                invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
                 throw ReaderError.networkFailure("HTTP request timed out")
             }
         }
-        invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
         if let error = box.errorSnapshot() {
             throw error
         }
@@ -5873,10 +5862,12 @@ final class JSRuntime: @unchecked Sendable {
         return object
     }
 
-    private func nativeHTTPSession(followRedirects: Bool, allowsInsecureSSL: Bool = false) -> URLSession {
-        if allowsInsecureSSL {
+    private func nativeHTTPSession(followRedirects: Bool, anchor: SourceTrustAnchor?) -> URLSession {
+        if let anchor {
             let configuration = nativeHTTPSessionConfiguration()
-            let delegate = RedirectControlDelegate(followRedirects: followRedirects, allowsInsecureSSL: true)
+            configuration.urlCache = nil
+            configuration.urlCredentialStorage = nil
+            let delegate = RedirectControlDelegate(followRedirects: followRedirects, anchor: anchor)
             return URLSession(configuration: configuration, delegate: delegate, delegateQueue: httpCallbackQueue)
         }
         return locked {
@@ -5888,7 +5879,7 @@ final class JSRuntime: @unchecked Sendable {
             }
 
             let configuration = nativeHTTPSessionConfiguration()
-            let delegate = RedirectControlDelegate(followRedirects: followRedirects, allowsInsecureSSL: false)
+            let delegate = RedirectControlDelegate(followRedirects: followRedirects)
             let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: httpCallbackQueue)
             if followRedirects {
                 nativeRedirectingHTTPSession = session
@@ -5908,11 +5899,6 @@ final class JSRuntime: @unchecked Sendable {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         return configuration
-    }
-
-    private func invalidateNativeSessionIfNeeded(_ session: URLSession, allowsInsecureSSL: Bool) {
-        guard allowsInsecureSSL else { return }
-        session.finishTasksAndInvalidate()
     }
 
     private func dictionaryToStrings(_ value: Any?) -> [String: String] {
@@ -6731,11 +6717,11 @@ private final class LowLevelHTTPResponseBox: @unchecked Sendable {
 
 private final class RedirectControlDelegate: NSObject, URLSessionTaskDelegate {
     private let followRedirects: Bool
-    private let allowsInsecureSSL: Bool
+    private let anchor: SourceTrustAnchor?
 
-    init(followRedirects: Bool, allowsInsecureSSL: Bool = false) {
+    init(followRedirects: Bool, anchor: SourceTrustAnchor? = nil) {
         self.followRedirects = followRedirects
-        self.allowsInsecureSSL = allowsInsecureSSL
+        self.anchor = anchor
     }
 
     func urlSession(
@@ -6753,12 +6739,6 @@ private final class RedirectControlDelegate: NSObject, URLSessionTaskDelegate {
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        guard allowsInsecureSSL,
-              challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        SourceTrustAnchor.respond(to: challenge, anchor: anchor, completion: completionHandler)
     }
 }

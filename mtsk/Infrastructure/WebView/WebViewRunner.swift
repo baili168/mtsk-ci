@@ -677,7 +677,7 @@ final class WebViewRunner: NSObject {
     /// and site data never reach another source's pages or partition; anything
     /// else (and a request without a source) gets a throwaway store.
     func websiteDataStore(for request: RequestDescriptor, allowsCredentials: Bool) -> WKWebsiteDataStore {
-        (allowsCredentials && !request.forbidCache)
+        (SourceTrustAnchor.current == nil && allowsCredentials && !request.forbidCache)
             ? dataStores.dataStore(for: request.cookieOwner)
             : .nonPersistent()
     }
@@ -691,7 +691,7 @@ final class WebViewRunner: NSObject {
         allowsCredentials: Bool,
         mode: BackstageWebViewMode
     ) -> String? {
-        guard allowsCredentials, !request.forbidCache, mode == .html,
+        guard SourceTrustAnchor.current == nil, allowsCredentials, !request.forbidCache, mode == .html,
               case .source = request.cookieOwner else {
             return nil
         }
@@ -972,6 +972,7 @@ private enum WebViewResourceReporter {
 
 @MainActor
 private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private let anchor = SourceTrustAnchor.current
     private let skipURLs: [String]
     private let skipUnless: [String]
     private let finishOnCommit: Bool
@@ -1212,22 +1213,12 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKScript
         }
     }
 
-    /// 书源页面的证书错误放行，和 Android Legado 的 WebView 一致：它的三个 WebViewClient
-    /// （`WebViewActivity` / `BottomWebViewDialog`）在 `onReceivedSslError`
-    /// 里都是直接 `handler.proceed()`。HTTP 那条链路由 `AppEnvironment.allowsInsecureCertificates`
-    /// 控制，WebView 这条以前漏了——带 `"webView": true` 的书源（如老8站）照样连不上。
     func webView(
         _ webView: WKWebView,
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              AppEnvironment.current.allowsInsecureCertificates,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        SourceTrustAnchor.respond(to: challenge, anchor: anchor, completion: completionHandler)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

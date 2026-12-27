@@ -21,13 +21,13 @@ enum JSSourceExecution {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
                 completion.install(continuation)
-                queue.async {
+                queue.async(execute: SourceTrustAnchor.capturingCurrent {
                     do {
                         completion.finish(.success(try work()))
                     } catch {
                         completion.finish(.failure(error))
                     }
-                }
+                })
                 DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
                     completion.finish(.failure(ReaderError.jsTimeout("\(seconds)s")))
                 }

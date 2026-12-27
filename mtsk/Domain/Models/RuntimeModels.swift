@@ -720,6 +720,7 @@ struct RequestDescriptor: Codable, Hashable {
     /// Request an observation of a direct, credential-free HTTP transaction without disabling the source cookie jar.
     var verifiesAnonymousHTTP: Bool?
     let forbidCache: Bool
+    /// Legacy DSL hint only. It never grants certificate trust.
     let allowsInsecureSSL: Bool
     let cacheTime: TimeInterval?
     let sourceRegex: String?

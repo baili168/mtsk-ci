@@ -195,6 +195,12 @@ struct SourceDetailView: View {
             .disabled(library.isImporting || library.isUpdatingSubscriptions)
             .accessibilityIdentifier("source.detail.feed")
 
+            if let origin = SourceTrustAnchor.origin(viewModel.source.source.sourceUrl) {
+                SourceCertificateControl(source: viewModel.source, repository: container.sourceRepository,
+                                         endpoint: "\(origin.host):\(origin.port)")
+                    .id(viewModel.source.updatedAt)
+            }
+
             if showsLoginEntry {
                 Button {
                     guard !authCoordinator.isPrompting, feedRequest == nil else { return }

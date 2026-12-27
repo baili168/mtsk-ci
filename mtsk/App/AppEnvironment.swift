@@ -99,18 +99,6 @@ struct AppEnvironment: Sendable {
         buildFlavor == .capability
     }
 
-    /// 书源流量不校验证书，与 Android Legado 对齐：它的 OkHttp 客户端全局装的是
-    /// `SSLHelper.unsafeSSLSocketFactory + unsafeTrustManager + unsafeHostnameVerifier`
-    /// （`HttpHelper.kt:63-66`），所有书源请求都不校验证书。
-    ///
-    /// 之前只有 capability 构建放开，证书过期/自签的站点在正式版直接连不上：2026-10-24 的
-    /// 86 源实测里，m.manhuatai.com、m.iyouman.com、www.8kana.com 普通校验全部失败，
-    /// 关掉校验就是 200/301（docs/SOURCE_PACK_COMPATIBILITY_2026-10-24.md）。用户据此决定对齐 Legado。
-    ///
-    /// 范围仅限书源流量（`LegadoHTTPTransport` 与 JS 桥接的原生会话）；App 自身的更新检查、
-    /// WebDAV 备份等不走这条链路，仍按系统默认校验。
-    var allowsInsecureCertificates: Bool { true }
-
     static let current = AppEnvironment(
         buildFlavor: {
             #if DEBUG

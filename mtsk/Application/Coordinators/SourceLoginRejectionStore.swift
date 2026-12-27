@@ -60,7 +60,8 @@ enum SourceLoginRejection {
 /// 这里只在外面观察结果，原样返回或抛出。
 struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
     let base: SourceActionRunning
-    let rejections: SourceLoginRejectionStore
+    let rejections: SourceLoginRejectionStore?
+    var resolveAnchor: @Sendable (NormalizedBookSource) async -> SourceTrustAnchor? = { _ in nil }
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
         try await observingReport(source) {
@@ -198,10 +199,12 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
         _ body: () async throws -> Output
     ) async throws -> Output {
         do {
-            return try await body()
+            let anchor = await resolveAnchor(source)
+            try Task.checkCancellation()
+            return try await SourceTrustAnchor.$current.withValue(anchor, operation: body)
         } catch {
             if SourceLoginRejection.isRejection(error) {
-                await rejections.markRejected(alias: source.alias)
+                await rejections?.markRejected(alias: source.alias)
             }
             throw error
         }
@@ -215,7 +218,7 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRu
     ) async throws -> (Output, SourceRunReport) {
         let result = try await observing(source, body)
         if SourceLoginRejection.isRejection(result.1) {
-            await rejections.markRejected(alias: source.alias)
+            await rejections?.markRejected(alias: source.alias)
         }
         return result
     }

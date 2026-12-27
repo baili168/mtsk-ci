@@ -401,7 +401,7 @@ struct ResponseLoader {
                 forbidCookie: request.forbidCookie,
                 forbidCache: request.forbidCache,
                 forbidStoredHTTPAuthentication: isXBSResponse && request.forbidCookie,
-                allowsInsecureSSL: environment.allowsInsecureCertificates && request.allowsInsecureSSL,
+                trustAnchor: SourceTrustAnchor.current,
                 retryCount: request.retryCount ?? 0,
                 retryOnHTTPStatus: request.retryCount != nil,
                 sourceKey: sourceKey,
@@ -563,6 +563,7 @@ struct ResponseLoader {
         let hasOwnerCredentials = isolated && !request.forbidCookie
         let anonymousMode = request.debugStage == "xbs" ? "anonymous-no-http-auth" : "anonymous"
         let credentialContext = [
+            SourceTrustAnchor.current?.generation.uuidString ?? "system",
             request.forbidCookie ? anonymousMode : (isolated ? "owner" : "legacy"),
             hasOwnerCredentials ? request.cookieOwner.partitionKey : "",
             hasOwnerCredentials ? CookieOwner(sourceKey: request.sourceConcurrencyKey).partitionKey : "",

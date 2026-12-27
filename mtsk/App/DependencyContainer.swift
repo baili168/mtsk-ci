@@ -123,7 +123,6 @@ final class DependencyContainer: ObservableObject {
         LegadoHTTPTransport(
             timeout: environment.requestTimeout,
             cookieManager: cookieManager,
-            trustsInvalidCertificates: environment.allowsInsecureCertificates,
             slowRequestLog: { [logger] line in logger.logRuntime(line, category: "network", level: .info) }
         )
     }()
@@ -341,11 +340,11 @@ final class DependencyContainer: ObservableObject {
 
     /// 单文件 JS 书源（mainJs）的分流：有 mainJs 的源走 JS 引擎，其余原样交给 sourceActionRunner。
     /// 原生香色源在准入闸门内再分一次流（`XBSSourceActionRunner`，开关见 `XBSKernelRollout`）。
-    /// 书源检测直接用它；用户路径在它外面再套“登录失效”观察。
+    /// 用户操作和书源检测在外层绑定书源信任上下文。
     ///
     /// 引擎的期限比规则脚本长得多：JS 源的 search / getChapters 等函数里自己发网络请求，
     /// 整个函数都在脚本内执行。各用例有自己的整体超时，取消也会一路传到这里。
-    lazy var jsSourceAwareRunner: SourceActionRunning = {
+    private lazy var jsSourceAwareRunner: SourceActionRunning = {
         // 声明式链路先过准入闸门：它的规则脚本在调用线程上同步跑，不限并发会占满协作线程池
         // （搜索/换源卡死的根因，见 docs/KERNEL_MIGRATION_AND_HANG_AUDIT_2026-10-24.md）。
         // JS 源不进闸门——它们在 JSSourceExecution 的专用队列上执行。
@@ -373,10 +372,17 @@ final class DependencyContainer: ObservableObject {
     }()
 
     /// 用户触发的搜索 / 发现 / 详情 / 目录 / 正文：请求被拒绝时标记“登录失效”。
-    /// 书源检测用 jsSourceAwareRunner，不计入。
+    /// 书源检测不记录登录失效。
     lazy var userFacingSourceActionRunner: SourceActionRunning = {
-        SourceLoginRejectionObservingRunner(base: jsSourceAwareRunner, rejections: sourceLoginRejections)
+        sourceRunner(rejections: sourceLoginRejections)
     }()
+
+    private lazy var checkRunner = sourceRunner(rejections: nil)
+
+    private func sourceRunner(rejections: SourceLoginRejectionStore?) -> SourceLoginRejectionObservingRunner {
+        SourceLoginRejectionObservingRunner(base: jsSourceAwareRunner, rejections: rejections,
+            resolveAnchor: { [sourceRepository] source in try? await sourceRepository.trustAnchor(for: source) })
+    }
 
     lazy var discoverEntryResolver: DiscoverEntryResolver = {
         DiscoverEntryResolver(
@@ -440,7 +446,7 @@ final class DependencyContainer: ObservableObject {
     lazy var sourceCheckService: SourceCheckService = {
         SourceCheckService(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner,
+            runner: checkRunner,
             timeout: 60
         )
     }()
@@ -448,7 +454,7 @@ final class DependencyContainer: ObservableObject {
     lazy var sourceCheckQuickService: SourceCheckService = {
         SourceCheckService(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner,
+            runner: checkRunner,
             defaultKeyword: "我的",
             timeout: 25,
             options: SourceCheckOptions(mode: .quick)
@@ -458,7 +464,7 @@ final class DependencyContainer: ObservableObject {
     lazy var sourceCheckReadingService: SourceCheckService = {
         SourceCheckService(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner,
+            runner: checkRunner,
             timeout: 45,
             options: SourceCheckOptions(mode: .reading)
         )

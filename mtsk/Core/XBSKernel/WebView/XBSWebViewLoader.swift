@@ -89,14 +89,15 @@ final class XBSWebViewLoader: XBSWebViewLoading {
         let allowsCredentials = !request.forbidCookie && SourceCookiePolicy.allowsAccess(
             to: url, sourceKey: nil, allowsInsecureHTTP: allowsInsecureHTTP, cookieManager: cookieManager
         )
-        let dataStore = allowsCredentials ? runner.dataStores.dataStore(for: owner) : .nonPersistent()
+        let useOwnerStore = allowsCredentials && SourceTrustAnchor.current == nil
+        let dataStore = useOwnerStore ? runner.dataStores.dataStore(for: owner) : .nonPersistent()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configure?(configuration)
         let pool = request.options.sniff ? runner.dataStores.xbsSniffPool : runner.dataStores.xbsPagePool
-        let canReuse = allowsCredentials && !owner.partitionKey.isEmpty && configure == nil
+        let canReuse = useOwnerStore && !owner.partitionKey.isEmpty && configure == nil
         let webView = canReuse
             ? pool.acquire(key: owner.partitionKey, configuration: configuration)
             : WKWebView(frame: .zero, configuration: configuration)
@@ -266,6 +267,7 @@ final class XBSWebViewSlots {
 /// 一次请求的状态：导航代理、嗅探消息、几个收尾计时。只交一次结果。
 @MainActor
 final class XBSWebViewSession: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private let anchor = SourceTrustAnchor.current
     /// A queued message from the previous document cannot finish this request.
     let resourceHandler = "xbsResource" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
     enum Start {
@@ -420,19 +422,12 @@ final class XBSWebViewSession: NSObject, WKNavigationDelegate, WKScriptMessageHa
         schedule(after: XBSWebViewTiming.afterProvisionalFailure)
     }
 
-    /// 证书放行与 `WebViewRunner` 一致（由 `allowsInsecureCertificates` 控制）。
     func webView(
         _ webView: WKWebView,
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              AppEnvironment.current.allowsInsecureCertificates,
-              let trust = challenge.protectionSpace.serverTrust else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        SourceTrustAnchor.respond(to: challenge, anchor: anchor, completion: completionHandler)
     }
 }
 #endif
