@@ -10,6 +10,11 @@ import Foundation
 
 enum LegadoSourceMutation: Sendable {
     case disable, delete
+
+    var invalidatesSourceCaches: Bool {
+        if case .delete = self { return true }
+        return false
+    }
 }
 
 actor SQLiteSourceRepository: SourceRepositoryProtocol {
@@ -343,12 +348,23 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     func deleteSource(_ alias: String) async throws {
         guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
-        try await database.withTransaction { db in
-            // 删除书源时解除书架绑定，但保留书籍、进度、书签与笔记；
-            // 打开这些书会提示重新选择书源。
-            try db.execute("UPDATE reading_progress SET source_id = '' WHERE source_id = ?;",
-                           bindings: [.text(alias)])
-            try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)])
+        try await operationGate.acquire()
+        do {
+            // Keep cache mutation under the same gate as cache reads/writes and
+            // source-rule upserts. Otherwise a concurrent cache save could
+            // recreate a row after source deletion and before a later reimport.
+            let invalidatedFilePaths = try await contentFilePaths(aliases: [alias])
+            var statements = [SQLiteStatement(
+                "UPDATE reading_progress SET source_id = '' WHERE source_id = ?;",
+                bindings: [.text(alias)])]
+            statements += invalidateSourceCacheStatements(aliases: [alias])
+            statements.append(SQLiteStatement("DELETE FROM sources WHERE id = ?;", bindings: [.text(alias)]))
+            try await database.executeTransaction(statements)
+            removeInvalidatedContentFiles(invalidatedFilePaths)
+            await operationGate.release()
+        } catch {
+            await operationGate.release()
+            throw error
         }
     }
 
@@ -357,23 +373,33 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         let unique = Array(Set(aliases.filter { !$0.isEmpty }))
         guard !unique.isEmpty else { return }
         defer { invalidateExecutionIndex() }
-        let chunkSize = 400
-        var statements: [SQLiteStatement] = []
-        var start = 0
-        while start < unique.count {
-            let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
-            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            statements.append(SQLiteStatement(
-                "UPDATE reading_progress SET source_id = '' WHERE source_id IN (\(placeholders));",
-                bindings: chunk.map(SQLiteValue.text)
-            ))
-            statements.append(SQLiteStatement(
-                "DELETE FROM sources WHERE id IN (\(placeholders));",
-                bindings: chunk.map(SQLiteValue.text)
-            ))
-            start += chunkSize
+        try await operationGate.acquire()
+        do {
+            let invalidatedFilePaths = try await contentFilePaths(aliases: unique)
+            let chunkSize = 400
+            var statements: [SQLiteStatement] = []
+            statements += invalidateSourceCacheStatements(aliases: unique)
+            var start = 0
+            while start < unique.count {
+                let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                statements.append(SQLiteStatement(
+                    "UPDATE reading_progress SET source_id = '' WHERE source_id IN (\(placeholders));",
+                    bindings: chunk.map(SQLiteValue.text)
+                ))
+                statements.append(SQLiteStatement(
+                    "DELETE FROM sources WHERE id IN (\(placeholders));",
+                    bindings: chunk.map(SQLiteValue.text)
+                ))
+                start += chunkSize
+            }
+            try await database.executeTransaction(statements)
+            removeInvalidatedContentFiles(invalidatedFilePaths)
+            await operationGate.release()
+        } catch {
+            await operationGate.release()
+            throw error
         }
-        try await database.executeTransaction(statements)
     }
 
     /// JS 通知传入阅读的 bookSourceUrl，不是站点列表的 id。查找和写入不能跨 await，
@@ -381,28 +407,46 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     func applyLegadoMutation(_ action: LegadoSourceMutation, sourceKey: String) async throws -> String {
         let key = sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw ReaderError.invalidSource("缺少阅读书源地址。") }
-        let name = try await database.withTransaction { db in
-            let rows = try db.query("SELECT * FROM sources WHERE book_source_url = ? LIMIT 2;", bindings: [.text(key)])
-            guard rows.count == 1, let row = rows.first,
-                  let source = try? Self.decodeStoredSourceRow(row),
-                  !source.id.isEmpty, source.id == row.string("id"),
-                  source.normalized.ruleEngine == "legado" || source.normalized.ruleEngine == nil,
-                  source.normalized.legadoSource?.bookSourceUrl.trimmingCharacters(in: .whitespacesAndNewlines) == key else {
-                throw ReaderError.invalidSource("无法唯一确认阅读书源，请在站点管理中操作。")
+        if action.invalidatesSourceCaches { try await operationGate.acquire() }
+        do {
+            let (name, invalidatedFilePaths) = try await database.withTransaction { db -> (String, [String]) in
+                var invalidatedFilePaths: [String] = []
+                let rows = try db.query("SELECT * FROM sources WHERE book_source_url = ? LIMIT 2;", bindings: [.text(key)])
+                guard rows.count == 1, let row = rows.first,
+                      let source = try? Self.decodeStoredSourceRow(row),
+                      !source.id.isEmpty, source.id == row.string("id"),
+                      source.normalized.ruleEngine == "legado" || source.normalized.ruleEngine == nil,
+                      source.normalized.legadoSource?.bookSourceUrl.trimmingCharacters(in: .whitespacesAndNewlines) == key else {
+                    throw ReaderError.invalidSource("无法唯一确认阅读书源，请在站点管理中操作。")
+                }
+                switch action {
+                case .disable:
+                    try db.execute("UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
+                                   bindings: [.double(Date().timeIntervalSince1970), .text(source.id)])
+                case .delete:
+                    invalidatedFilePaths = try db.query(
+                        "SELECT file_path FROM chapter_cache WHERE source_id = ? AND file_path <> '';",
+                        bindings: [.text(source.id)]
+                    ).map { $0.string("file_path") }
+                    try db.execute("UPDATE reading_progress SET source_id = '' WHERE source_id = ?;",
+                                   bindings: [.text(source.id)])
+                    for statement in invalidateSourceCacheStatements(aliases: [source.id]) {
+                        try db.execute(statement.sql, bindings: statement.bindings)
+                    }
+                    try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(source.id)])
+                }
+                return (source.source.sourceName, invalidatedFilePaths)
             }
-            switch action {
-            case .disable:
-                try db.execute("UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
-                               bindings: [.double(Date().timeIntervalSince1970), .text(source.id)])
-            case .delete:
-                try db.execute("UPDATE reading_progress SET source_id = '' WHERE source_id = ?;",
-                               bindings: [.text(source.id)])
-                try db.execute("DELETE FROM sources WHERE id = ?;", bindings: [.text(source.id)])
+            if action.invalidatesSourceCaches {
+                removeInvalidatedContentFiles(invalidatedFilePaths)
+                await operationGate.release()
             }
-            return source.source.sourceName
+            invalidateExecutionIndex()
+            return name
+        } catch {
+            if action.invalidatesSourceCaches { await operationGate.release() }
+            throw error
         }
-        invalidateExecutionIndex()
-        return name
     }
 
     /// 来自书源列表的操作不使用兼容旧记录的地址回退。

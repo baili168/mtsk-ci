@@ -80,6 +80,67 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         XCTAssertEqual(restored?.locator?.progressPercent, 0.35)
     }
 
+    func testProgressAndActiveShelfGroupRollbackTogetherAndRetrySucceeds() async throws {
+        let filename = try databaseFixture("shelf-group-atomic")
+        let groupID = "p1-group-\(UUID().uuidString)"
+        let defaults = UserDefaults.standard
+        let previousGroups = defaults.object(forKey: BookshelfCustomGroups.storageKey)
+        let previousActiveShelf = defaults.object(forKey: BookshelfCustomGroups.activeShelfStorageKey)
+        defer {
+            if let previousGroups {
+                defaults.set(previousGroups, forKey: BookshelfCustomGroups.storageKey)
+            } else {
+                defaults.removeObject(forKey: BookshelfCustomGroups.storageKey)
+            }
+            if let previousActiveShelf {
+                defaults.set(previousActiveShelf, forKey: BookshelfCustomGroups.activeShelfStorageKey)
+            } else {
+                defaults.removeObject(forKey: BookshelfCustomGroups.activeShelfStorageKey)
+            }
+        }
+        let encodedGroups = try JSONEncoder().encode([BookshelfCustomGroup(id: groupID, name: "P1 atomic test")])
+        defaults.set(String(decoding: encodedGroups, as: UTF8.self), forKey: BookshelfCustomGroups.storageKey)
+        defaults.set(BookshelfShelfSelection.custom(groupID).rawValue, forKey: BookshelfCustomGroups.activeShelfStorageKey)
+
+        let database = Database(filename: filename)
+        let progress = SQLiteProgressRepository(database: database)
+        let entry = ReadingProgressEntry(
+            bookID: "atomic::https://fixture.invalid/book",
+            bookTitle: "Atomic shelf group",
+            author: "Fixture",
+            coverURL: "",
+            coverLocalPath: "",
+            chapterURL: "https://fixture.invalid/chapter/1",
+            chapterTitle: "第一章",
+            offset: 5,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            isInBookshelf: true)
+        try await database.execute("""
+            CREATE TRIGGER reject_shelf_group_write
+            BEFORE INSERT ON book_extra
+            WHEN NEW.book_id = '\(entry.bookID)'
+            BEGIN SELECT RAISE(ABORT, 'fixture rejects first shelf-group write'); END;
+            """)
+
+        do {
+            try await progress.save(entry)
+            XCTFail("Progress save must fail when its active shelf-group write fails")
+        } catch { }
+        let afterRejectedSave = try await progress.fetch(bookID: entry.bookID)
+        XCTAssertNil(afterRejectedSave,
+                     "The progress upsert must roll back with the failed shelf-group write")
+
+        try await database.execute("DROP TRIGGER reject_shelf_group_write;")
+        try await progress.save(entry)
+        let saved = try await progress.fetch(bookID: entry.bookID)
+        let savedProgress = try XCTUnwrap(saved)
+        XCTAssertTrue(savedProgress.isInBookshelf)
+        let groupRows = try await database.query("SELECT group_id FROM book_extra WHERE book_id = ?;",
+                                                  bindings: [.text(entry.bookID)])
+        XCTAssertEqual(groupRows.first?.optionalString("group_id"), groupID)
+    }
+
     func testChapterAndCatalogCachesSurviveDatabaseActorReopenIncludingCatalogState() async throws {
         let filename = try databaseFixture("cache")
         let now = Date(timeIntervalSince1970: 1_700_000_100)
@@ -150,5 +211,76 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         let invalidatedCatalog = try await second.fetchChapterList(sourceID: "mutable-source", chapterListURL: "https://cache.example/toc")
         XCTAssertNil(invalidatedChapter)
         XCTAssertNil(invalidatedCatalog)
+    }
+
+    func testDeleteAndReimportSameSourceIdentityCannotServeOldRuleCache() async throws {
+        let filename = try databaseFixture("delete-reimport-cache")
+        let chapterURL = "https://cache.example/chapter/reimport"
+        let bookURL = "https://cache.example/book/reimport"
+        let database = Database(filename: filename)
+        let repository = try await importSource(database: database, alias: "reimport-cache")
+        let cache = SQLiteCacheRepository(database: database)
+        let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current),
+            normalizer: SourceNormalizer(), repository: repository, logger: AppLogger(), xbsDecoder: XBSDecoder())
+        try await cache.save(ChapterCacheEntry(sourceID: "reimport-cache", chapterURL: chapterURL, bookURL: bookURL,
+            title: "旧规则正文", rawContent: "old-rule-body", cleanContent: "old-rule-body", fetchedAt: Date()))
+        try await cache.saveChapterList(ChapterListCacheEntry(sourceID: "reimport-cache",
+            chapterListURL: "https://cache.example/toc/reimport",
+            chapters: [ChapterItem(sourceID: "reimport-cache", title: "旧规则目录", url: chapterURL, index: 0)],
+            fetchedAt: Date(), tocHtml: nil, catalogState: .complete))
+        let fileStore = ChapterContentFileStore()
+        let fileRows = try await database.query(
+            "SELECT file_path FROM chapter_cache WHERE source_id = ? AND chapter_url = ?;",
+            bindings: [.text("reimport-cache"), .text(chapterURL)]
+        )
+        let filePath = try XCTUnwrap(fileRows.first?.string("file_path"))
+        XCTAssertTrue(fileStore.exists(filePath: filePath))
+
+        try await repository.deleteSource("reimport-cache")
+        let bodyAfterDelete = try await cache.fetch(sourceID: "reimport-cache", chapterURL: chapterURL, bookURL: bookURL)
+        let catalogAfterDelete = try await cache.fetchChapterList(sourceID: "reimport-cache", chapterListURL: "https://cache.example/toc/reimport")
+        XCTAssertNil(bodyAfterDelete)
+        XCTAssertNil(catalogAfterDelete)
+        XCTAssertFalse(fileStore.exists(filePath: filePath), "Committed source deletion should remove disposable content payload")
+
+        let changed = try JSONSerialization.data(withJSONObject: [
+            "bookSourceName": "reimport-cache",
+            "bookSourceUrl": "https://cache.example",
+            "searchUrl": "https://cache.example/new-rules?key={{key}}"
+        ])
+        let result = try await importer.execute(rawData: changed, fileExtension: "json")
+        XCTAssertEqual(result.importedCount, 1)
+        let reopened = Database(filename: filename)
+        let reopenedCache = SQLiteCacheRepository(database: reopened)
+        let bodyAfterReimport = try await reopenedCache.fetch(sourceID: "reimport-cache", chapterURL: chapterURL, bookURL: bookURL)
+        let catalogAfterReimport = try await reopenedCache.fetchChapterList(sourceID: "reimport-cache", chapterListURL: "https://cache.example/toc/reimport")
+        XCTAssertNil(bodyAfterReimport)
+        XCTAssertNil(catalogAfterReimport)
+    }
+
+    func testBatchDeletingSourcesInvalidatesOnlyTheirChapterCaches() async throws {
+        let filename = try databaseFixture("batch-delete-cache")
+        let database = Database(filename: filename)
+        let repository = SQLiteSourceRepository(database: database)
+        let importer = ImportSourcesUseCase(validator: SourceValidator(environment: .current),
+            normalizer: SourceNormalizer(), repository: repository, logger: AppLogger(), xbsDecoder: XBSDecoder())
+        for alias in ["delete-a", "keep-b"] {
+            let raw = try JSONSerialization.data(withJSONObject: [
+                "bookSourceName": alias, "bookSourceUrl": "https://\(alias).example"
+            ])
+            _ = try await importer.execute(rawData: raw, fileExtension: "json")
+        }
+        let cache = SQLiteCacheRepository(database: database)
+        for alias in ["delete-a", "keep-b"] {
+            try await cache.save(ChapterCacheEntry(sourceID: alias, chapterURL: "https://\(alias).example/chapter",
+                title: alias, rawContent: "body-\(alias)", cleanContent: "body-\(alias)", fetchedAt: Date()))
+        }
+
+        try await repository.deleteSources(["delete-a"])
+
+        let removed = try await cache.fetch(sourceID: "delete-a", chapterURL: "https://delete-a.example/chapter")
+        let retained = try await cache.fetch(sourceID: "keep-b", chapterURL: "https://keep-b.example/chapter")
+        XCTAssertNil(removed)
+        XCTAssertEqual(retained?.cleanContent, "body-keep-b")
     }
 }

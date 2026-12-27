@@ -240,26 +240,29 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
 
     func save(_ entry: ReadingProgressEntry) async throws {
         let activeGroupID = entry.isInBookshelf ? BookshelfCustomGroups.activeCustomGroupID() : nil
-        let shouldAssignActiveGroup: Bool
-        if activeGroupID != nil {
-            let existing = try await database.query(
-                "SELECT in_bookshelf FROM reading_progress WHERE id = ? LIMIT 1;",
-                bindings: [.text(entry.bookID)]
-            )
-            shouldAssignActiveGroup = (existing.first?.optionalInteger("in_bookshelf") ?? 0) == 0
-        } else {
-            shouldAssignActiveGroup = false
-        }
         let stmt = makeProgressInsertStatement(from: entry)
-        try await database.execute(stmt.sql, bindings: stmt.bindings)
-        if shouldAssignActiveGroup, let groupID = activeGroupID {
-            try await database.execute(
-                """
-                INSERT INTO book_extra (book_id, group_id) VALUES (?, ?)
-                ON CONFLICT(book_id) DO UPDATE SET group_id = COALESCE(book_extra.group_id, excluded.group_id);
-                """,
-                bindings: [.text(entry.bookID), .text(groupID)]
-            )
+        try await database.withTransaction { db in
+            let shouldAssignActiveGroup: Bool
+            if activeGroupID != nil {
+                let existing = try db.query(
+                    "SELECT in_bookshelf FROM reading_progress WHERE id = ? LIMIT 1;",
+                    bindings: [.text(entry.bookID)]
+                )
+                shouldAssignActiveGroup = (existing.first?.optionalInteger("in_bookshelf") ?? 0) == 0
+            } else {
+                shouldAssignActiveGroup = false
+            }
+
+            try db.execute(stmt.sql, bindings: stmt.bindings)
+            if shouldAssignActiveGroup, let groupID = activeGroupID {
+                try db.execute(
+                    """
+                    INSERT INTO book_extra (book_id, group_id) VALUES (?, ?)
+                    ON CONFLICT(book_id) DO UPDATE SET group_id = COALESCE(book_extra.group_id, excluded.group_id);
+                    """,
+                    bindings: [.text(entry.bookID), .text(groupID)]
+                )
+            }
         }
         await didSave?()
     }

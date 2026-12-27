@@ -81,6 +81,24 @@ final class SourceMutationIsolationTests: XCTestCase {
         try await assertRows(db, [sharedURL: true, "乙": true])
     }
 
+    @MainActor func testLegadoDeleteNotificationInvalidatesItsPersistedCaches() async throws {
+        let (db, repository) = try await library(legadoID: "阅读", xbsID: "甲")
+        let cache = SQLiteCacheRepository(database: db)
+        let chapterURL = "https://shared.invalid/chapter/one"
+        try await cache.save(ChapterCacheEntry(sourceID: "阅读", chapterURL: chapterURL,
+            title: "旧正文", rawContent: "old", cleanContent: "old", fetchedAt: Date()))
+        try await cache.saveChapterList(ChapterListCacheEntry(sourceID: "阅读",
+            chapterListURL: "https://shared.invalid/toc", chapters: [], fetchedAt: Date(), tocHtml: nil))
+
+        _ = try await repository.applyLegadoMutation(.delete, sourceKey: sharedURL)
+
+        let chapter = try await cache.fetch(sourceID: "阅读", chapterURL: chapterURL)
+        let catalog = try await cache.fetchChapterList(sourceID: "阅读", chapterListURL: "https://shared.invalid/toc")
+        XCTAssertNil(chapter)
+        XCTAssertNil(catalog)
+        try await assertRows(db, ["甲": true, "乙": true])
+    }
+
     @MainActor func testAmbiguousNotificationIsRejectedWithoutMutation() async throws {
         let (db, repository) = try await library(legadoID: "阅读", xbsID: "甲")
         // Simulate a legacy duplicate in this test's isolated DB, never the app library.
