@@ -30,6 +30,9 @@ final class BackupOperationCoordinator {
         return token
     }
 
+    func owns(_ token: UUID) -> Bool { owner == token }
+    func canAcquireExcluding(_ token: UUID) -> Bool { owner == nil || owner == token }
+
     func release(_ token: UUID) {
         guard owner == token else { return }
         owner = nil

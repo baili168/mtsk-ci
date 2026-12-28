@@ -76,7 +76,7 @@ final class LocalBackupController: ObservableObject {
                 throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先完成恢复后再备份。")
             }
             let artifact = try await snapshotBuilder.build(localBooks: books, forICloud: true,
-                                                           operationAlreadyClaimed: true)
+                                                           operationClaim: token)
             let root = library.rootURL
             let directory = directory
             let record = try await run {
@@ -227,7 +227,7 @@ final class LocalBackupController: ObservableObject {
                 subscriptions: data.subscriptions, retainedBookIDs: data.retainedBookIDs)
             let model = makeViewModel()
             try await model.restoreICloudBackup(package: remapped, localBooks: localBooks,
-                                                operationAlreadyClaimed: true)
+                                                operationClaim: token)
             if let annotationRepository {
                 for (original, corrected) in zip(data.localBookAnnotations ?? [], annotations.entries) where original != corrected {
                     _ = try await annotationRepository.repairRestoredTXTAnchor(original: original, corrected: corrected)

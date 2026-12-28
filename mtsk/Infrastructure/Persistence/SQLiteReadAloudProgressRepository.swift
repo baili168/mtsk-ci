@@ -16,7 +16,12 @@ actor SQLiteReadAloudProgressRepository: ReadAloudProgressRepositoryProtocol {
 
     func fetch(bookID: String) async throws -> ReadAloudProgressEntry? {
         let rows = try await database.query(
-            "SELECT * FROM read_aloud_progress WHERE book_id = ? LIMIT 1;",
+            """
+            SELECT progress.* FROM read_aloud_progress AS progress
+            WHERE book_id = ? AND NOT EXISTS (
+                SELECT 1 FROM read_aloud_tombstones WHERE book_id = progress.book_id
+            ) LIMIT 1;
+            """,
             bindings: [.text(bookID)]
         )
         return rows.first.map(Self.entry)
@@ -24,7 +29,9 @@ actor SQLiteReadAloudProgressRepository: ReadAloudProgressRepositoryProtocol {
 
     func fetchAll(limit: Int) async throws -> [ReadAloudProgressEntry] {
         let rows = try await database.query("""
-            SELECT * FROM read_aloud_progress ORDER BY updated_at DESC, book_id LIMIT ?;
+            SELECT progress.* FROM read_aloud_progress AS progress
+            WHERE NOT EXISTS (SELECT 1 FROM read_aloud_tombstones WHERE book_id = progress.book_id)
+            ORDER BY updated_at DESC, book_id LIMIT ?;
             """, bindings: [.integer(Int64(max(1, limit)))])
         return rows.map(Self.entry)
     }
@@ -72,6 +79,14 @@ actor SQLiteReadAloudProgressRepository: ReadAloudProgressRepositoryProtocol {
     func restoreFromBackup(_ entry: ReadAloudProgressEntry, overwriteNewer: Bool) async throws {
         let statement = Self.saveStatement(entry, overwriteOlder: overwriteNewer)
         try await database.withTransaction { db in
+            let tombstone = try db.query("SELECT created_at FROM read_aloud_tombstones WHERE book_id = ? LIMIT 1;",
+                                         bindings: [.text(entry.bookID)]).first
+            if !overwriteNewer, let tombstone,
+               tombstone.double("created_at") > entry.updatedAt.timeIntervalSince1970 {
+                // keepNewer treats an explicit local deletion as newer than an
+                // older backup checkpoint. remoteWins is the explicit override.
+                return
+            }
             try db.execute("DELETE FROM read_aloud_tombstones WHERE book_id = ?;", bindings: [.text(entry.bookID)])
             try db.execute(statement.sql, bindings: statement.bindings)
         }

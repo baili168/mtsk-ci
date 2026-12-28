@@ -189,7 +189,12 @@ struct BackupConsistencyTests {
             try await listening.retire(bookID: id)
             try await listening.remove(bookID: id)
             try await extras.remove(bookID: id)
+            #expect(try await listening.fetch(bookID: id) == nil,
+                    "Retired listening progress must not leak into exports before an explicit restore")
             try await model.restoreICloudBackup(package: package)
+            #expect(try await listening.fetch(bookID: id) == nil,
+                    "A newer local tombstone must win under keep-newer policy")
+            try await model.restoreICloudBackup(package: package, strategy: .remoteWins)
             let progress = try await SQLiteProgressRepository(database: db).fetch(bookID: id)
             #expect(try await bookmarks.fetch(bookID: id).map(\.id) == [bookmark.id],
                     "A full restore can restore retained annotations without fabricating a shelf row")
@@ -205,9 +210,6 @@ struct BackupConsistencyTests {
             try await model.restoreICloudBackup(package: package, strategy: .localWins)
             #expect(try await listening.fetch(bookID: id) == newerListening,
                     "Keep-local restore must not roll back an independently saved listening checkpoint")
-            try await model.restoreICloudBackup(package: package, strategy: .remoteWins)
-            #expect(try await listening.fetch(bookID: id) == listeningPosition,
-                    "Explicit remote-wins may replace the newer listening checkpoint")
             let clean = try await model.exportBackupData(category: .bookshelf, forICloud: true)
             let shelf = try model.decodeValidatedICloudBackup(from: clean.data)
             #expect(shelf.retainedBookIDs == nil)

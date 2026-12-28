@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CryptoKit
 import Security
 
 struct WebDAVBackupConfiguration: Equatable {
@@ -585,6 +586,14 @@ enum WebDAVCredentialStore {
         // Legacy entries were stored under the endpoint only; read them once so
         // existing installs keep working until the next save migrates the key.
         return read(account: normalizedAccount(endpoint)) ?? ""
+    }
+
+    /// Successful auto-sync intervals are destination/account-specific. Do not
+    /// persist the raw endpoint or username as a UserDefaults key.
+    static func autoSyncTimestampKey(endpoint: String, username: String) -> String {
+        let identity = Data(credentialKey(endpoint: endpoint, username: username).utf8)
+        let digest = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+        return "webdav.lastAutoSyncAt." + digest
     }
 
     static func save(password: String, forEndpoint endpoint: String, username: String) {

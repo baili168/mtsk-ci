@@ -369,6 +369,17 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
 }
 
 final class WebDAVAutoSyncPolicyTests: XCTestCase {
+    func testAutoSyncIntervalKeyIsStableScopedAndContainsNoAccountIdentity() {
+        let first = WebDAVCredentialStore.autoSyncTimestampKey(endpoint: "https://dav.example/cloud", username: "first")
+        let same = WebDAVCredentialStore.autoSyncTimestampKey(endpoint: "https://dav.example/cloud", username: "first")
+        let otherUser = WebDAVCredentialStore.autoSyncTimestampKey(endpoint: "https://dav.example/cloud", username: "second")
+        let otherEndpoint = WebDAVCredentialStore.autoSyncTimestampKey(endpoint: "https://other.example/cloud", username: "first")
+        XCTAssertEqual(first, same)
+        XCTAssertFalse(first.contains("first"))
+        XCTAssertNotEqual(first, otherUser)
+        XCTAssertNotEqual(first, otherEndpoint)
+    }
+
     func testSkippedBackupAndTransientContentionHaveDifferentRetrySemantics() {
         XCTAssertFalse(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: false, busy: true))
         XCTAssertTrue(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: true, busy: true))
@@ -426,11 +437,15 @@ final class BackupOperationCoordinatorTests: XCTestCase {
         let isolatedViewModel = BackupOperationCoordinator.shared(for: isolatedSources)
         XCTAssertTrue(isolatedViewModel.canAcquire, "Separate backup databases use independent leases")
         let first = try XCTUnwrap(firstViewModel.acquire())
+        XCTAssertTrue(firstViewModel.owns(first))
         XCTAssertNil(scheduledViewModel.acquire(), "A scheduler-created ViewModel shares the foreground backup lease")
         firstViewModel.release(first)
+        XCTAssertFalse(firstViewModel.owns(first))
         let second = try XCTUnwrap(scheduledViewModel.acquire())
+        XCTAssertTrue(scheduledViewModel.owns(second))
         firstViewModel.release(first) // stale defer cannot unlock the second operation
         XCTAssertFalse(firstViewModel.canAcquire)
+        XCTAssertFalse(scheduledViewModel.owns(first))
         scheduledViewModel.release(second)
         XCTAssertTrue(firstViewModel.canAcquire)
     }
