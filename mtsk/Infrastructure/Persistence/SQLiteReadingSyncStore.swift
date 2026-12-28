@@ -145,6 +145,7 @@ struct SQLiteReadingSyncStore: Sendable {
         if applyingRemote {
             statements.append(SQLiteStatement("UPDATE cloud_reading_sync_state SET suppress_deletions = 0 WHERE id = 1;"))
         }
+        let transactionStatements = statements
         try await database.withTransaction { db in
             // A local delete made after the zone token was read is the newer
             // user intent. Keep its durable outbox entry instead of reviving
@@ -155,7 +156,7 @@ struct SQLiteReadingSyncStore: Sendable {
                     bindings: [.text(account), .text(recordType), .text(id)])
                 if !pendingDeletion.isEmpty { return }
             }
-            for statement in statements { try db.execute(statement.sql, bindings: statement.bindings) }
+            for statement in transactionStatements { try db.execute(statement.sql, bindings: statement.bindings) }
         }
     }
 
@@ -170,12 +171,13 @@ struct SQLiteReadingSyncStore: Sendable {
     /// A remote delete wins only over the exact version previously acknowledged
     /// from this account. A newer local edit remains pending and recreates the row.
     func acknowledgeRemoteDeletion(_ recordID: CKRecord.ID, account: String) async throws {
+        let recordName = recordID.recordName
         try await database.withTransaction { db in
             let mapped = try db.query("""
                 SELECT m.kind, m.item_id, v.updated_at FROM cloud_reading_record_ids m
                 LEFT JOIN cloud_reading_versions v ON v.account=m.account AND v.kind=m.kind AND v.item_id=m.item_id
                 WHERE m.account=? AND m.record_name=? LIMIT 1;
-                """, bindings: [.text(account), .text(recordID.recordName)]).first
+                """, bindings: [.text(account), .text(recordName)]).first
             guard let mapped else { return }
             let kind = mapped.string("kind"), itemID = mapped.string("item_id")
             if let version = mapped.optionalDouble("updated_at") {

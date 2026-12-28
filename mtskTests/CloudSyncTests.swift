@@ -182,7 +182,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
                 SQLiteBookAnnotationRepository(database: database), SQLiteReadingSyncStore(database: database))
     }
 
-    private func progress(_ id: String, updatedAt: Date) -> ReadingProgressEntry {
+    private func entry(_ id: String, updatedAt: Date) -> ReadingProgressEntry {
         ReadingProgressEntry(bookID: id, bookTitle: "云同步", author: "", coverURL: "", coverLocalPath: "",
             chapterURL: "chapter", chapterTitle: "第一章", offset: 3, createdAt: .distantPast,
             updatedAt: updatedAt, isInBookshelf: true)
@@ -199,7 +199,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         let (database, progress, annotations, store) = try fixture()
         try await store.prepare()
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let row = progress(String(repeating: "书", count: 200), updatedAt: now)
+        let row = entry(String(repeating: "书", count: 200), updatedAt: now)
         try await progress.save(row)
         let note = annotation(String(repeating: "笔", count: 200), bookID: row.bookID, updatedAt: now)
         try await annotations.save(note)
@@ -227,7 +227,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         let (_, progress, _, store) = try fixture()
         try await store.prepare()
         let account = "account-A"
-        let row = progress("book::race", updatedAt: Date(timeIntervalSince1970: 30))
+        let row = entry("book::race", updatedAt: Date(timeIntervalSince1970: 30))
         try await progress.save(row)
         let snapshot = CloudSyncRecordMapper.record(from: row)
         // The network request has already captured snapshot, but the user deletes locally first.
@@ -241,7 +241,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         let (_, progress, _, store) = try fixture()
         try await store.prepare()
         let account = "account-A"
-        let row = progress("book::zone-race", updatedAt: Date(timeIntervalSince1970: 40))
+        let row = entry("book::zone-race", updatedAt: Date(timeIntervalSince1970: 40))
         try await progress.save(row)
         let snapshot = CloudSyncRecordMapper.record(from: row)
         try await store.acknowledge(snapshot, account: account, applyingRemote: false)
@@ -260,7 +260,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         try await store.prepare()
         let account = "account-A"
         let id = "book::remote"
-        let old = progress(id, updatedAt: Date(timeIntervalSince1970: 10))
+        let old = entry(id, updatedAt: Date(timeIntervalSince1970: 10))
         try await progress.save(old)
         let record = CloudSyncRecordMapper.record(from: old)
         try await store.acknowledge(record, account: account, applyingRemote: false)
@@ -270,10 +270,10 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         let emptyPending = try await store.pending(account: account)
         XCTAssertTrue(emptyPending.isEmpty)
 
-        let newer = progress(id, updatedAt: Date(timeIntervalSince1970: 11))
+        let newer = entry(id, updatedAt: Date(timeIntervalSince1970: 11))
         try await progress.save(newer)
         try await store.acknowledge(record, account: account, applyingRemote: false)
-        let latest = progress(id, updatedAt: Date(timeIntervalSince1970: 12))
+        let latest = entry(id, updatedAt: Date(timeIntervalSince1970: 12))
         try await progress.save(latest)
         try await store.acknowledgeRemoteDeletion(record.recordID, account: account)
         let kept = try await progress.fetch(bookID: id)
@@ -286,7 +286,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         let (_, progress, _, store) = try fixture()
         try await store.prepare()
         let account = "account-A"
-        let row = progress("hashed::书", updatedAt: Date(timeIntervalSince1970: 20))
+        let row = entry("hashed::书", updatedAt: Date(timeIntervalSince1970: 20))
         try await progress.save(row)
         let record = CloudSyncRecordMapper.record(from: row)
         try await store.acknowledge(record, account: account, applyingRemote: false)
@@ -304,7 +304,7 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
     func testPrepareBackfillsRecordIdentityForExistingCloudVersionRows() async throws {
         let (database, progress, _, store) = try fixture()
         let key = String(repeating: "旧", count: 180)
-        let item = progress(key, updatedAt: Date(timeIntervalSince1970: 50))
+        let item = entry(key, updatedAt: Date(timeIntervalSince1970: 50))
         try await progress.save(item)
         try await database.execute("""
             CREATE TABLE cloud_reading_versions (

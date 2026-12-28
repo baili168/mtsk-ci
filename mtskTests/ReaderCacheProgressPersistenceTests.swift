@@ -222,9 +222,11 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
 
     @MainActor private final class ShelfRemovalEvents { var ids: [String] = [] }
 
-    func testSwitchCleanupRequiresTwoDistinctPersistedShelfRowsAtCommit() async throws {
+    func testSwitchCleanupRequiresTwoDistinctPersistedShelfRowsAndSchedulesCloudPush() async throws {
         let db = Database(filename: try databaseFixture("switch-cleanup"))
         let repo = SQLiteProgressRepository(database: db)
+        let changes = DataChangeSpy()
+        let migration = SQLiteSourceSwitchMigrationRepository(database: db, didChange: { changes.count += 1 })
         let old = "A::book", target = "B::book"
         func entry(_ key: String) -> ReadingProgressEntry {
             ReadingProgressEntry(bookID: key, bookTitle: "测试", author: "", coverURL: "", coverLocalPath: "",
@@ -233,18 +235,22 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         try await repo.saveToBookshelf(entry(old), groupID: "keep")
         try await repo.saveToBookshelf(entry(target), groupID: "other")
         _ = try await repo.detachFromShelf(bookID: target)
-        try await db.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        try await migration.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        XCTAssertEqual(changes.count, 1)
         let kept = try await repo.fetchBookshelfProgress(limit: 5)
         XCTAssertEqual(kept.first?.groupID, "keep")
         _ = try await repo.removeTrialFootprints(bookIDs: [target])
-        try await db.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        try await migration.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
         let stillHere = try await repo.fetch(bookID: old)
         XCTAssertEqual(stillHere?.offset, 11)
         try await repo.saveToBookshelf(entry(target), groupID: "other")
-        try await db.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        try await migration.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        XCTAssertEqual(changes.count, 3)
         let left = try await repo.fetchBookshelf(limit: 5)
         XCTAssertEqual(left.map(\.bookID), [target])
     }
+
+    @MainActor private final class DataChangeSpy { var count = 0 }
 
     func testLocalDeletionIsScopedAtomicAndDoesNotRestoreBookmarksOnSameFileReimport() async throws {
         let filename = try databaseFixture("local-remove")

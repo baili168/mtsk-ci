@@ -9,9 +9,11 @@ import Foundation
 
 actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProtocol {
     private let database: Database
+    private let didChange: (@MainActor @Sendable () -> Void)?
 
-    init(database: Database) {
+    init(database: Database, didChange: (@MainActor @Sendable () -> Void)? = nil) {
         self.database = database
+        self.didChange = didChange
     }
 
     func checkTargetStatus(targetBookID: String) async throws -> SourceSwitchTargetStatus {
@@ -61,6 +63,7 @@ actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProt
                 insertTarget: makeInsertProgressStatement(for: targetProgress),
                 overwriteTarget: overwriteTarget
             )
+            await didChange?()
         } catch let violation as DatabaseTransientGuardViolation {
             switch violation {
             case .targetBlockedByBookshelf(let bookID):
@@ -135,6 +138,7 @@ actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProt
                 requireTargetNotBookshelf: payload.requireTargetNotBookshelf,
                 statements: statements
             )
+            await didChange?()
         } catch let violation as DatabaseTransientGuardViolation {
             switch violation {
             case .targetBlockedByBookshelf(let bookID):
@@ -153,6 +157,7 @@ actor SQLiteSourceSwitchMigrationRepository: SourceSwitchMigrationRepositoryProt
     func deleteReplacedShelfEntry(bookID: String, replacedBy targetID: String) async throws {
         do {
             try await database.deleteReplacedShelfEntry(bookID: bookID, replacedBy: targetID)
+            await didChange?()
         } catch {
             throw SourceSwitchCommitError.storageFailure(error.localizedDescription)
         }

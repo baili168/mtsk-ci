@@ -647,7 +647,7 @@ final class DependencyContainer: ObservableObject {
         self.bookAnnotationRepository = SQLiteBookAnnotationRepository(database: database, didSave: onReadingDataChange)
         self.readingStatsRepository = SQLiteReadingStatsRepository(database: database)
         self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(database: database, didChange: progressChanged)
-        self.sourceSwitchMigrationRepository = SQLiteSourceSwitchMigrationRepository(database: database)
+        self.sourceSwitchMigrationRepository = SQLiteSourceSwitchMigrationRepository(database: database, didChange: progressChanged)
         self.validator = SourceValidator(environment: environment)
         self.normalizer = SourceNormalizer()
         self.cryptoBridge = CryptoBridge()
