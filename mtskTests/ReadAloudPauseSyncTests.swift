@@ -7,6 +7,30 @@ import XCTest
 final class ReadAloudPauseSyncTests: XCTestCase {
     private let bookID = "pause-source::https://pause.example/book"
 
+    func testDeletingAnotherBookDoesNotCancelActiveListeningCheckpoint() async throws {
+        try await withFixture { session, player, _, listening, sync in
+            session.startFromSource(context: context, source: Chapters(), startChapterIndex: 0,
+                                    voiceProfile: .defaultSystem, singleVoiceOnly: true)
+            await eventually { session.phase == .playing }
+            player.onSystemSpeechRange?(NSRange(location: 8, length: 1))
+            let expected = try XCTUnwrap(session.currentResumeProgress)
+            session.scheduleReadAloudProgressSave()
+            await session.abandonResume(for: "other::https://pause.example/different")
+            XCTAssertEqual(session.phase, .playing)
+            // No manual flush: only the pending debounce should publish this checkpoint.
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while sync.count == 0 && ProcessInfo.processInfo.systemUptime < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertGreaterThan(sync.count, 0)
+            let saved = try await listening.fetch(bookID: bookID)
+            XCTAssertEqual(saved?.textOffset, expected.textOffset)
+            await session.abandonResume(for: bookID)
+            XCTAssertNil(session.currentResumeProgress)
+            XCTAssertFalse(player.isPlaying)
+        }
+    }
+
     func testFirstPlayingPauseSynchronizesAndKeepsResumePosition() async throws {
         try await withFixture { session, player, reading, listening, sync in
             let source = Chapters()

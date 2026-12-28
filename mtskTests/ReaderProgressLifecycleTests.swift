@@ -129,7 +129,7 @@ final class ReaderProgressLifecycleTests: XCTestCase {
 
 private struct ProgressNoSwitch: CommitPreparedSourceSwitchUseCaseProtocol {
     func execute(request: SourceSwitchCommitRequest) async throws -> SourceSwitchCommitResult { throw ReaderError.invalidRequestInfo }
-    func discardReplacedShelfEntry(bookID: String) async throws {}
+    func discardReplacedShelfEntry(bookID: String, replacedBy targetID: String) async throws {}
 }
 
 private actor ProgressFixtureRunner: SourceActionRunning {

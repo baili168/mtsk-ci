@@ -392,7 +392,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) { applySelection(.delete) }
         } message: {
-            Text("将永久删除选中的书籍及其应用内数据。")
+            Text("将永久删除所选书籍的阅读和听书进度、书签、笔记及自定义设置。本地书籍的应用内副本也会删除，原始文件不受影响。")
         }
         .onDisappear { resetRevealedRow() }
         .ignoresSafeArea(.keyboard)

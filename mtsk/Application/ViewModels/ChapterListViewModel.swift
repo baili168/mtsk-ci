@@ -188,6 +188,14 @@ final class ChapterListViewModel: ObservableObject {
         bookExtra = extra
     }
 
+    func applyShelfProgress(_ entry: ReadingProgressEntry) {
+        guard entry.bookID == bookID else { return }
+        progress = entry
+        isPersistedBookshelfEntry = entry.isInBookshelf
+        didAttemptProgressHydration = true
+        if !entry.isInBookshelf { updateBookExtra(nil) }
+    }
+
     func loadIfNeeded() async {
         guard !didAttemptInitialLoad else {
             await refreshProgress()
@@ -436,7 +444,7 @@ final class ChapterListViewModel: ObservableObject {
         catalogSnapshot = change.catalog
         didAttemptInitialLoad = !prepared.isPartialCatalog
         progress = change.progress
-        isPersistedBookshelfEntry = change.progress?.isInBookshelf ?? (change.extra != nil)
+        isPersistedBookshelfEntry = change.progress?.isInBookshelf == true
         errorMessage = nil
         didAttemptProgressHydration = true
         availableSources.removeAll { $0.sourceID == prepared.targetSourceID }
@@ -479,16 +487,7 @@ final class ChapterListViewModel: ObservableObject {
         catalogSnapshot = catalog
         didAttemptInitialLoad = true
         progress = targetProgress
-        // An extra-only conflict target is still a bookshelf book; progress
-        // alone cannot tell. Without an extra repository fall back to shelf,
-        // since conflicts only arise for bookshelf-classified targets.
-        if let targetProgress {
-            isPersistedBookshelfEntry = targetProgress.isInBookshelf
-        } else if bookExtraRepository != nil {
-            isPersistedBookshelfEntry = targetExtra != nil
-        } else {
-            isPersistedBookshelfEntry = true
-        }
+        isPersistedBookshelfEntry = targetProgress?.isInBookshelf == true
         didAttemptProgressHydration = true
         availableSources.removeAll { $0.sourceID == conflict.prepared.targetSourceID }
         let change = sourceSwitchCoordinator.makeAppliedChange(
@@ -499,8 +498,8 @@ final class ChapterListViewModel: ObservableObject {
             extra: bookExtra
         )
         sourceSwitchCoordinator.publish(change)
-        if previousWasOnShelf, previousBookID != conflict.targetBookID {
-            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+        if previousWasOnShelf, targetProgress?.isInBookshelf == true, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID, replacedBy: conflict.targetBookID)
             NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
         }
         return true

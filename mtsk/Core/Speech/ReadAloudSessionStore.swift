@@ -830,13 +830,10 @@ final class ReadAloudSessionStore: ObservableObject {
     func abandonResume(for bookID: String) async {
         let trimmed = bookID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        resumeSaveTask?.cancel()
-        resumeSaveTask = nil
-        lastReadAloudSaveEnqueuedUptime = nil
-        lastReadAloudSaveSuccessUptime = nil
-        pendingReadAloudSaveWindowStartUptime = nil
         retiredResumeBookIDs.insert(trimmed)
         if readAloudBookID == trimmed {
+            // haltPlayback cancels this session's pending checkpoint. Deleting
+            // a different book must not cancel the active book's debounce.
             haltPlayback(clearingContent: true)
             readAloudBookID = nil
             readAloudContext = nil

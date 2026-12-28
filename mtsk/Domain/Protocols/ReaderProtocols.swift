@@ -191,6 +191,8 @@ protocol ProgressRepositoryProtocol: Sendable {
     func save(_ entry: ReadingProgressEntry) async throws
     func save(_ entry: ReadingProgressEntry, intent: ShelfWriteIntent) async throws
     func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws
+    /// Detach an existing row without replaying the detail screen's old locator.
+    func detachFromShelf(bookID: String) async throws -> ReadingProgressEntry?
     /// 覆盖写：即使本地记录更新也换成 `entry`（恢复备份时用户选择以备份为准）。
     func saveReplacingNewer(_ entry: ReadingProgressEntry) async throws
     func remove(bookID: String) async throws

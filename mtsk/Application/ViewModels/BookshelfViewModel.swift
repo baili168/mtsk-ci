@@ -620,7 +620,7 @@ final class BookshelfViewModel: ObservableObject {
     func remove(bookID: String) async -> Bool {
         errorMessage = nil
         do {
-            try await removeBookFromBookshelfUseCase.execute(bookID: bookID)
+            try await removeBookFromBookshelfUseCase.deleteConfirmedBook(bookID: bookID)
             if loadsInFlight > 0 { removedDuringLoad.insert(bookID) }
             books.removeAll { $0.bookID == bookID }
             return true

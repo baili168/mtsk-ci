@@ -188,6 +188,64 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         XCTAssertEqual(rows.first?.string("note_text"), "保留")
     }
 
+    func testDetailDetachRollsBackAndSourceRemovalRunsOnlyAfterCommittedMembershipChange() async throws {
+        let db = Database(filename: try databaseFixture("detail-detach"))
+        let repo = SQLiteProgressRepository(database: db)
+        let key = "source::https://fixture.invalid/novel"
+        let entry = ReadingProgressEntry(bookID: key, bookTitle: "测试", author: "", coverURL: "", coverLocalPath: "",
+            chapterURL: "chapter", chapterTitle: "章节", offset: 18, createdAt: .distantPast, updatedAt: Date())
+        try await repo.saveToBookshelf(entry, groupID: "chosen")
+        try await db.execute("INSERT INTO bookmarks(id, book_id, chapter_url, created_at, updated_at) VALUES ('b', ?, 'chapter', 1, 1);", bindings: [.text(key)])
+        try await db.execute("INSERT INTO book_annotations(id, book_id, note_text, created_at, updated_at) VALUES ('n', ?, '笔记', 1, 1);", bindings: [.text(key)])
+        let events = ShelfRemovalEvents()
+        let remove = RemoveBookFromBookshelfUseCase(repository: SQLiteBookshelfRemovalRepository(database: db),
+            prepareSourceRemoval: { id, _ in { @MainActor in events.ids.append(id) } })
+        try await db.execute("CREATE TRIGGER reject_detach BEFORE UPDATE OF group_id ON book_extra BEGIN SELECT RAISE(ABORT, 'reject'); END;")
+        do {
+            _ = try await remove.detach(bookID: key, catalogURL: nil, progress: repo)
+            XCTFail("An error clearing the group must abort detachment")
+        } catch ReaderError.storageFailure { }
+        let before = try await repo.fetchBookshelfProgress(limit: 1)
+        XCTAssertEqual(before.first?.groupID, "chosen")
+        XCTAssertTrue(events.ids.isEmpty)
+        try await db.execute("DROP TRIGGER reject_detach;")
+        let offShelf = try await remove.detach(bookID: key, catalogURL: nil, progress: repo)
+        let second = try await remove.detach(bookID: key, catalogURL: nil, progress: repo)
+        XCTAssertEqual(offShelf?.isInBookshelf, false)
+        XCTAssertNil(second)
+        XCTAssertEqual(events.ids, [key])
+        let rows = try await db.query("SELECT b.id FROM bookmarks b JOIN book_annotations a ON a.book_id=b.book_id WHERE b.book_id=? AND a.note_text='笔记';", bindings: [.text(key)])
+        XCTAssertEqual(rows.first?.string("id"), "b")
+        let tombstones = try await db.query("SELECT book_id FROM read_aloud_tombstones WHERE book_id = ?;", bindings: [.text(key)])
+        XCTAssertTrue(tombstones.isEmpty)
+    }
+
+    @MainActor private final class ShelfRemovalEvents { var ids: [String] = [] }
+
+    func testSwitchCleanupRequiresTwoDistinctPersistedShelfRowsAtCommit() async throws {
+        let db = Database(filename: try databaseFixture("switch-cleanup"))
+        let repo = SQLiteProgressRepository(database: db)
+        let old = "A::book", target = "B::book"
+        func entry(_ key: String) -> ReadingProgressEntry {
+            ReadingProgressEntry(bookID: key, bookTitle: "测试", author: "", coverURL: "", coverLocalPath: "",
+                chapterURL: "chapter", chapterTitle: "章节", offset: 11, createdAt: .distantPast, updatedAt: Date())
+        }
+        try await repo.saveToBookshelf(entry(old), groupID: "keep")
+        try await repo.saveToBookshelf(entry(target), groupID: "other")
+        _ = try await repo.detachFromShelf(bookID: target)
+        try await db.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        let kept = try await repo.fetchBookshelfProgress(limit: 5)
+        XCTAssertEqual(kept.first?.groupID, "keep")
+        _ = try await repo.removeTrialFootprints(bookIDs: [target])
+        try await db.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        let stillHere = try await repo.fetch(bookID: old)
+        XCTAssertEqual(stillHere?.offset, 11)
+        try await repo.saveToBookshelf(entry(target), groupID: "other")
+        try await db.deleteReplacedShelfEntry(bookID: old, replacedBy: target)
+        let left = try await repo.fetchBookshelf(limit: 5)
+        XCTAssertEqual(left.map(\.bookID), [target])
+    }
+
     func testChapterAndCatalogCachesSurviveDatabaseActorReopenIncludingCatalogState() async throws {
         let filename = try databaseFixture("cache")
         let now = Date(timeIntervalSince1970: 1_700_000_100)

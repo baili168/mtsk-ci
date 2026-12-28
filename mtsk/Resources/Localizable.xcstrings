@@ -14764,24 +14764,24 @@
         }
       }
     },
-    "将删除应用内的书籍、资源和阅读进度，原始文件不受影响。" : {
+    "将删除应用内的书籍、资源、阅读和听书进度、书签及笔记，原始文件不受影响。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Deletes the book, its resources and reading progress from the app. The original file isn't affected."
+            "value" : "This deletes the app’s copy of the book, resources, reading and listening progress, bookmarks and notes. The original file is not affected."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将删除应用内的书籍、资源和阅读进度，原始文件不受影响。"
+            "value" : "将删除应用内的书籍、资源、阅读和听书进度、书签及笔记，原始文件不受影响。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將刪除應用內的書籍、資源和閱讀進度，原始檔案不受影響。"
+            "value" : "將刪除 App 內的書籍、資源、閱讀和聽書進度、書籤及筆記，原始檔案不受影響。"
           }
         }
       }
@@ -36197,24 +36197,24 @@
         }
       }
     },
-    "阅读进度、书签、自定义封面与简介会一起删除，且无法恢复。" : {
+    "将永久删除阅读和听书进度、书签、笔记、自定义封面与简介。只想移出书架并保留数据，请在详情页操作。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reading progress, bookmarks, the custom cover and description will be deleted too. This can't be undone."
+            "value" : "This permanently deletes reading and listening progress, bookmarks, notes, the custom cover and description. To keep this data, remove the book from the shelf on its details page instead."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "阅读进度、书签、自定义封面与简介会一起删除，且无法恢复。"
+            "value" : "将永久删除阅读和听书进度、书签、笔记、自定义封面与简介。只想移出书架并保留数据，请在详情页操作。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "閱讀進度、書籤、自訂封面與簡介會一起刪除，且無法還原。"
+            "value" : "將永久刪除閱讀和聽書進度、書籤、筆記、自訂封面與簡介。只想移出書架並保留資料，請在詳情頁操作。"
           }
         }
       }
@@ -37423,24 +37423,24 @@
         }
       }
     },
-    "将永久删除选中的书籍及其应用内数据。" : {
+    "将永久删除所选书籍的阅读和听书进度、书签、笔记及自定义设置。本地书籍的应用内副本也会删除，原始文件不受影响。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The selected books and their data will be permanently deleted from the app."
+            "value" : "This permanently deletes reading and listening progress, bookmarks, notes and custom settings for the selected books. Local copies in the app will also be deleted. Original files are not affected."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将永久删除选中的书籍及其应用内数据。"
+            "value" : "将永久删除所选书籍的阅读和听书进度、书签、笔记及自定义设置。本地书籍的应用内副本也会删除，原始文件不受影响。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將永久刪除選中的書籍及其 App 內資料。"
+            "value" : "將永久刪除所選書籍的閱讀和聽書進度、書籤、筆記及自訂設定。本地書籍的 App 內副本也會刪除，原始檔案不受影響。"
           }
         }
       }

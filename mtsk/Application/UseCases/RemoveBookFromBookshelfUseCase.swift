@@ -3,7 +3,7 @@ import Foundation
 struct RemoveBookFromBookshelfUseCase: Sendable {
     typealias PrepareSourceRemoval = @Sendable (String, String?) async -> (@MainActor @Sendable () -> Void)?
     private let repository: any BookshelfRemovalRepositoryProtocol
-    /// 用来清理自定义封面文件；为 nil 时只移出书架（测试与旧调用方）。
+    /// 仅在确认永久删除后清理孤立的封面文件。
     private let bookExtraRepository: (any BookExtraRepositoryProtocol)?
     /// 漫画书：移出时连同漫画进度一起删，事先从进度里取书源 ID 定位图片缓存分片。
     private let comicProgressRepository: (any ComicReadingProgressRepositoryProtocol)?
@@ -24,7 +24,16 @@ struct RemoveBookFromBookshelfUseCase: Sendable {
         self.prepareSourceRemoval = prepareSourceRemoval
     }
 
-    func execute(bookID: String, catalogURL: String? = nil) async throws {
+    /// The detail button must never invoke the destructive shelf deletion path.
+    func detach(bookID: String, catalogURL: String?, progress: any ProgressRepositoryProtocol) async throws -> ReadingProgressEntry? {
+        let sourceRemoval = await prepareSourceRemoval?(bookID, catalogURL)
+        try Task.checkCancellation()
+        let saved = try await progress.detachFromShelf(bookID: bookID)
+        if saved != nil, let sourceRemoval { await sourceRemoval() }
+        return saved
+    }
+
+    func deleteConfirmedBook(bookID: String) async throws {
         let trimmedBookID = bookID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBookID.isEmpty else {
             throw ReaderError.storageFailure("书籍标识为空，无法移出书架")
@@ -32,7 +41,7 @@ struct RemoveBookFromBookshelfUseCase: Sendable {
         // 移出会连同 book_extra 一起删掉；先记下自定义封面文件名，否则之后无从知道该删哪张图。
         let customCover = (try? await bookExtraRepository?.fetch(bookID: trimmedBookID))?.customCover
         let comicSourceID = (try? await comicProgressRepository?.fetch(bookID: trimmedBookID))?.sourceID
-        let sourceRemoval = await prepareSourceRemoval?(trimmedBookID, catalogURL)
+        let sourceRemoval = await prepareSourceRemoval?(trimmedBookID, nil)
         try await repository.remove(bookID: trimmedBookID)
         if let sourceRemoval { await sourceRemoval() }
         await removeOrphanedCover(customCover)

@@ -206,7 +206,7 @@ struct LocalBookshelfSection: View {
                 Task { _ = await onRemoveBook(book) }
                 deletingBook = nil
             }
-        } message: { _ in Text("将删除应用内的书籍、资源和阅读进度，原始文件不受影响。") }
+        } message: { _ in Text("将删除应用内的书籍、资源、阅读和听书进度、书签及笔记，原始文件不受影响。") }
     }
     @ViewBuilder
     private func localBookCell<Card: View>(_ book: LocalBook, @ViewBuilder card: @escaping () -> Card) -> some View {

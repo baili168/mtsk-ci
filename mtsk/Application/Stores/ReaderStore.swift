@@ -2443,7 +2443,7 @@ final class ReaderStore: ObservableObject {
             lastSavedOffset = 0
             lastProgressUpdate = nil
         }
-        isPersistedBookshelfEntry = persisted?.isInBookshelf ?? (targetExtra != nil)
+        isPersistedBookshelfEntry = persisted?.isInBookshelf == true
         // One-shot restore consumed here; load() must not re-apply it.
         didBootstrapProgress = true
         clearChapterContentMemoryCache()
@@ -2462,8 +2462,8 @@ final class ReaderStore: ObservableObject {
             extra: targetExtra
         )
         sourceSwitchCoordinator.publish(change)
-        if previousWasOnShelf, previousBookID != conflict.targetBookID {
-            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+        if previousWasOnShelf, persisted?.isInBookshelf == true, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID, replacedBy: conflict.targetBookID)
             NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
         }
         schedulePrefetchIfNeeded()

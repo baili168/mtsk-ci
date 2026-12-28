@@ -66,7 +66,7 @@ protocol SourceSwitchMigrationRepositoryProtocol: Sendable {
     ) async throws
 
     /// “打开现有书籍”完成换源后，删除原书源遗留的书架记录（进度、扩展、漫画进度）。
-    func deleteReplacedShelfEntry(bookID: String) async throws
+    func deleteReplacedShelfEntry(bookID: String, replacedBy targetID: String) async throws
 }
 
 extension SourceSwitchMigrationRepositoryProtocol {

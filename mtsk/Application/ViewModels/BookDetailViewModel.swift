@@ -484,7 +484,7 @@ final class BookDetailViewModel: ObservableObject {
             errorMessage = "书籍详情还在加载，请稍后再加入书架。"
             return false
         }
-        guard !isBookshelfActionRunning else { return false }
+        guard !isBookshelfActionRunning, !isSwitchingSource, sourceSwitchConflict == nil else { return false }
         isBookshelfActionRunning = true
         defer { isBookshelfActionRunning = false }
 
@@ -582,23 +582,35 @@ final class BookDetailViewModel: ObservableObject {
 
     @discardableResult
     func removeFromBookshelf() async -> Bool {
-        guard detail != nil else {
+        guard let detail else {
             errorMessage = "书籍详情还在加载，请稍后再移出书架。"
             return false
         }
-        guard !isBookshelfActionRunning else { return false }
+        guard isInBookshelf, !isBookshelfActionRunning, !isSwitchingSource, sourceSwitchConflict == nil else { return false }
+        let requestedID = bookID
         isBookshelfActionRunning = true
         defer { isBookshelfActionRunning = false }
 
         do {
-            try await removeBookFromBookshelfUseCase.execute(bookID: bookID, catalogURL: detail?.chapterListUrl)
+            let saved = try await removeBookFromBookshelfUseCase.detach(
+                bookID: requestedID, catalogURL: detail.chapterListUrl, progress: progressRepository)
+            guard bookID == requestedID else {
+                if saved != nil { NotificationCenter.default.post(name: .bookshelfDidChange, object: requestedID) }
+                return false
+            }
+            guard let saved else {
+                await checkBookshelfStatus()
+                return false
+            }
             bookshelfStatusRequestID = nil
-            currentProgress = nil
+            currentProgress = saved
             bookExtra = nil
             isInBookshelf = false
+            chapterListViewModel?.applyShelfProgress(saved)
             postBookshelfDidChange()
             return true
         } catch {
+            guard bookID == requestedID, !(error is CancellationError) else { return false }
             errorMessage = "移出书架失败：\(error.localizedDescription)"
             return false
         }
@@ -651,7 +663,7 @@ final class BookDetailViewModel: ObservableObject {
 
     @discardableResult
     func switchToSource(_ source: AlternativeSource) async -> Bool {
-        guard !isSwitchingSource, sourceSwitchConflict == nil else { return false }
+        guard !isSwitchingSource, !isBookshelfActionRunning, sourceSwitchConflict == nil else { return false }
         guard let currentDetail = detail else { return false }
         isSwitchingSource = true
         let operationID = UUID()
@@ -778,7 +790,7 @@ final class BookDetailViewModel: ObservableObject {
     func openExistingTargetBook(_ conflict: SourceSwitchConflict) async -> Bool {
         // Same lock as switch/force: clearing the conflict re-enables source
         // selection, so a second tap must be rejected while this open runs.
-        guard !isSwitchingSource else { return false }
+        guard !isSwitchingSource, !isBookshelfActionRunning else { return false }
         isSwitchingSource = true
         defer { isSwitchingSource = false }
         let operationID = UUID()
@@ -803,7 +815,7 @@ final class BookDetailViewModel: ObservableObject {
         self.detail = targetDetail
         self.currentSourceType = targetSourceType
         self.currentProgress = targetProgress
-        self.isInBookshelf = targetProgress?.isInBookshelf ?? (targetExtra != nil)
+        self.isInBookshelf = targetProgress?.isInBookshelf == true
         self.bookExtra = isInBookshelf ? (targetExtra ?? BookExtraEntry(bookID: conflict.targetBookID)) : nil
         prepareChapterListViewModel(
             for: targetDetail,
@@ -824,8 +836,8 @@ final class BookDetailViewModel: ObservableObject {
             extra: bookExtra
         )
         sourceSwitchCoordinator.publish(change)
-        if previousWasOnShelf, previousBookID != conflict.targetBookID {
-            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID)
+        if previousWasOnShelf, targetProgress?.isInBookshelf == true, previousBookID != conflict.targetBookID {
+            try? await commitPreparedSourceSwitchUseCase.discardReplacedShelfEntry(bookID: previousBookID, replacedBy: conflict.targetBookID)
             NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
         }
         return true
@@ -835,7 +847,7 @@ final class BookDetailViewModel: ObservableObject {
         // Lock selection while the overwrite runs: the conflict is cleared
         // below, and without the flag a second tap could start a competing
         // switch from the same previous book.
-        guard !isSwitchingSource else { return false }
+        guard !isSwitchingSource, !isBookshelfActionRunning else { return false }
         isSwitchingSource = true
         defer { isSwitchingSource = false }
         sourceSwitchConflict = nil
@@ -893,7 +905,7 @@ final class BookDetailViewModel: ObservableObject {
         self.bookID = prepared.targetBookID
         self.report = prepared.reports.first
         self.currentProgress = change.progress
-        self.isInBookshelf = change.progress?.isInBookshelf ?? (change.extra != nil)
+        self.isInBookshelf = change.progress?.isInBookshelf == true
         self.bookExtra = change.extra
         self.errorMessage = nil
         self.accessFailure = nil
@@ -942,12 +954,13 @@ final class BookDetailViewModel: ObservableObject {
         bookshelfStatusRequestID = requestID
         do {
             let progress = try await progressRepository.fetch(bookID: requestedBookID)
-            // A legacy extra-only target is still protected, but a durable
-            // off-shelf flag wins over retained metadata for presentation.
+            // Metadata survives detaching and clearing trial history. Its
+            // existence still protects a switch target, not shelf membership.
             let extra = try? await bookExtraRepository.fetch(bookID: requestedBookID)
             guard bookshelfStatusRequestID == requestID, bookID == requestedBookID else { return }
-            let onBookshelf = progress?.isInBookshelf ?? (extra != nil)
+            let onBookshelf = progress?.isInBookshelf == true
             currentProgress = progress
+            if let progress { chapterListViewModel?.applyShelfProgress(progress) }
             isInBookshelf = onBookshelf
             if onBookshelf {
                 bookExtra = extra ?? BookExtraEntry(bookID: requestedBookID)

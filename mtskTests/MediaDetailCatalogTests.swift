@@ -4,6 +4,41 @@ import XCTest
 
 @MainActor
 final class MediaDetailCatalogTests: XCTestCase {
+    func testDetailDetachPreservesLatestEpisodeAndCustomMetadataAfterHistoryCleanup() async throws {
+        try await withModel { model, runner, progress in
+            let episodes = await runner.episodes
+            let key = model.bookID
+            func saved(_ index: Int) -> ReadingProgressEntry {
+                ReadingProgressEntry(bookID: key, bookTitle: "视频测试", author: "", coverURL: "", coverLocalPath: "",
+                    chapterURL: episodes[index].url, chapterTitle: episodes[index].title, offset: Double(index * 10),
+                    createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: Double(index + 2)))
+            }
+            try await progress.saveToBookshelf(saved(0), groupID: "g")
+            try await model.bookExtraRepository.update(bookID: key) { $0.customIntro = "我的简介" }
+            await model.load()
+            let catalog = try XCTUnwrap(model.chapterListViewModel)
+            _ = await catalog.ensureLoaded()
+            XCTAssertTrue(model.isInBookshelf)
+            try await progress.save(saved(2)) // another surface advanced since the detail read
+            let removed = await model.removeFromBookshelf()
+            XCTAssertTrue(removed)
+            XCTAssertFalse(model.isInBookshelf)
+            XCTAssertFalse(catalog.isPersistedBookshelfEntry)
+            XCTAssertEqual(model.currentProgress?.chapterURL, episodes[2].url)
+            let stored = try await progress.fetch(bookID: key)
+            XCTAssertEqual(stored?.isInBookshelf, false)
+            XCTAssertEqual(stored?.offset, 20)
+            let metadata = try await model.bookExtraRepository.fetch(bookID: key)
+            XCTAssertNil(metadata?.groupID)
+            XCTAssertEqual(metadata?.customIntro, "我的简介")
+            let cleared = try await progress.removeTrialFootprints(bookIDs: [key])
+            XCTAssertEqual(cleared, 1)
+            await model.refreshReadingProgress()
+            XCTAssertFalse(model.isInBookshelf, "Retained metadata must not resurrect a cleared trial")
+            XCTAssertNil(model.currentProgress)
+        }
+    }
+
     func testVideoWithoutLatestChapterMetadataPreloadsRealEpisodesAndSharesThemWithPicker() async throws {
         try await withModel { model, runner, _ in
             await model.load()

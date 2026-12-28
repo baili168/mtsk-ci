@@ -1127,7 +1127,7 @@ struct RootView: View {
                             Task { await bookshelfViewModel.remove(bookID: item.bookID) }
                         }
                     } message: { _ in
-                        Text("阅读进度、书签、自定义封面与简介会一起删除，且无法恢复。")
+                        Text("将永久删除阅读和听书进度、书签、笔记、自定义封面与简介。只想移出书架并保留数据，请在详情页操作。")
                     }
                     .opacity(homeMode == .bookshelf ? 1 : 0)
                     .accessibilityHidden(homeMode != .bookshelf)

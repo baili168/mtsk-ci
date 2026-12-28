@@ -309,20 +309,23 @@ actor Database {
 
     /// “打开现有书籍”完成换源后，删除原书源留下的书架记录。
     /// 只应在原书确实在书架、且用户已切换到目标书籍时调用。
-    func deleteReplacedShelfEntry(bookID: String) throws {
+    func deleteReplacedShelfEntry(bookID: String, replacedBy targetID: String) throws {
         guard let dbPointer else {
             throw ReaderError.storageFailure(unavailableMessage ?? "database unavailable")
         }
         try Self.withTransaction(dbPointer: dbPointer) {
+            // A conflict may have been caused solely by retained metadata.
+            // Revalidate both memberships under the write lock, after all UI awaits.
+            guard bookID != targetID, try query(
+                "SELECT id FROM reading_progress WHERE id IN (?, ?) AND in_bookshelf != 0;",
+                bindings: [.text(bookID), .text(targetID)]
+            ).count == 2 else { return }
             for sql in [
-                "DELETE FROM reading_progress WHERE id = ? OR book_id = ?;",
+                "DELETE FROM reading_progress WHERE id = ?;",
                 "DELETE FROM book_extra WHERE book_id = ?;",
                 "DELETE FROM comic_reading_progress WHERE book_id = ?;"
             ] {
-                let bindings: [SQLiteValue] = sql.contains("book_extra") || sql.contains("comic_reading_progress")
-                    ? [.text(bookID)]
-                    : [.text(bookID), .text(bookID)]
-                try Self.execute(SQLiteStatement(sql, bindings: bindings), dbPointer: dbPointer)
+                try Self.execute(SQLiteStatement(sql, bindings: [.text(bookID)]), dbPointer: dbPointer)
             }
         }
     }

@@ -1154,26 +1154,20 @@ struct BookDetailView: View {
 
     /// 加入 / 移出书架（经典与新版底栏共用）。
     private func toggleBookshelf() {
-        updateBookshelf(addingTo: nil)
+        updateBookshelf(addingTo: nil, removing: viewModel.isInBookshelf)
     }
 
-    private func updateBookshelf(addingTo destination: BookshelfShelfSelection?) {
-        Task {
-            container.logger.log(
-                "bookshelf button tapped bookID=\(viewModel.bookID) inShelf=\(viewModel.isInBookshelf) detailLoaded=\(viewModel.detail != nil)",
-                category: "bookshelf"
-            )
+    private func updateBookshelf(addingTo destination: BookshelfShelfSelection?, removing: Bool = false) {
+        let requestedID = viewModel.bookID
+        Task { @MainActor in
+            guard viewModel.bookID == requestedID, viewModel.isInBookshelf == removing else { return }
             let succeeded: Bool
-            if viewModel.isInBookshelf {
+            if removing {
                 succeeded = await viewModel.removeFromBookshelf()
             } else {
                 succeeded = await viewModel.addToBookshelf(destination: destination)
             }
-            container.logger.log(
-                "bookshelf button finished bookID=\(viewModel.bookID) succeeded=\(succeeded) inShelf=\(viewModel.isInBookshelf) error=\(viewModel.errorMessage ?? "nil")",
-                category: "bookshelf"
-            )
-            guard succeeded else { return }
+            guard succeeded, viewModel.bookID == requestedID, viewModel.isInBookshelf != removing else { return }
             bookshelfNotice = viewModel.isInBookshelf ? String(localized: "已加入书架") : String(localized: "已移出书架")
             if viewModel.isInBookshelf, let source = legadoContentSource {
                 container.legadoAccessActionService.enqueueBookshelfEvent(.addBookShelf, source: source, book: legadoContentBook)

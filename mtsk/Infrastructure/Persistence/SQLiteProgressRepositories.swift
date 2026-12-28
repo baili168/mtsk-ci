@@ -244,6 +244,30 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
         try await writeLocal(entry, intent: intent)
     }
 
+    private static func clearMembership(_ db: isolated Database, bookID: String, at date: Date) throws {
+        try db.execute("""
+            UPDATE reading_progress SET in_bookshelf = 0, updated_at = MAX(updated_at, ?)
+            WHERE id = ? AND in_bookshelf != 0;
+            """, bindings: [.double(date.timeIntervalSince1970), .text(bookID)])
+        try db.execute("UPDATE book_extra SET group_id = NULL WHERE book_id = ?;", bindings: [.text(bookID)])
+    }
+
+    func detachFromShelf(bookID: String) async throws -> ReadingProgressEntry? {
+        let entry = try await database.withTransaction { db -> ReadingProgressEntry? in
+            try Task.checkCancellation()
+            guard try !db.query("SELECT id FROM reading_progress WHERE id = ? AND in_bookshelf != 0;",
+                                bindings: [.text(bookID)]).isEmpty else { return nil }
+            try Self.clearMembership(db, bookID: bookID, at: Date())
+            guard let row = try db.query("SELECT * FROM reading_progress WHERE id = ? AND in_bookshelf = 0;",
+                                         bindings: [.text(bookID)]).first else {
+                throw ReaderError.storageFailure("书架状态未保存，请重试。")
+            }
+            return Self.makeProgressEntry(from: row)
+        }
+        if entry != nil { await didSave?() }
+        return entry
+    }
+
     private func writeLocal(_ entry: ReadingProgressEntry, intent: ShelfWriteIntent?,
                             explicitGroup: SQLiteStatement? = nil) async throws {
         let activeGroupID = entry.isInBookshelf && explicitGroup == nil ? activeGroup() : nil
@@ -276,10 +300,7 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
             case .removeKeepingProgress:
                 // Normal progress writes use MAX to protect against late trial
                 // snapshots; only an explicit removal may lower this flag.
-                try db.execute("UPDATE reading_progress SET in_bookshelf = 0 WHERE id = ?;",
-                               bindings: [.text(entry.bookID)])
-                try db.execute("UPDATE book_extra SET group_id = NULL WHERE book_id = ?;",
-                               bindings: [.text(entry.bookID)])
+                try Self.clearMembership(db, bookID: entry.bookID, at: entry.updatedAt)
                 return true
             }
             if let explicitGroup {

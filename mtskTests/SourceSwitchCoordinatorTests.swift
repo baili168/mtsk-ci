@@ -310,7 +310,7 @@ private actor StubCommitUseCase: CommitPreparedSourceSwitchUseCaseProtocol {
         }
     }
 
-    func discardReplacedShelfEntry(bookID: String) async throws {}
+    func discardReplacedShelfEntry(bookID: String, replacedBy targetID: String) async throws {}
 
     func recordedRequests() -> [SourceSwitchCommitRequest] { requests }
 }
@@ -328,6 +328,7 @@ private struct StubProgressRepository: ProgressRepositoryProtocol {
     func fetchBookshelfProgress(limit: Int) async throws -> [BookshelfProgressSnapshot] { [] }
     func save(_ entry: ReadingProgressEntry) async throws {}
     func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws {}
+    func detachFromShelf(bookID: String) async throws -> ReadingProgressEntry? { throw ReaderError.invalidRequestInfo }
     func saveReplacingNewer(_ entry: ReadingProgressEntry) async throws {}
     func remove(bookID: String) async throws {}
     func count() async throws -> Int { entries.count }
