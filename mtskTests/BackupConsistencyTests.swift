@@ -174,6 +174,8 @@ struct BackupConsistencyTests {
                                                             quoteText: "本地旧笔记"))
             let artifact = try await model.exportBackupData(forICloud: true)
             let package = try model.decodeValidatedICloudBackup(from: artifact.data)
+            #expect(!artifact.isEmptyForAutomaticICloudBackup,
+                    "Detached data-only notes, bookmarks and listening progress are still backup-worthy")
             #expect(!package.readingProgress.map(\.bookID).contains(id), "Detached trial must remain absent from bookshelf backup rows")
             #expect(package.retainedBookIDs == [localOnly, id].sorted())
             #expect(package.bookData?.bookmarks.map(\.id) == [bookmark.id])
@@ -220,6 +222,25 @@ struct BackupConsistencyTests {
             let shelf = try model.decodeValidatedICloudBackup(from: clean.data)
             #expect(shelf.retainedBookIDs == nil)
             #expect(shelf.bookData?.bookmarks.isEmpty != false, "Shelf category retains its original member-only contract")
+        }
+    }
+
+    @Test func autoBackupTreatsSubscriptionOnlyStateAsBackupWorthwhile() async throws {
+        try await withFixture { db, model, _ in
+            let feedID = UUID().uuidString
+            try await db.execute("INSERT INTO source_feeds(id, address, kind, enabled) VALUES (?, ?, 'direct', 1);",
+                                 bindings: [.text(feedID), .text("https://feeds.example/subscription.json")])
+            try await db.execute("INSERT INTO source_feed_files(id, feed_id, remote_key, address) VALUES (?, ?, 'main', ?);",
+                                 bindings: [.text(UUID().uuidString), .text(feedID),
+                                            .text("https://feeds.example/sources.json")])
+
+            let artifact = try await model.exportBackupData(forICloud: true)
+            let package = try model.decodeValidatedICloudBackup(from: artifact.data)
+            #expect(package.sources.isEmpty)
+            #expect(package.readingProgress.isEmpty)
+            #expect(package.subscriptions?.count == 1)
+            #expect(!artifact.isEmptyForAutomaticICloudBackup,
+                    "An unsubscribed-to-source feed with no downloaded members is still valuable state")
         }
     }
 

@@ -132,7 +132,7 @@ struct WebDAVBackupClient {
         }
         let body = try await Self.readBounded(bytes, limit: Self.maxErrorExcerptBytes, throwing: false)
         guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 201 || httpResponse.statusCode == 204 else {
-            throw WebDAVBackupError.uploadFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
+            throw WebDAVBackupError.uploadFailed(httpResponse.statusCode, Self.redactErrorExcerpt(body))
         }
         return WebDAVBackupUploadResult(finalURL: responseURL, statusCode: httpResponse.statusCode)
     }
@@ -168,7 +168,7 @@ struct WebDAVBackupClient {
         }
         guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 207 else {
             let body = try await Self.readBounded(bytes, limit: Self.maxErrorExcerptBytes, throwing: false)
-            throw WebDAVBackupError.listFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
+            throw WebDAVBackupError.listFailed(httpResponse.statusCode, Self.redactErrorExcerpt(body))
         }
 
         guard let responseURL = httpResponse.url, policy.allows(responseURL) else {
@@ -230,7 +230,7 @@ struct WebDAVBackupClient {
         }
         guard (200...299).contains(httpResponse.statusCode) else {
             let body = try await Self.readBounded(bytes, limit: 4096, throwing: false)
-            throw WebDAVBackupError.downloadFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
+            throw WebDAVBackupError.downloadFailed(httpResponse.statusCode, Self.redactErrorExcerpt(body))
         }
         if httpResponse.expectedContentLength > maxBytes {
             throw WebDAVBackupError.responseTooLarge(maxBytes)
@@ -253,6 +253,24 @@ struct WebDAVBackupClient {
             data.append(byte)
         }
         return data
+    }
+
+    /// HTTP error excerpts are stored in retry/history UserDefaults and shown
+    /// verbatim. Redact credentials, signed URLs, and email addresses before
+    /// they leave the networking layer.
+    static func redactErrorExcerpt(_ data: Data) -> String {
+        guard var text = String(data: data, encoding: .utf8) else { return "" }
+        let patterns = [
+            #"(?i)(authorization|cookie|set-cookie|password|passwd|(?<![a-z0-9_-])[a-z0-9_-]*token|secret|api[_-]?key)[\"']*\s*[:=]\s*[^\r\n]+"#,
+            #"(?i)https?://[^\s\"'<>]+"#,
+            #"(?i)(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+"#
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            text = regex.stringByReplacingMatches(in: text,
+                range: NSRange(text.startIndex..<text.endIndex, in: text), withTemplate: "<redacted>")
+        }
+        return text
     }
 
     func delete(file: WebDAVBackupRemoteFile, configuration: WebDAVBackupConfiguration) async throws {
@@ -279,7 +297,7 @@ struct WebDAVBackupClient {
         }
         let body = try await Self.readBounded(bytes, limit: Self.maxErrorExcerptBytes, throwing: false)
         guard (200...299).contains(httpResponse.statusCode) || httpResponse.statusCode == 404 else {
-            throw WebDAVBackupError.deleteFailed(httpResponse.statusCode, String(data: body, encoding: .utf8) ?? "")
+            throw WebDAVBackupError.deleteFailed(httpResponse.statusCode, Self.redactErrorExcerpt(body))
         }
     }
 

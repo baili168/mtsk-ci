@@ -1249,7 +1249,8 @@ final class MeViewModel: ObservableObject {
         return BackupExportArtifact(
             data: encodedData,
             suggestedFilename: "mtsk\(categoryPrefix)-backup-\(formatter.string(from: package.exportedAt)).mtskbackup",
-            isEmptyForAutomaticICloudBackup: sources.isEmpty && progressEntries.isEmpty && localNotes.isEmpty
+            isEmptyForAutomaticICloudBackup: sources.isEmpty && progressEntries.isEmpty
+                && (bookData?.isEmpty ?? true) && subscriptions.isEmpty && localNotes.isEmpty
         )
     }
 
