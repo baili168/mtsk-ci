@@ -282,6 +282,8 @@ protocol ReadAloudProgressRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> ReadAloudProgressEntry?
     func fetchAll(limit: Int) async throws -> [ReadAloudProgressEntry]
     func save(_ entry: ReadAloudProgressEntry) async throws
+    /// Explicit backup restore revives this item from a deletion tombstone; optional overwrite follows the restore choice.
+    func restoreFromBackup(_ entry: ReadAloudProgressEntry, overwriteNewer: Bool) async throws
     func remove(bookID: String) async throws
     /// 删除时立墓碑：删除事务提交后、墓碑清除前的一切写入一律丢弃，
     /// 防止排队中的 debounce/pause/stop 保存把已删书籍写回来。
@@ -293,6 +295,10 @@ protocol ReadAloudProgressRepositoryProtocol: Sendable {
 extension ReadAloudProgressRepositoryProtocol {
     func fetchAll(limit: Int) async throws -> [ReadAloudProgressEntry] {
         throw ReaderError.storageFailure("当前听书进度仓库不支持完整备份扫描。")
+    }
+
+    func restoreFromBackup(_ entry: ReadAloudProgressEntry, overwriteNewer: Bool) async throws {
+        try await save(entry)
     }
 }
 

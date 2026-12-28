@@ -147,7 +147,6 @@ struct BackupConsistencyTests {
             let id = "source::https://backup.example/novel"
             let bookmarks = SQLiteBookmarkRepository(database: db)
             let annotations = SQLiteBookAnnotationRepository(database: db)
-            let comic = SQLiteComicReadingProgressRepository(database: db)
             let listening = SQLiteReadAloudProgressRepository(database: db)
             let extras = SQLiteBookExtraRepository(database: db)
             try await db.execute("""
@@ -167,8 +166,6 @@ struct BackupConsistencyTests {
             let localOnly = "local-book::" + String(repeating: "a", count: 64)
             try await annotations.save(BookAnnotationEntry(bookID: localOnly, utf16Location: 0, utf16Length: 1,
                                                             quoteText: "本地旧笔记"))
-            // Persist even an unused repository fixture so the real aggregate export path is exercised.
-            _ = comic
             let artifact = try await model.exportBackupData(forICloud: true)
             let package = try model.decodeValidatedICloudBackup(from: artifact.data)
             #expect(!package.readingProgress.map(\.bookID).contains(id), "Detached trial must remain absent from bookshelf backup rows")
@@ -189,6 +186,7 @@ struct BackupConsistencyTests {
                     "Backups written before this field must remain readable")
             try await bookmarks.remove(id: bookmark.id)
             try await annotations.remove(id: note.id)
+            try await listening.retire(bookID: id)
             try await listening.remove(bookID: id)
             try await extras.remove(bookID: id)
             try await model.restoreICloudBackup(package: package)
@@ -199,6 +197,17 @@ struct BackupConsistencyTests {
             #expect(try await listening.fetch(bookID: id) == listeningPosition)
             #expect(try await extras.fetch(bookID: id)?.customIntro == "保留的资料")
             #expect(progress?.isInBookshelf == false)
+
+            let newerListening = ReadAloudProgressEntry(bookID: id, sourceID: "source", chapterID: "ch9",
+                chapterURL: "chapter-9", chapterTitle: "新本机位置", chapterIndex: 9, textOffset: 99,
+                anchorText: "新位置", updatedAt: Date(timeIntervalSince1970: 9))
+            try await listening.save(newerListening)
+            try await model.restoreICloudBackup(package: package, strategy: .localWins)
+            #expect(try await listening.fetch(bookID: id) == newerListening,
+                    "Keep-local restore must not roll back an independently saved listening checkpoint")
+            try await model.restoreICloudBackup(package: package, strategy: .remoteWins)
+            #expect(try await listening.fetch(bookID: id) == listeningPosition,
+                    "Explicit remote-wins may replace the newer listening checkpoint")
             let clean = try await model.exportBackupData(category: .bookshelf, forICloud: true)
             let shelf = try model.decodeValidatedICloudBackup(from: clean.data)
             #expect(shelf.retainedBookIDs == nil)

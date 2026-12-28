@@ -74,10 +74,11 @@ struct BackupBookData: Codable, Equatable, Sendable {
             }
         }
         for progress in readAloudProgress {
+            let cueTextIsValid = long(progress.cueID) && long(progress.anchorText) && long(progress.anchorPrefix)
             guard short(progress.bookID), short(progress.sourceID), short(progress.chapterID), long(progress.chapterURL),
                   short(progress.chapterTitle), progress.chapterIndex >= 0, progress.textOffset >= 0,
                   progress.chapterLength.map({ $0 > 0 }) ?? true,
-                  long(progress.cueID), long(progress.anchorText), short(progress.anchorPrefix), validDate(progress.updatedAt) else {
+                  cueTextIsValid, validDate(progress.updatedAt) else {
                 throw ReaderError.storageFailure("备份包含无效的听书进度。")
             }
         }
@@ -157,8 +158,8 @@ struct BackupBookDataStore: Sendable {
         let bookmarks = try await self.bookmarks.fetchAll(limit: limit)
         let annotations: [BookAnnotationEntry]
         if let annotationRepository = self.annotations {
-            annotations = try await annotationRepository.fetchAll(limit: limit)
-                .filter { !excludingBookIDs.contains($0.bookID) }
+            let allAnnotations = try await annotationRepository.fetchAll(limit: limit)
+            annotations = allAnnotations.filter { !excludingBookIDs.contains($0.bookID) }
         } else {
             annotations = []
         }
@@ -191,7 +192,7 @@ struct BackupBookDataStore: Sendable {
         }
         if let readAloudProgress {
             for entry in data.readAloudProgress where accepted.contains(entry.bookID) {
-                try await readAloudProgress.save(entry)
+                try await readAloudProgress.restoreFromBackup(entry, overwriteNewer: overwrite(entry.bookID))
             }
         }
         var localBookmarks: [String: [String: BookmarkEntry]] = [:]

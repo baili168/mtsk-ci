@@ -63,9 +63,23 @@ actor SQLiteReadAloudProgressRepository: ReadAloudProgressRepositoryProtocol {
     }
 
     func save(_ entry: ReadAloudProgressEntry) async throws {
-        // 墓碑检查与写入必须是同一 SQL 语句：Database actor 内单步执行，
-        // 删除事务提交后的迟到保存必能看到墓碑并被丢弃，不存在检查—写入竞态。
-        try await database.execute(
+        let statement = Self.saveStatement(entry, overwriteOlder: false)
+        try await database.execute(statement.sql, bindings: statement.bindings)
+    }
+
+    /// A user-confirmed backup restore is the only non-session path allowed to
+    /// clear a listening tombstone and optionally override a newer checkpoint.
+    func restoreFromBackup(_ entry: ReadAloudProgressEntry, overwriteNewer: Bool) async throws {
+        let statement = Self.saveStatement(entry, overwriteOlder: overwriteNewer)
+        try await database.withTransaction { db in
+            try db.execute("DELETE FROM read_aloud_tombstones WHERE book_id = ?;", bindings: [.text(entry.bookID)])
+            try db.execute(statement.sql, bindings: statement.bindings)
+        }
+    }
+
+    private nonisolated static func saveStatement(_ entry: ReadAloudProgressEntry, overwriteOlder: Bool) -> SQLiteStatement {
+        let guardNewer = overwriteOlder ? "" : "WHERE excluded.updated_at >= read_aloud_progress.updated_at"
+        return SQLiteStatement(
             """
             INSERT INTO read_aloud_progress (
                 book_id, source_id, chapter_id, chapter_url, chapter_title,
@@ -85,24 +99,21 @@ actor SQLiteReadAloudProgressRepository: ReadAloudProgressRepositoryProtocol {
                 anchor_prefix = excluded.anchor_prefix,
                 chapter_length = excluded.chapter_length,
                 updated_at = excluded.updated_at
-            WHERE excluded.updated_at >= read_aloud_progress.updated_at;
+            \(guardNewer);
             """,
-            bindings: [
-                .text(entry.bookID),
-                .text(entry.sourceID),
-                .text(entry.chapterID),
-                .text(entry.chapterURL),
-                .text(entry.chapterTitle),
-                .integer(Int64(entry.chapterIndex)),
-                .integer(Int64(entry.textOffset)),
-                entry.cueID.map(SQLiteValue.text) ?? .null,
-                entry.anchorText.map(SQLiteValue.text) ?? .null,
-                entry.anchorPrefix.map(SQLiteValue.text) ?? .null,
-                entry.chapterLength.map { SQLiteValue.integer(Int64($0)) } ?? .null,
-                .double(entry.updatedAt.timeIntervalSince1970),
-                .text(entry.bookID)
-            ]
+            bindings: Self.saveBindings(entry)
         )
+    }
+
+    private nonisolated static func saveBindings(_ entry: ReadAloudProgressEntry) -> [SQLiteValue] {
+        [
+            .text(entry.bookID), .text(entry.sourceID), .text(entry.chapterID), .text(entry.chapterURL),
+            .text(entry.chapterTitle), .integer(Int64(entry.chapterIndex)), .integer(Int64(entry.textOffset)),
+            entry.cueID.map(SQLiteValue.text) ?? .null, entry.anchorText.map(SQLiteValue.text) ?? .null,
+            entry.anchorPrefix.map(SQLiteValue.text) ?? .null,
+            entry.chapterLength.map { SQLiteValue.integer(Int64($0)) } ?? .null,
+            .double(entry.updatedAt.timeIntervalSince1970), .text(entry.bookID)
+        ]
     }
 
     func remove(bookID: String) async throws {
