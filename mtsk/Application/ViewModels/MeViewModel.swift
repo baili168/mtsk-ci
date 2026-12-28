@@ -283,7 +283,7 @@ struct BackupPackage: Codable, Sendable {
         let retainedIDs = retainedBookIDs ?? []
         guard retainedIDs.count <= BackupBookData.maxRecordCount,
               Set(retainedIDs).count == retainedIDs.count,
-              retainedIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 255 }),
+              retainedIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= BackupBookData.maxTextBytes }),
               Set(retainedIDs).isDisjoint(with: Set(validatedProgress.map(\.bookID))),
               category == nil || retainedIDs.isEmpty,
               bookData != nil || retainedIDs.isEmpty else {

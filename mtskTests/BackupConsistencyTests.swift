@@ -13,7 +13,7 @@ struct BackupConsistencyTests {
                 _ = try await builder.build(localBooks: [], forICloud: true)
                 Issue.record("A nested snapshot that has not inherited the controller's lease must be rejected")
             } catch ReaderError.storageFailure { }
-            let artifact = try await builder.build(localBooks: [], forICloud: true, operationAlreadyClaimed: true)
+            let artifact = try await builder.build(localBooks: [], forICloud: true, operationClaim: token)
             #expect(!artifact.data.isEmpty)
         }
     }
@@ -143,6 +143,12 @@ struct BackupConsistencyTests {
     }
 
     @Test func fullBackupRetainsDetachedBookDataWithoutReclassifyingItAsAShelfBook() async throws {
+        let longID = "source::https://fixture.invalid/" + String(repeating: "chapter/", count: 180)
+        let longPackage = try BackupPackage(version: BackupConstants.version, exportedAt: Date(), sources: [],
+            readingProgress: [], searchHistory: [], settings: [],
+            bookData: BackupBookData(bookExtras: [BookExtraEntry(bookID: longID)]),
+            retainedBookIDs: [longID]).validated(environment: .current)
+        #expect(longPackage.retainedBookIDs == [longID], "Shelf-local identities may exceed CloudKit CKRecord-name size")
         try await withFixture { db, model, _ in
             let id = "source::https://backup.example/novel"
             let bookmarks = SQLiteBookmarkRepository(database: db)
