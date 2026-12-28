@@ -223,6 +223,60 @@ struct BackupConsistencyTests {
         }
     }
 
+    @Test func fullBackupKeepsLocalTextAnchorsInTheDedicatedRestoreSection() async throws {
+        try await withFixture { db, model, _ in
+            let book = LocalBook(id: String(repeating: "c", count: 64), title: "本地 TXT", author: "",
+                format: .txt, chapters: [], navigation: [], coverPath: nil, importedAt: Date(timeIntervalSince1970: 5))
+            let bookID = LocalBookReadAloudSource.bookID(for: book)
+            let annotation = BookAnnotationEntry(bookID: bookID, chapterURL: "file://chapter/1",
+                chapterTitle: "第一章", utf16Location: 8, utf16Length: 2, quoteText: "本地锚点")
+            let repository = SQLiteBookAnnotationRepository(database: db)
+            try await repository.save(annotation)
+            let bookmark = BookmarkEntry(bookID: bookID, bookTitle: "本地 TXT", chapterURL: "file://chapter/1",
+                                         chapterTitle: "第一章", pageIndex: 4)
+            try await SQLiteBookmarkRepository(database: db).save(bookmark)
+            try await SQLiteBookExtraRepository(database: db).save(BookExtraEntry(bookID: bookID, customIntro: "本地资料"))
+            let listening = ReadAloudProgressEntry(bookID: bookID, chapterURL: "file://chapter/1", textOffset: 15,
+                                                   updatedAt: Date(timeIntervalSince1970: 6))
+            try await SQLiteReadAloudProgressRepository(database: db).save(listening)
+
+            // ICloudBackupController's include-originals toggle scopes only the ZIP
+            // archive; local notes and reading-sidecar data remain in the data package.
+            let artifact = try await model.exportBackupData(localBooks: [book])
+            let package = try model.decodeValidatedICloudBackup(from: artifact.data)
+            let localNoteIDs = package.localBookAnnotations?.map(\.id) ?? []
+            let aggregateNoteIDs = package.bookData?.annotations.map(\.id) ?? []
+            #expect(localNoteIDs == [annotation.id])
+            #expect(!aggregateNoteIDs.contains(annotation.id),
+                    "A local TXT anchor must not fall into the online/general annotation restore path")
+            #expect(package.bookData?.bookmarks.map(\.id) == [bookmark.id])
+            #expect(package.bookData?.bookExtras.contains(where: { $0.customIntro == "本地资料" }) == true)
+            #expect(package.bookData?.readAloudProgress == [listening])
+            try await repository.remove(id: annotation.id)
+            try await model.restoreICloudBackup(package: package, localBooks: [book])
+            let restored = try await repository.fetch(bookID: bookID)
+            #expect(restored.map(\.id) == [annotation.id])
+        }
+    }
+
+    @Test func autoBackupDoesNotTreatAnUnprogressedLocalBookAsAnEmptyDevice() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("backup-local-library-\(UUID())", isDirectory: true)
+        let input = FileManager.default.temporaryDirectory.appendingPathComponent("backup-local-input-\(UUID()).txt")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        try Data("第一章\n本地正文".utf8).write(to: input)
+        let library = LocalBookLibrary(rootURL: root)
+        try await library.importFile(input)
+
+        try await withFixture(localBookLibrary: library) { _, model, _ in
+            let isEmpty = await model.isLocalBackupDataEmpty()
+            #expect(!isEmpty,
+                    "A local-only reader library must prevent auto-sync's empty-device guard from skipping")
+        }
+    }
+
     @Test func restoreMergesGroupIDsAndKeepsLocalNamesAndOrdinaryPreferencesRestore() async throws {
         try await withFixture { _, model, defaults in
             let local = "[{\"id\":\"new-local\",\"name\":\"本机新分组\"},{\"id\":\"shared\",\"name\":\"本机名称\"}]"
@@ -244,7 +298,8 @@ struct BackupConsistencyTests {
         }
     }
 
-    private func withFixture(_ body: @MainActor (Database, MeViewModel, UserDefaults) async throws -> Void) async throws {
+    private func withFixture(localBookLibrary: LocalBookLibrary? = nil,
+                             _ body: @MainActor (Database, MeViewModel, UserDefaults) async throws -> Void) async throws {
         let id = "BackupConsistency-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: id))
         let filename = id + ".sqlite"
@@ -273,7 +328,7 @@ struct BackupConsistencyTests {
             fetchChapterListUseCase: FetchChapterListUseCase(sourceRepository: sources, cacheRepository: cache, runner: runner),
             fetchChapterContentUseCase: FetchChapterContentUseCase(environment: .current, sourceRepository: sources,
                                                                     cacheRepository: cache, runner: runner, contentCleaner: ContentCleaner()),
-            userDefaults: defaults, bookDataStore: store, premiumGate: gate
+            userDefaults: defaults, bookDataStore: store, premiumGate: gate, localBookLibrary: localBookLibrary
         )
         try await body(database, model, defaults)
     }

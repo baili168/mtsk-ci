@@ -435,6 +435,19 @@ final class WebDAVAutoSyncPolicyTests: XCTestCase {
         XCTAssertNotEqual(first, otherEndpoint)
     }
 
+    func testCredentialScopeCannotCollideAcrossEndpointAndUsernameBoundaries() {
+        let splitLeft = WebDAVCredentialStore.autoSyncTimestampKey(endpoint: "https://dav.example", username: "user\u{1f}privileged")
+        let splitRight = WebDAVCredentialStore.autoSyncTimestampKey(endpoint: "https://dav.example\u{1f}user", username: "privileged")
+        XCTAssertNotEqual(splitLeft, splitRight,
+                          "Delimiter text inside endpoints/usernames must not alias another account retry timestamp")
+    }
+
+    func testUnscopedLegacyCredentialIsNeverInheritedByNamedWebDAVAccount() {
+        XCTAssertTrue(WebDAVCredentialStore.mayReadUnscopedLegacyPassword(username: ""))
+        XCTAssertTrue(WebDAVCredentialStore.mayReadUnscopedLegacyPassword(username: " \n "))
+        XCTAssertFalse(WebDAVCredentialStore.mayReadUnscopedLegacyPassword(username: "alice"))
+    }
+
     func testSkippedBackupAndTransientContentionHaveDifferentRetrySemantics() {
         XCTAssertFalse(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: false, busy: true))
         XCTAssertTrue(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: true, busy: true))

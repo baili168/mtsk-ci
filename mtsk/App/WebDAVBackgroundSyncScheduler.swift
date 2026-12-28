@@ -111,7 +111,11 @@ final class WebDAVBackgroundSyncScheduler {
                 fetchChapterContentUseCase: container.fetchChapterContentUseCase,
                 appLogger: container.logger,
                 bookDataStore: container.backupBookDataStore,
-                premiumGate: container.premiumGate
+                premiumGate: container.premiumGate,
+                // Match foreground WebDAV snapshot classification: local TXT
+                // anchors get their dedicated section and never masquerade as
+                // retained online annotations when restored on another device.
+                localBookLibrary: container.localBookLibrary
             )
             let succeeded = await viewModel.performWebDAVAutoSyncIfNeeded(
                 configuration: configuration,

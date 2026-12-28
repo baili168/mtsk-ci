@@ -164,7 +164,13 @@ struct BackupBookDataStore: Sendable {
             annotations = []
         }
         let comics = try await comicProgress.fetchAll(limit: limit)
-        let listening = try await readAloudProgress?.fetchAll(limit: limit) ?? []
+        let listening: [ReadAloudProgressEntry]
+        if let readAloudProgress {
+            let allListening = try await readAloudProgress.fetchAll(limit: limit)
+            listening = allListening
+        } else {
+            listening = []
+        }
         let count = extras.count + bookmarks.count + annotations.count + comics.count + listening.count
         guard count <= BackupBookData.maxRecordCount else {
             throw ReaderError.storageFailure("备份包含过多已保留的书籍资料。");

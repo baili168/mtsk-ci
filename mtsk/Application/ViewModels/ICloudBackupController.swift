@@ -128,6 +128,8 @@ final class ICloudBackupController: ObservableObject {
         guard !books.contains(where: { $0.pendingArchiveRestore == true }) else {
             throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先重试恢复后再备份。")
         }
+        // Archive inclusion controls original files only. Data sidecars and
+        // explicitly documented local-book notes remain in the data payload.
         let artifact = try await snapshotBuilder.build(localBooks: localBooks, forICloud: true,
                                                        operationClaim: operationClaim)
         if automatic, artifact.isEmptyForAutomaticICloudBackup, books.isEmpty {
