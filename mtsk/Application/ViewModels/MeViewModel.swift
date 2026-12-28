@@ -1098,14 +1098,17 @@ final class MeViewModel: ObservableObject {
     }
 
     func exportBackupData(
-        category: BackupContentCategory? = nil, localBooks: [LocalBook] = [], forICloud: Bool = false
+        category: BackupContentCategory? = nil, localBooks: [LocalBook] = [], forICloud: Bool = false,
+        operationAlreadyClaimed: Bool = false
     ) async throws -> BackupExportArtifact {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
-        guard !isSyncingBackup else {
+        guard operationAlreadyClaimed || !isSyncingBackup else {
             throw ReaderError.storageFailure(String(localized: "备份任务正在处理中，请稍后再试。"))
         }
-        isSyncingBackup = true
-        defer { isSyncingBackup = false }
+        if !operationAlreadyClaimed {
+            isSyncingBackup = true
+        }
+        defer { if !operationAlreadyClaimed { isSyncingBackup = false } }
 
         let sources = category == nil || category == .sources ? try await sourceRepository.fetchAllForBackup() : []
         // 订阅只属于完整备份；分类备份保持原有内容边界。
@@ -1356,9 +1359,11 @@ final class MeViewModel: ObservableObject {
     @discardableResult
     func uploadBackupToWebDAV(configuration: WebDAVBackupConfiguration) async -> Bool {
         guard !isSyncingBackup else { return false }
+        isSyncingBackup = true
+        defer { isSyncingBackup = false }
 
         do {
-            let artifact = try await exportBackupData()
+            let artifact = try await exportBackupData(operationAlreadyClaimed: true)
             let result = try await WebDAVBackupClient().upload(
                 data: artifact.data,
                 suggestedFilename: artifact.suggestedFilename,
