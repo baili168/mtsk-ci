@@ -1,13 +1,25 @@
 import Foundation
 
-/// Process-local serialization for backup work issued by independent controllers
-/// and MeViewModels. BackgroundTasks constructs fresh view models, so per-instance
-/// `isSyncingBackup` alone cannot prevent duplicate uploads or overlapping restores.
+/// Serializes backup work for one durable application database. BackgroundTasks
+/// constructs fresh view models, so per-instance `isSyncingBackup` alone cannot
+/// prevent duplicate uploads or overlapping restores.
 @MainActor
 final class BackupOperationCoordinator {
-    private static let processWide = BackupOperationCoordinator()
+    private static var coordinators: [ObjectIdentifier: BackupOperationCoordinator] = [:]
+    private weak var database: Database?
 
-    static func shared(for _: SQLiteSourceRepository) -> BackupOperationCoordinator { processWide }
+    private init(database: Database) {
+        self.database = database
+    }
+
+    static func shared(for sourceRepository: SQLiteSourceRepository) -> BackupOperationCoordinator {
+        let key = ObjectIdentifier(sourceRepository.database)
+        if let existing = coordinators[key], existing.database === sourceRepository.database { return existing }
+        coordinators = coordinators.filter { $0.value.database != nil }
+        let created = BackupOperationCoordinator(database: sourceRepository.database)
+        coordinators[key] = created
+        return created
+    }
 
     private var owner: UUID?
 
