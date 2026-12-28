@@ -142,6 +142,54 @@ struct BackupConsistencyTests {
         }
     }
 
+    @Test func fullBackupRetainsDetachedBookDataWithoutReclassifyingItAsAShelfBook() async throws {
+        try await withFixture { db, model, _ in
+            let id = "source::https://backup.example/novel"
+            let bookmarks = SQLiteBookmarkRepository(database: db)
+            let annotations = SQLiteBookAnnotationRepository(database: db)
+            let comic = SQLiteComicReadingProgressRepository(database: db)
+            let extras = SQLiteBookExtraRepository(database: db)
+            try await db.execute("""
+                INSERT INTO reading_progress(id, book_id, chapter_url, chapter_title, offset, in_bookshelf, created_at, updated_at)
+                VALUES (?, ?, 'chapter', '第一章', 0, 0, 1, 2);
+                """, bindings: [.text(id), .text(id)])
+            let bookmark = BookmarkEntry(bookID: id, bookTitle: "已清足迹", chapterURL: "chapter",
+                                         chapterTitle: "第一章", pageIndex: 1)
+            try await bookmarks.save(bookmark)
+            let note = BookAnnotationEntry(bookID: id, utf16Location: 0, utf16Length: 1, quoteText: "旧笔记")
+            try await annotations.save(note)
+            try await extras.save(BookExtraEntry(bookID: id, customIntro: "保留的资料"))
+            let localOnly = "local-book::" + String(repeating: "a", count: 64)
+            try await annotations.save(BookAnnotationEntry(bookID: localOnly, utf16Location: 0, utf16Length: 1,
+                                                            quoteText: "本地旧笔记"))
+            // Persist even an unused repository fixture so the real aggregate export path is exercised.
+            _ = comic
+            let artifact = try await model.exportBackupData(forICloud: true)
+            let package = try model.decodeValidatedICloudBackup(from: artifact.data)
+            #expect(!package.readingProgress.map(\.bookID).contains(id), "Detached trial must remain absent from bookshelf backup rows")
+            #expect(package.retainedBookIDs == [id])
+            #expect(package.bookData?.bookmarks.map(\.id) == [bookmark.id])
+            #expect(package.bookData?.annotations.map(\.id).contains(note.id) == true)
+            #expect(package.bookData?.annotations.contains(where: { $0.bookID == localOnly }) == false,
+                    "Local-only notes belong to their dedicated archive section")
+            #expect(package.bookData?.bookExtras.contains(where: { $0.customIntro == "保留的资料" }) == true)
+            try await bookmarks.remove(id: bookmark.id)
+            try await annotations.remove(id: note.id)
+            try await extras.remove(bookID: id)
+            try await model.restoreICloudBackup(package: package)
+            let progress = try await SQLiteProgressRepository(database: db).fetch(bookID: id)
+            #expect(try await bookmarks.fetch(bookID: id).map(\.id) == [bookmark.id],
+                    "A full restore can restore retained annotations without fabricating a shelf row")
+            #expect(try await annotations.fetch(bookID: id).map(\.id) == [note.id])
+            #expect(try await extras.fetch(bookID: id)?.customIntro == "保留的资料")
+            #expect(progress?.isInBookshelf == false)
+            let clean = try await model.exportBackupData(category: .bookshelf, forICloud: true)
+            let shelf = try model.decodeValidatedICloudBackup(from: clean.data)
+            #expect(shelf.retainedBookIDs == nil)
+            #expect(shelf.bookData?.bookmarks.isEmpty != false, "Shelf category retains its original member-only contract")
+        }
+    }
+
     @Test func restoreMergesGroupIDsAndKeepsLocalNamesAndOrdinaryPreferencesRestore() async throws {
         try await withFixture { _, model, defaults in
             let local = "[{\"id\":\"new-local\",\"name\":\"本机新分组\"},{\"id\":\"shared\",\"name\":\"本机名称\"}]"

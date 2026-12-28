@@ -93,6 +93,9 @@ struct BackupPackage: Codable, Sendable {
     let bookData: BackupBookData?
     /// Local books have no online bookshelf progress row; iCloud carries their annotations separately.
     let localBookAnnotations: [BookAnnotationEntry]?
+    /// Full backups may retain notes/bookmarks/extras for a trial footprint whose progress was cleared.
+    /// Older backups have no manifest, and category backups never include detached book data.
+    let retainedBookIDs: [String]?
     /// 完整备份的书源订阅；旧备份没有这一节，分类备份也不携带。
     let subscriptions: [BackupSourceSubscription]?
 
@@ -106,7 +109,8 @@ struct BackupPackage: Codable, Sendable {
         settings: [BackupSettingRecord],
         bookData: BackupBookData? = nil,
         localBookAnnotations: [BookAnnotationEntry]? = nil,
-        subscriptions: [BackupSourceSubscription]? = nil
+        subscriptions: [BackupSourceSubscription]? = nil,
+        retainedBookIDs: [String]? = nil
     ) {
         self.version = version
         self.exportedAt = exportedAt
@@ -118,6 +122,7 @@ struct BackupPackage: Codable, Sendable {
         self.bookData = bookData
         self.localBookAnnotations = localBookAnnotations
         self.subscriptions = subscriptions
+        self.retainedBookIDs = retainedBookIDs
     }
 
     static func exportableProgressEntries(_ entries: [ReadingProgressEntry]) -> [ReadingProgressEntry] {
@@ -275,7 +280,16 @@ struct BackupPackage: Codable, Sendable {
 
         let validatedSources = try Self.validatedSources(sources, environment: environment)
         let validatedProgress = try Self.validatedProgressEntries(readingProgress)
-        let validatedBookData = try bookData?.validated(bookIDs: Set(validatedProgress.map(\.bookID)))
+        let retainedIDs = retainedBookIDs ?? []
+        guard retainedIDs.count <= BackupBookData.maxRecordCount,
+              Set(retainedIDs).count == retainedIDs.count,
+              retainedIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 255 }),
+              category == nil || retainedIDs.isEmpty,
+              bookData != nil || retainedIDs.isEmpty else {
+            throw ReaderError.storageFailure("备份包含无效的保留书籍标识。")
+        }
+        let validatedBookData = try bookData?.validated(
+            bookIDs: Set(validatedProgress.map(\.bookID)).union(retainedIDs))
         let localNotes = localBookAnnotations ?? []
         guard localNotes.count <= BackupBookData.maxRecordCount,
               localNotes.allSatisfy({ LocalBookReadAloudSource.isLocalBookID($0.bookID) }),
@@ -319,7 +333,8 @@ struct BackupPackage: Codable, Sendable {
             settings: validatedSettings,
             bookData: validatedBookData,
             localBookAnnotations: validatedLocalNotes.isEmpty ? nil : validatedLocalNotes,
-            subscriptions: validatedSubscriptions.isEmpty ? nil : validatedSubscriptions
+            subscriptions: validatedSubscriptions.isEmpty ? nil : validatedSubscriptions,
+            retainedBookIDs: retainedIDs.isEmpty ? nil : retainedIDs.sorted()
         )
     }
 
@@ -1136,10 +1151,25 @@ final class MeViewModel: ObservableObject {
         // 只有全量和书架备份带书籍资料；阅读足迹与站点备份不带。
         let bookData: BackupBookData?
         if let bookDataStore, category == nil || category == .bookshelf {
-            let exported = try await bookDataStore.export(bookIDs: progressEntries.map(\.bookID))
+            let exported = if category == nil {
+                try await bookDataStore.exportAllRetainedData()
+            } else {
+                try await bookDataStore.export(bookIDs: progressEntries.map(\.bookID))
+            }
             bookData = exported.isEmpty ? nil : exported
         } else {
             bookData = nil
+        }
+        let retainedBookIDs: [String]?
+        if category == nil, let bookData {
+            let progressIDs = Set(progressEntries.map(\.bookID))
+            retainedBookIDs = Set(bookData.bookmarks.map(\.bookID)
+                + bookData.bookExtras.map(\.bookID)
+                + bookData.annotations.map(\.bookID)
+                + bookData.comicProgress.map(\.bookID))
+                .subtracting(progressIDs).sorted()
+        } else {
+            retainedBookIDs = nil
         }
 
         let localNotes: [BookAnnotationEntry]
@@ -1160,7 +1190,8 @@ final class MeViewModel: ObservableObject {
             settings: settings,
             bookData: bookData,
             localBookAnnotations: localNotes.isEmpty ? nil : localNotes,
-            subscriptions: subscriptions.isEmpty ? nil : subscriptions
+            subscriptions: subscriptions.isEmpty ? nil : subscriptions,
+            retainedBookIDs: retainedBookIDs
         )
 
         let validation = Task.detached(priority: .utility) {
@@ -1990,7 +2021,7 @@ final class MeViewModel: ObservableObject {
             restoredProgressCount += 1
         }
 
-        try await restoreBookData(package, restoredBookIDs: restoredBookIDs, keyPrefix: "bookshelf",
+        try await restoreBookData(package, restoredBookIDs: restoredBookIDs.union(package.retainedBookIDs ?? []), keyPrefix: "bookshelf",
                                   strategy: strategy, recordDecisions: recordDecisions)
 
         saveSearchHistoryUseCase.clear()

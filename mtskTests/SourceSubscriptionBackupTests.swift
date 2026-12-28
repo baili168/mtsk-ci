@@ -205,6 +205,7 @@ final class SourceSubscriptionBackupTests: XCTestCase {
         let data = try encoder.encode(legacy)
         var legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         legacyObject.removeValue(forKey: "subscriptions")
+        legacyObject.removeValue(forKey: "retainedBookIDs")
         let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
 
         let decoded = try local.model.decodeValidatedICloudBackup(from: legacyData)

@@ -30,6 +30,12 @@ actor SQLiteBookExtraRepository: BookExtraRepositoryProtocol {
         return rows.map(Self.makeBookExtraEntry(from:))
     }
 
+    func fetchAll(limit: Int) async throws -> [BookExtraEntry] {
+        let rows = try await database.query("SELECT * FROM book_extra ORDER BY book_id LIMIT ?;",
+                                            bindings: [.integer(Int64(max(1, limit)))])
+        return rows.map(Self.makeBookExtraEntry(from:))
+    }
+
     func save(_ entry: BookExtraEntry) async throws {
         let statement = Self.saveStatement(entry)
         try await database.execute(statement.sql, bindings: statement.bindings)
@@ -229,6 +235,12 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
         return rows.map(makeBookmarkEntry(from:))
     }
 
+    func fetchAll(limit: Int) async throws -> [BookmarkEntry] {
+        let rows = try await database.query("SELECT * FROM bookmarks ORDER BY updated_at DESC, id LIMIT ?;",
+                                            bindings: [.integer(Int64(max(1, limit)))])
+        return rows.map(makeBookmarkEntry(from:))
+    }
+
     func exists(bookID: String, chapterURL: String) async throws -> Bool {
         let targetURL = normalizedChapterURLMatchText(chapterURL)
         let rows = try await database.query(
@@ -356,6 +368,12 @@ actor SQLiteBookAnnotationRepository: BookAnnotationRepositoryProtocol {
             """,
             bindings: [.text(bookID)]
         )
+        return rows.map(Self.makeEntry(from:))
+    }
+
+    func fetchAll(limit: Int) async throws -> [BookAnnotationEntry] {
+        let rows = try await database.query("SELECT * FROM book_annotations ORDER BY updated_at DESC, id LIMIT ?;",
+                                            bindings: [.integer(Int64(max(1, limit)))])
         return rows.map(Self.makeEntry(from:))
     }
 

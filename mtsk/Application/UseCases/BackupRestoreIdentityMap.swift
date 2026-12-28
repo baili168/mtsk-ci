@@ -57,7 +57,8 @@ struct BackupRestoreIdentityMap {
         return BackupPackage(version: package.version, exportedAt: package.exportedAt, category: package.category,
             sources: sources, readingProgress: progress, searchHistory: package.searchHistory,
             settings: package.settings, bookData: data, localBookAnnotations: package.localBookAnnotations,
-            subscriptions: package.subscriptions)
+            subscriptions: package.subscriptions,
+            retainedBookIDs: package.retainedBookIDs.map { Array(Set($0.map(reference))).sorted() })
     }
 
     /// Decisions refer to the IDs shown before restore. Carry them over to the stored IDs too.

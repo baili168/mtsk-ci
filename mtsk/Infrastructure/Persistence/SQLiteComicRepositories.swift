@@ -145,6 +145,21 @@ actor SQLiteComicReadingProgressRepository: ComicReadingProgressRepositoryProtoc
         )
     }
 
+    func fetchAll(limit: Int) async throws -> [ComicReaderLocator] {
+        let rows = try await database.query("""
+            SELECT * FROM comic_reading_progress ORDER BY updated_at DESC, book_id LIMIT ?;
+            """, bindings: [.integer(Int64(max(1, limit)))])
+        return rows.map { row in
+            ComicReaderLocator(bookID: row.string("book_id"), sourceID: row.optionalString("source_id") ?? "",
+                chapterID: row.optionalString("chapter_id") ?? "", chapterURL: row.optionalString("chapter_url") ?? "",
+                chapterTitle: row.optionalString("chapter_title") ?? "", chapterIndex: Int(row.integer("chapter_index")),
+                pageIndex: Int(row.integer("page_index")), pageCount: Int(row.integer("page_count")),
+                progressInPage: Float(row.double("progress_in_page")),
+                mode: row.optionalString("mode") ?? ComicReadingMode.scroll.rawValue,
+                updatedAt: Date(timeIntervalSince1970: row.double("updated_at")))
+        }
+    }
+
     func save(_ locator: ComicReaderLocator) async throws {
         let stmt = makeComicProgressInsertStatement(from: locator)
         try await database.execute(stmt.sql, bindings: stmt.bindings)

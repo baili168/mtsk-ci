@@ -131,6 +131,28 @@ struct BackupBookDataStore: Sendable {
         return data
     }
 
+    /// A full backup also retains bookmarks, notes and detached book metadata
+    /// whose reading-history footprint was intentionally cleared by the user.
+    func exportAllRetainedData(limit: Int = BackupBookData.maxRecordCount + 1) async throws -> BackupBookData {
+        let extras = try await bookExtras.fetchAll(limit: limit)
+        let bookmarks = try await self.bookmarks.fetchAll(limit: limit)
+        let annotations = try await self.annotations?.fetchAll(limit: limit) ?? []
+        let comics = try await comicProgress.fetchAll(limit: limit)
+        let count = extras.count + bookmarks.count + annotations.count + comics.count
+        guard count <= BackupBookData.maxRecordCount else {
+            throw ReaderError.storageFailure("备份包含过多已保留的书籍资料。");
+        }
+        let sanitizedExtras = extras.map { entry in
+            var copy = entry
+            if let cover = copy.customCover?.lowercased(), !(cover.hasPrefix("http://") || cover.hasPrefix("https://")) {
+                copy.customCover = nil
+            }
+            return copy
+        }
+        return BackupBookData(comicProgress: comics, bookmarks: bookmarks,
+                              bookExtras: sanitizedExtras, annotations: annotations)
+    }
+
     /// - Parameters:
     ///   - accepted: 这次真正恢复了进度的书。用户对某本书选了跳过 / 保留本地时，它的漫画位置、书签、
     ///     扩展资料也一律不动，和通用进度的取舍一致。

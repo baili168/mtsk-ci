@@ -237,6 +237,7 @@ extension ProgressRepositoryProtocol {
 protocol BookExtraRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> BookExtraEntry?
     func fetchAll() async throws -> [BookExtraEntry]
+    func fetchAll(limit: Int) async throws -> [BookExtraEntry]
     func save(_ entry: BookExtraEntry) async throws
     /// Read and mutate inside one transaction; the closure must not suspend.
     @discardableResult
@@ -301,6 +302,7 @@ protocol ComicManifestRepositoryProtocol: Sendable {
 /// 漫画阅读位置仓储（manga PR-5）：页序号独立存放，不复用文字 locator 列。
 protocol ComicReadingProgressRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> ComicReaderLocator?
+    func fetchAll(limit: Int) async throws -> [ComicReaderLocator]
     /// 原子双写漫画位置与公共书架进度。
     ///
     /// 协议只暴露原子写入：两份进度分属两张表，任何「先写一张、再写另一张」的实现
@@ -324,6 +326,7 @@ protocol BookshelfRemovalRepositoryProtocol: Sendable {
 
 protocol BookmarkRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> [BookmarkEntry]
+    func fetchAll(limit: Int) async throws -> [BookmarkEntry]
     /// 该章是否存在任意书签（兼容旧调用）。
     func exists(bookID: String, chapterURL: String) async throws -> Bool
     /// 该章指定页是否存在书签；多书签模式下工具栏按当前页判断收藏态。
@@ -336,10 +339,35 @@ protocol BookmarkRepositoryProtocol: Sendable {
 
 protocol BookAnnotationRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> [BookAnnotationEntry]
+    func fetchAll(limit: Int) async throws -> [BookAnnotationEntry]
     func fetch(bookID: String, chapterURL: String, chapterID: String) async throws -> [BookAnnotationEntry]
     func save(_ entry: BookAnnotationEntry) async throws
     func remove(id: String) async throws
     func removeBook(bookID: String) async throws
+}
+
+extension BookmarkRepositoryProtocol {
+    func fetchAll(limit: Int) async throws -> [BookmarkEntry] {
+        throw ReaderError.storageFailure("当前书签仓库不支持完整备份扫描。")
+    }
+}
+
+extension BookAnnotationRepositoryProtocol {
+    func fetchAll(limit: Int) async throws -> [BookAnnotationEntry] {
+        throw ReaderError.storageFailure("当前笔记仓库不支持完整备份扫描。")
+    }
+}
+
+extension ComicReadingProgressRepositoryProtocol {
+    func fetchAll(limit: Int) async throws -> [ComicReaderLocator] {
+        throw ReaderError.storageFailure("当前漫画进度仓库不支持完整备份扫描。")
+    }
+}
+
+extension BookExtraRepositoryProtocol {
+    func fetchAll(limit: Int) async throws -> [BookExtraEntry] {
+        throw ReaderError.storageFailure("当前书籍资料仓库不支持完整备份扫描。")
+    }
 }
 
 extension CacheRepositoryProtocol {
