@@ -298,6 +298,59 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         XCTAssertEqual(pending.map(\.recordID), [record.recordID])
     }
 
+    func testRemoteDeletionIsSuppressedOnlyForItsCloudAccount() async throws {
+        let (_, progress, _, store) = try fixture()
+        try await store.prepare(account: "account-A")
+        try await store.prepare(account: "account-B")
+        let row = entry("shared-local-row", updatedAt: Date(timeIntervalSince1970: 15))
+        let record = CloudSyncRecordMapper.record(from: row)
+        try await progress.save(row)
+        try await store.acknowledge(record, account: "account-A", applyingRemote: false)
+        try await store.acknowledge(record, account: "account-B", applyingRemote: false)
+
+        try await store.acknowledgeRemoteDeletion(record.recordID, account: "account-A")
+
+        let restored = try await progress.fetch(bookID: row.bookID)
+        let accountADeletions = try await store.pendingDeletions(account: "account-A")
+        let accountBDeletions = try await store.pendingDeletions(account: "account-B")
+        XCTAssertNil(restored)
+        XCTAssertTrue(accountADeletions.isEmpty,
+                      "The deletion just received from A must not echo back to A")
+        XCTAssertEqual(accountBDeletions, [record.recordID],
+                       "The local delete must still propagate into the other configured account")
+    }
+
+    func testAccountScopedMappingPreparationMigratesLegacySyncState() async throws {
+        let (database, progress, _, store) = try fixture()
+        let row = entry("already-synced-before-upgrade", updatedAt: Date(timeIntervalSince1970: 18))
+        try await progress.save(row)
+        try await database.execute("""
+            CREATE TABLE cloud_reading_versions (
+                account TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, updated_at REAL NOT NULL,
+                PRIMARY KEY(account, kind, item_id)
+            );
+            CREATE TABLE cloud_reading_sync_state (
+                id INTEGER PRIMARY KEY CHECK(id = 1), suppress_deletions INTEGER NOT NULL DEFAULT 0,
+                record_mapping_version INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO cloud_reading_sync_state(id, suppress_deletions, record_mapping_version) VALUES (1, 0, 1);
+            """)
+        try await database.execute("INSERT INTO cloud_reading_versions VALUES (?, ?, ?, ?);",
+            bindings: [.text("account-A"), .text(CloudSyncRecordType.readingProgress), .text(row.bookID),
+                       .double(row.updatedAt.timeIntervalSince1970)])
+
+        try await store.prepare(account: "account-B")
+        try await store.prepare(account: "account-A")
+        try await progress.remove(bookID: row.bookID)
+
+        let outbox = try await store.pendingDeletions(account: "account-A")
+        XCTAssertEqual(outbox,
+                       [CloudSyncRecordMapper.progressRecordID(bookID: row.bookID)])
+        let columns = try await database.query("PRAGMA table_info(cloud_reading_sync_state);")
+        XCTAssertTrue(columns.contains { $0.string("name") == "account" })
+        XCTAssertFalse(columns.contains { $0.string("name") == "id" })
+    }
+
     func testRemoteApplyingAndZoneResetDoNotEchoOldDeletionOutbox() async throws {
         let (_, progress, _, store) = try fixture()
         try await store.prepare()

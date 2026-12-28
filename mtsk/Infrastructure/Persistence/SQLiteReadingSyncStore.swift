@@ -27,53 +27,50 @@ struct SQLiteReadingSyncStore: Sendable {
                     deleted_at REAL NOT NULL, PRIMARY KEY (account, kind, item_id)
                 );
                 """)
-            try db.execute("""
-                CREATE TABLE IF NOT EXISTS cloud_reading_sync_state (
-                    id INTEGER PRIMARY KEY CHECK(id = 1), suppress_deletions INTEGER NOT NULL DEFAULT 0,
-                    record_mapping_version INTEGER NOT NULL DEFAULT 0
-                );
-                """)
-            try db.execute("INSERT OR IGNORE INTO cloud_reading_sync_state(id, suppress_deletions) VALUES (1, 0);")
-            let isMapped = try db.query("SELECT record_mapping_version FROM cloud_reading_sync_state WHERE id=1;")
-                .first?.integer("record_mapping_version") == 1
-            if !isMapped {
-                let rows = try db.query("SELECT account, kind, item_id FROM cloud_reading_versions;")
-                for row in rows {
-                    let kind = row.string("kind"), itemID = row.string("item_id")
-                    let recordID: CKRecord.ID
-                    switch kind {
-                    case CloudSyncRecordType.readingProgress: recordID = CloudSyncRecordMapper.progressRecordID(bookID: itemID)
-                    case CloudSyncRecordType.bookAnnotation: recordID = CloudSyncRecordMapper.annotationRecordID(id: itemID)
-                    default: continue
-                    }
-                    try db.execute("""
-                        INSERT OR IGNORE INTO cloud_reading_record_ids(account, kind, item_id, record_name)
-                        VALUES (?, ?, ?, ?);
-                        """, bindings: [.text(row.string("account")), .text(kind), .text(itemID), .text(recordID.recordName)])
-                }
-                try db.execute("""
-                    INSERT OR REPLACE INTO cloud_reading_deletions(account, kind, item_id, record_name, deleted_at)
-                    SELECT m.account, m.kind, m.item_id, m.record_name, v.updated_at
-                    FROM cloud_reading_record_ids m JOIN cloud_reading_versions v
-                      ON v.account=m.account AND v.kind=m.kind AND v.item_id=m.item_id
-                    WHERE (m.kind='ReadingProgress' AND NOT EXISTS
-                             (SELECT 1 FROM reading_progress p WHERE p.id=m.item_id))
-                       OR (m.kind='BookAnnotation' AND NOT EXISTS
-                             (SELECT 1 FROM book_annotations a WHERE a.id=m.item_id));
-                    """)
-                try db.execute("UPDATE cloud_reading_sync_state SET record_mapping_version=1 WHERE id=1;")
+            try Self.prepareAccountState(db)
+            let accounts = if let account {
+                [account]
+            } else {
+                try db.query("SELECT DISTINCT account FROM cloud_reading_versions;").map { $0.string("account") }
             }
-            if let account {
-                // A fresh device has no acknowledged-version rows to backfill.
-                // Map its live items before fetching cloud deletions so a
-                // delete-only zone page can identify a long hashed key.
+            for account in accounts {
+                try db.execute("INSERT OR IGNORE INTO cloud_reading_sync_state(account) VALUES (?);",
+                               bindings: [.text(account)])
+                let isMapped = try db.query("SELECT record_mapping_version FROM cloud_reading_sync_state WHERE account=?;",
+                                            bindings: [.text(account)]).first?.integer("record_mapping_version") == 1
                 let sources: [(table: String, kind: String, recordName: (String) -> String)] = [
                     ("reading_progress", CloudSyncRecordType.readingProgress,
                      { CloudSyncRecordMapper.progressRecordID(bookID: $0).recordName }),
                     ("book_annotations", CloudSyncRecordType.bookAnnotation,
                      { CloudSyncRecordMapper.annotationRecordID(id: $0).recordName })
                 ]
+                // Backfill this account's old sync versions into stable CloudKit
+                // record names, then seed every live local row for a first sync.
                 for source in sources {
+                    if !isMapped {
+                        let versions = try db.query("SELECT item_id FROM cloud_reading_versions WHERE account=? AND kind=?;",
+                                                    bindings: [.text(account), .text(source.kind)])
+                        for row in versions {
+                            let itemID = row.string("item_id")
+                            try db.execute("""
+                                INSERT OR IGNORE INTO cloud_reading_record_ids(account, kind, item_id, record_name)
+                                VALUES (?, ?, ?, ?);
+                                """, bindings: [.text(account), .text(source.kind), .text(itemID),
+                                                 .text(source.recordName(itemID))])
+                        }
+                        let missing = try db.query("""
+                            SELECT m.item_id, m.record_name, v.updated_at FROM cloud_reading_record_ids m
+                            JOIN cloud_reading_versions v ON v.account=m.account AND v.kind=m.kind AND v.item_id=m.item_id
+                            WHERE m.account=? AND m.kind=? AND NOT EXISTS (SELECT 1 FROM \(source.table) p WHERE p.id=m.item_id);
+                            """, bindings: [.text(account), .text(source.kind)])
+                        for row in missing {
+                            try db.execute("""
+                                INSERT OR REPLACE INTO cloud_reading_deletions(account, kind, item_id, record_name, deleted_at)
+                                VALUES (?, ?, ?, ?, ?);
+                                """, bindings: [.text(account), .text(source.kind), .text(row.string("item_id")),
+                                                 .text(row.string("record_name")), .double(row.double("updated_at"))])
+                        }
+                    }
                     let rows = try db.query("""
                         SELECT p.id FROM \(source.table) p
                         WHERE NOT EXISTS (
@@ -91,27 +88,59 @@ struct SQLiteReadingSyncStore: Sendable {
                                              .text(source.recordName(itemID))])
                     }
                 }
+                try db.execute("UPDATE cloud_reading_sync_state SET record_mapping_version=1 WHERE account=?;",
+                               bindings: [.text(account)])
             }
             try db.execute("""
                 CREATE TRIGGER IF NOT EXISTS cloud_reading_progress_deleted
                 AFTER DELETE ON reading_progress
-                WHEN (SELECT suppress_deletions FROM cloud_reading_sync_state WHERE id = 1) = 0
                 BEGIN
                     INSERT OR REPLACE INTO cloud_reading_deletions(account, kind, item_id, record_name, deleted_at)
                     SELECT account, kind, item_id, record_name, OLD.updated_at
-                    FROM cloud_reading_record_ids WHERE kind = 'ReadingProgress' AND item_id = OLD.id;
+                    FROM cloud_reading_record_ids AS mapping
+                    WHERE kind = 'ReadingProgress' AND item_id = OLD.id
+                      AND NOT EXISTS (SELECT 1 FROM cloud_reading_sync_state state
+                                      WHERE state.account=mapping.account AND state.suppress_deletions=1);
                 END;
                 """)
             try db.execute("""
                 CREATE TRIGGER IF NOT EXISTS cloud_reading_annotation_deleted
                 AFTER DELETE ON book_annotations
-                WHEN (SELECT suppress_deletions FROM cloud_reading_sync_state WHERE id = 1) = 0
                 BEGIN
                     INSERT OR REPLACE INTO cloud_reading_deletions(account, kind, item_id, record_name, deleted_at)
                     SELECT account, kind, item_id, record_name, OLD.updated_at
-                    FROM cloud_reading_record_ids WHERE kind = 'BookAnnotation' AND item_id = OLD.id;
+                    FROM cloud_reading_record_ids AS mapping
+                    WHERE kind = 'BookAnnotation' AND item_id = OLD.id
+                      AND NOT EXISTS (SELECT 1 FROM cloud_reading_sync_state state
+                                      WHERE state.account=mapping.account AND state.suppress_deletions=1);
                 END;
                 """)
+        }
+    }
+
+    private static func prepareAccountState(_ db: isolated Database) throws {
+        // The mapping-complete bit is per account. Older development builds had
+        // a single process-global row; migrate its known accounts conservatively.
+        let columns = try db.query("PRAGMA table_info(cloud_reading_sync_state);")
+        let hasAccount = columns.contains { $0.string("name") == "account" }
+        if !columns.isEmpty && !hasAccount {
+            try db.execute("DROP TABLE IF EXISTS cloud_reading_sync_state_legacy;")
+            try db.execute("ALTER TABLE cloud_reading_sync_state RENAME TO cloud_reading_sync_state_legacy;")
+            try db.execute("DROP TRIGGER IF EXISTS cloud_reading_progress_deleted;")
+            try db.execute("DROP TRIGGER IF EXISTS cloud_reading_annotation_deleted;")
+        }
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS cloud_reading_sync_state (
+                account TEXT PRIMARY KEY, suppress_deletions INTEGER NOT NULL DEFAULT 0,
+                record_mapping_version INTEGER NOT NULL DEFAULT 0
+            );
+            """)
+        if !columns.isEmpty && !hasAccount {
+            try db.execute("""
+                INSERT OR IGNORE INTO cloud_reading_sync_state(account, suppress_deletions, record_mapping_version)
+                SELECT DISTINCT account, 0, 0 FROM cloud_reading_versions;
+                """)
+            try db.execute("DROP TABLE cloud_reading_sync_state_legacy;")
         }
     }
 
@@ -150,7 +179,10 @@ struct SQLiteReadingSyncStore: Sendable {
         let recordType = record.recordType
         let recordName = record.recordID.recordName
         if applyingRemote {
-            statements.append(SQLiteStatement("UPDATE cloud_reading_sync_state SET suppress_deletions = 1 WHERE id = 1;"))
+            statements.append(SQLiteStatement("INSERT OR IGNORE INTO cloud_reading_sync_state(account) VALUES (?);",
+                                              bindings: [.text(account)]))
+            statements.append(SQLiteStatement("UPDATE cloud_reading_sync_state SET suppress_deletions = 1 WHERE account = ?;",
+                                              bindings: [.text(account)]))
         }
         statements.append(SQLiteStatement("""
             INSERT INTO cloud_reading_record_ids(account, kind, item_id, record_name) VALUES (?, ?, ?, ?)
@@ -172,7 +204,8 @@ struct SQLiteReadingSyncStore: Sendable {
             """, bindings: [.text(account), .text(recordType), .text(id), .text(recordName),
                              .double(date.timeIntervalSince1970), .text(id)]))
         if applyingRemote {
-            statements.append(SQLiteStatement("UPDATE cloud_reading_sync_state SET suppress_deletions = 0 WHERE id = 1;"))
+            statements.append(SQLiteStatement("UPDATE cloud_reading_sync_state SET suppress_deletions = 0 WHERE account = ?;",
+                                              bindings: [.text(account)]))
         }
         let transactionStatements = statements
         try await database.withTransaction { db in
@@ -210,7 +243,10 @@ struct SQLiteReadingSyncStore: Sendable {
             guard let mapped else { return }
             let kind = mapped.string("kind"), itemID = mapped.string("item_id")
             if let version = mapped.optionalDouble("updated_at") {
-                try db.execute("UPDATE cloud_reading_sync_state SET suppress_deletions=1 WHERE id=1;")
+                try db.execute("INSERT OR IGNORE INTO cloud_reading_sync_state(account) VALUES (?);",
+                               bindings: [.text(account)])
+                try db.execute("UPDATE cloud_reading_sync_state SET suppress_deletions=1 WHERE account=?;",
+                               bindings: [.text(account)])
                 if kind == CloudSyncRecordType.readingProgress {
                     try db.execute("DELETE FROM reading_progress WHERE id=? AND updated_at <= ?;",
                                    bindings: [.text(itemID), .double(version)])
@@ -218,7 +254,8 @@ struct SQLiteReadingSyncStore: Sendable {
                     try db.execute("DELETE FROM book_annotations WHERE id=? AND updated_at <= ?;",
                                    bindings: [.text(itemID), .double(version)])
                 }
-                try db.execute("UPDATE cloud_reading_sync_state SET suppress_deletions=0 WHERE id=1;")
+                try db.execute("UPDATE cloud_reading_sync_state SET suppress_deletions=0 WHERE account=?;",
+                               bindings: [.text(account)])
             }
             // If a newer local row remains, removing the version deliberately
             // makes it pending again; otherwise the delete is durably applied.
@@ -246,7 +283,8 @@ struct SQLiteReadingSyncStore: Sendable {
         try await database.executeTransaction([
             SQLiteStatement("DELETE FROM cloud_reading_versions WHERE account = ?;", bindings: [.text(account)]),
             SQLiteStatement("DELETE FROM cloud_reading_record_ids WHERE account = ?;", bindings: [.text(account)]),
-            SQLiteStatement("DELETE FROM cloud_reading_deletions WHERE account = ?;", bindings: [.text(account)])
+            SQLiteStatement("DELETE FROM cloud_reading_deletions WHERE account = ?;", bindings: [.text(account)]),
+            SQLiteStatement("UPDATE cloud_reading_sync_state SET record_mapping_version=0 WHERE account=?;", bindings: [.text(account)])
         ])
     }
 }
