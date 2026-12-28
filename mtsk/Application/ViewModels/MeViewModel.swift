@@ -284,9 +284,18 @@ struct BackupPackage: Codable, Sendable {
         guard retainedIDs.count <= BackupBookData.maxRecordCount,
               Set(retainedIDs).count == retainedIDs.count,
               retainedIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 255 }),
+              Set(retainedIDs).isDisjoint(with: Set(validatedProgress.map(\.bookID))),
               category == nil || retainedIDs.isEmpty,
               bookData != nil || retainedIDs.isEmpty else {
             throw ReaderError.storageFailure("备份包含无效的保留书籍标识。")
+        }
+        let bookDataIDs = Set((bookData?.bookmarks.map(\.bookID) ?? [])
+            + (bookData?.readAloudProgress.map(\.bookID) ?? [])
+            + (bookData?.bookExtras.map(\.bookID) ?? [])
+            + (bookData?.annotations.map(\.bookID) ?? [])
+            + (bookData?.comicProgress.map(\.bookID) ?? []))
+        guard Set(retainedIDs).isSubset(of: bookDataIDs) else {
+            throw ReaderError.storageFailure("备份声明了没有对应书籍资料的保留标识。")
         }
         let validatedBookData = try bookData?.validated(
             bookIDs: Set(validatedProgress.map(\.bookID)).union(retainedIDs))
@@ -1152,7 +1161,9 @@ final class MeViewModel: ObservableObject {
         let bookData: BackupBookData?
         if let bookDataStore, category == nil || category == .bookshelf {
             let exported = if category == nil {
-                try await bookDataStore.exportAllRetainedData()
+                let localBookIDs = Set(localBooks.filter { $0.pendingArchiveRestore != true }
+                    .map { LocalBookReadAloudSource.bookID(for: $0) })
+                try await bookDataStore.exportAllRetainedData(excludingBookIDs: localBookIDs)
             } else {
                 try await bookDataStore.export(bookIDs: progressEntries.map(\.bookID))
             }
@@ -1164,6 +1175,7 @@ final class MeViewModel: ObservableObject {
         if category == nil, let bookData {
             let progressIDs = Set(progressEntries.map(\.bookID))
             retainedBookIDs = Set(bookData.bookmarks.map(\.bookID)
+                + bookData.readAloudProgress.map(\.bookID)
                 + bookData.bookExtras.map(\.bookID)
                 + bookData.annotations.map(\.bookID)
                 + bookData.comicProgress.map(\.bookID))

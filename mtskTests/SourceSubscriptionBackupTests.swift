@@ -210,6 +210,7 @@ final class SourceSubscriptionBackupTests: XCTestCase {
 
         let decoded = try local.model.decodeValidatedICloudBackup(from: legacyData)
         XCTAssertNil(decoded.subscriptions)
+        XCTAssertNil(decoded.retainedBookIDs)
         try await local.model.restoreICloudBackup(package: decoded)
 
         let sources = try await local.repository.fetchAllForBackup()

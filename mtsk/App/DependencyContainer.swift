@@ -60,6 +60,7 @@ final class DependencyContainer: ObservableObject {
     var backupBookDataStore: BackupBookDataStore {
         BackupBookDataStore(
             comicProgress: comicReadingProgressRepository,
+            readAloudProgress: readAloudProgressRepository,
             bookmarks: bookmarkRepository,
             bookExtras: bookExtraRepository,
             annotations: bookAnnotationRepository

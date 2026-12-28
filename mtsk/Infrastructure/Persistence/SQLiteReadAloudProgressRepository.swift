@@ -22,6 +22,13 @@ actor SQLiteReadAloudProgressRepository: ReadAloudProgressRepositoryProtocol {
         return rows.first.map(Self.entry)
     }
 
+    func fetchAll(limit: Int) async throws -> [ReadAloudProgressEntry] {
+        let rows = try await database.query("""
+            SELECT * FROM read_aloud_progress ORDER BY updated_at DESC, book_id LIMIT ?;
+            """, bindings: [.integer(Int64(max(1, limit)))])
+        return rows.map(Self.entry)
+    }
+
     func fetchRecentLocalBooks(limit: Int) async throws -> [ReadAloudProgressEntry] {
         guard limit > 0 else { return [] }
         let rows = try await database.query(

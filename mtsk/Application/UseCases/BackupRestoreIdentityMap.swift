@@ -50,6 +50,7 @@ struct BackupRestoreIdentityMap {
         let data = try package.bookData.map { data in
             BackupBookData(
                 comicProgress: newest(try remap(data.comicProgress), key: \.bookID, date: \.updatedAt),
+                readAloudProgress: newest(try remap(data.readAloudProgress), key: \.bookID, date: \.updatedAt),
                 bookmarks: newest(try remap(data.bookmarks), key: \.id, date: \.updatedAt),
                 bookExtras: newest(try remap(data.bookExtras), key: \.bookID, date: \.lastCheckTime),
                 annotations: newest(try remap(data.annotations), key: \.id, date: \.updatedAt))

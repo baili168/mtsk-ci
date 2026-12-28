@@ -2,7 +2,7 @@
 //  BackupBookData.swift
 //  mtsk
 //
-//  备份里跟着书走的资料：漫画续读位置、书签、划线与笔记、书架扩展资料（自定义简介/分组/标签…）。
+//  备份里跟着书走的资料：漫画/听书位置、书签、划线与笔记、书架扩展资料（自定义简介/分组/标签…）。
 //  以前的备份只有通用阅读进度，新装恢复后漫画从第一页开始、书签和分组全丢。
 //  旧备份没有这一节，按空处理；旧版 App 读新备份会忽略这个键。
 //
@@ -11,25 +11,28 @@ import Foundation
 
 struct BackupBookData: Codable, Equatable, Sendable {
     var comicProgress: [ComicReaderLocator] = []
+    var readAloudProgress: [ReadAloudProgressEntry] = []
     var bookmarks: [BookmarkEntry] = []
     var bookExtras: [BookExtraEntry] = []
     var annotations: [BookAnnotationEntry] = []
 
     var isEmpty: Bool {
-        comicProgress.isEmpty && bookmarks.isEmpty && bookExtras.isEmpty && annotations.isEmpty
+        comicProgress.isEmpty && readAloudProgress.isEmpty && bookmarks.isEmpty && bookExtras.isEmpty && annotations.isEmpty
     }
 
     private enum CodingKeys: String, CodingKey {
-        case comicProgress, bookmarks, bookExtras, annotations
+        case comicProgress, readAloudProgress, bookmarks, bookExtras, annotations
     }
 
     init(
         comicProgress: [ComicReaderLocator] = [],
+        readAloudProgress: [ReadAloudProgressEntry] = [],
         bookmarks: [BookmarkEntry] = [],
         bookExtras: [BookExtraEntry] = [],
         annotations: [BookAnnotationEntry] = []
     ) {
         self.comicProgress = comicProgress
+        self.readAloudProgress = readAloudProgress
         self.bookmarks = bookmarks
         self.bookExtras = bookExtras
         self.annotations = annotations
@@ -38,6 +41,7 @@ struct BackupBookData: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         comicProgress = try container.decodeIfPresent([ComicReaderLocator].self, forKey: .comicProgress) ?? []
+        readAloudProgress = try container.decodeIfPresent([ReadAloudProgressEntry].self, forKey: .readAloudProgress) ?? []
         bookmarks = try container.decodeIfPresent([BookmarkEntry].self, forKey: .bookmarks) ?? []
         bookExtras = try container.decodeIfPresent([BookExtraEntry].self, forKey: .bookExtras) ?? []
         annotations = try container.decodeIfPresent([BookAnnotationEntry].self, forKey: .annotations) ?? []
@@ -51,6 +55,7 @@ struct BackupBookData: Codable, Equatable, Sendable {
     /// 只留下属于本包里那些书的记录，不让一份书架备份顺带改写别的书。
     func validated(bookIDs: Set<String>) throws -> BackupBookData {
         guard comicProgress.count <= Self.maxRecordCount,
+              readAloudProgress.count <= Self.maxRecordCount,
               bookmarks.count <= Self.maxRecordCount,
               bookExtras.count <= Self.maxRecordCount,
               annotations.count <= Self.maxRecordCount else {
@@ -66,6 +71,14 @@ struct BackupBookData: Codable, Equatable, Sendable {
                   locator.chapterIndex >= 0, locator.pageIndex >= 0, locator.pageCount >= 0,
                   locator.progressInPage.isFinite, validDate(locator.updatedAt) else {
                 throw ReaderError.storageFailure("备份包含无效的漫画进度。")
+            }
+        }
+        for progress in readAloudProgress {
+            guard short(progress.bookID), short(progress.sourceID), short(progress.chapterID), long(progress.chapterURL),
+                  short(progress.chapterTitle), progress.chapterIndex >= 0, progress.textOffset >= 0,
+                  progress.chapterLength.map({ $0 > 0 }) ?? true,
+                  long(progress.cueID), long(progress.anchorText), short(progress.anchorPrefix), validDate(progress.updatedAt) else {
+                throw ReaderError.storageFailure("备份包含无效的听书进度。")
             }
         }
         for bookmark in bookmarks {
@@ -96,6 +109,7 @@ struct BackupBookData: Codable, Equatable, Sendable {
         }
         return BackupBookData(
             comicProgress: comicProgress.filter { bookIDs.contains($0.bookID) },
+            readAloudProgress: readAloudProgress.filter { bookIDs.contains($0.bookID) },
             bookmarks: bookmarks.filter { bookIDs.contains($0.bookID) },
             bookExtras: bookExtras.filter { bookIDs.contains($0.bookID) },
             annotations: annotations.filter { bookIDs.contains($0.bookID) }
@@ -106,6 +120,7 @@ struct BackupBookData: Codable, Equatable, Sendable {
 /// 读写备份书籍资料的仓库组合；`MeViewModel` 没注入时（测试里）备份照旧只含进度。
 struct BackupBookDataStore: Sendable {
     let comicProgress: any ComicReadingProgressRepositoryProtocol
+    var readAloudProgress: (any ReadAloudProgressRepositoryProtocol)? = nil
     let bookmarks: any BookmarkRepositoryProtocol
     let bookExtras: any BookExtraRepositoryProtocol
     var annotations: (any BookAnnotationRepositoryProtocol)? = nil
@@ -115,6 +130,9 @@ struct BackupBookDataStore: Sendable {
         var data = BackupBookData()
         for bookID in bookIDs {
             if let locator = try await comicProgress.fetch(bookID: bookID) { data.comicProgress.append(locator) }
+            if let listening = try await readAloudProgress?.fetch(bookID: bookID) {
+                data.readAloudProgress.append(listening)
+            }
             data.bookmarks += try await bookmarks.fetch(bookID: bookID)
             if let annotations {
                 data.annotations += try await annotations.fetch(bookID: bookID)
@@ -133,12 +151,20 @@ struct BackupBookDataStore: Sendable {
 
     /// A full backup also retains bookmarks, notes and detached book metadata
     /// whose reading-history footprint was intentionally cleared by the user.
-    func exportAllRetainedData(limit: Int = BackupBookData.maxRecordCount + 1) async throws -> BackupBookData {
+    func exportAllRetainedData(excludingBookIDs: Set<String> = [],
+                               limit: Int = BackupBookData.maxRecordCount + 1) async throws -> BackupBookData {
         let extras = try await bookExtras.fetchAll(limit: limit)
         let bookmarks = try await self.bookmarks.fetchAll(limit: limit)
-        let annotations = try await self.annotations?.fetchAll(limit: limit) ?? []
+        let annotations: [BookAnnotationEntry]
+        if let annotationRepository = self.annotations {
+            annotations = try await annotationRepository.fetchAll(limit: limit)
+                .filter { !excludingBookIDs.contains($0.bookID) }
+        } else {
+            annotations = []
+        }
         let comics = try await comicProgress.fetchAll(limit: limit)
-        let count = extras.count + bookmarks.count + annotations.count + comics.count
+        let listening = try await readAloudProgress?.fetchAll(limit: limit) ?? []
+        let count = extras.count + bookmarks.count + annotations.count + comics.count + listening.count
         guard count <= BackupBookData.maxRecordCount else {
             throw ReaderError.storageFailure("备份包含过多已保留的书籍资料。");
         }
@@ -149,7 +175,7 @@ struct BackupBookDataStore: Sendable {
             }
             return copy
         }
-        return BackupBookData(comicProgress: comics, bookmarks: bookmarks,
+        return BackupBookData(comicProgress: comics, readAloudProgress: listening, bookmarks: bookmarks,
                               bookExtras: sanitizedExtras, annotations: annotations)
     }
 
@@ -162,6 +188,11 @@ struct BackupBookDataStore: Sendable {
         for locator in data.comicProgress where accepted.contains(locator.bookID) {
             if overwrite(locator.bookID) { try await comicProgress.remove(bookID: locator.bookID) }
             try await comicProgress.saveAtomic(locator: locator, generalProgress: nil)
+        }
+        if let readAloudProgress {
+            for entry in data.readAloudProgress where accepted.contains(entry.bookID) {
+                try await readAloudProgress.save(entry)
+            }
         }
         var localBookmarks: [String: [String: BookmarkEntry]] = [:]
         for bookmark in data.bookmarks where accepted.contains(bookmark.bookID) {

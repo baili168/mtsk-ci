@@ -280,6 +280,7 @@ extension BookExtraRepositoryProtocol {
 /// 避免听书位置覆盖 ReaderLocator。
 protocol ReadAloudProgressRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> ReadAloudProgressEntry?
+    func fetchAll(limit: Int) async throws -> [ReadAloudProgressEntry]
     func save(_ entry: ReadAloudProgressEntry) async throws
     func remove(bookID: String) async throws
     /// 删除时立墓碑：删除事务提交后、墓碑清除前的一切写入一律丢弃，
@@ -287,6 +288,12 @@ protocol ReadAloudProgressRepositoryProtocol: Sendable {
     func retire(bookID: String) async throws
     /// 新一次起听：清除墓碑，本次会话写入重新合法。
     func revive(bookID: String) async throws
+}
+
+extension ReadAloudProgressRepositoryProtocol {
+    func fetchAll(limit: Int) async throws -> [ReadAloudProgressEntry] {
+        throw ReaderError.storageFailure("当前听书进度仓库不支持完整备份扫描。")
+    }
 }
 
 /// 漫画清单缓存仓储（manga PR-2）：结构化清单 JSON + 内容版本。
