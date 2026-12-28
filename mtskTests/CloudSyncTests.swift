@@ -329,12 +329,14 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
                 account TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, updated_at REAL NOT NULL,
                 PRIMARY KEY(account, kind, item_id)
             );
+            """)
+        try await database.execute("""
             CREATE TABLE cloud_reading_sync_state (
                 id INTEGER PRIMARY KEY CHECK(id = 1), suppress_deletions INTEGER NOT NULL DEFAULT 0,
                 record_mapping_version INTEGER NOT NULL DEFAULT 1
             );
-            INSERT INTO cloud_reading_sync_state(id, suppress_deletions, record_mapping_version) VALUES (1, 0, 1);
             """)
+        try await database.execute("INSERT INTO cloud_reading_sync_state(id, suppress_deletions, record_mapping_version) VALUES (1, 0, 1);")
         try await database.execute("INSERT INTO cloud_reading_versions VALUES (?, ?, ?, ?);",
             bindings: [.text("account-A"), .text(CloudSyncRecordType.readingProgress), .text(row.bookID),
                        .double(row.updatedAt.timeIntervalSince1970)])
