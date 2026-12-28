@@ -4,6 +4,19 @@ import XCTest
 @testable import mtsk
 
 final class SourceTrustAnchorTests: XCTestCase {
+    func testCallbackQueueOwnsItsSerialDispatchQueueUntilOperationsFinish() throws {
+        let queue: OperationQueue = autoreleasepool { LegadoHTTPCallbackQueue() }
+        let callbacks = try XCTUnwrap(queue.underlyingQueue)
+        XCTAssertEqual(callbacks.label, "mtsk.legado.http.transport.callbacks")
+        XCTAssertEqual(queue.maxConcurrentOperationCount, 1)
+        let finished = expectation(description: "Delegate callback executes outside the main queue")
+        queue.addOperation {
+            XCTAssertFalse(Thread.isMainThread)
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+    }
+
     // Local test CA and books.example leaf; public DER only. Verify offline at a fixed date.
     private let root = Data(base64Encoded: "MIIBNzCB3aADAgECAghd/ujbvTB40DAKBggqhkjOPQQDAjAXMRUwEwYDVQQDEwxGaXh0dXJlIFJvb3QwHhcNMjMwMTAxMDAwMDAwWhcNNDAwMTAxMDAwMDAwWjAXMRUwEwYDVQQDEwxGaXh0dXJlIFJvb3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARLGOG1lFhWOPKAyDKVy4CMKOyveBfAU813hg82VePL4OFJg5vHnJA9E/S88iclv0F7RpVpG0IR7cgEAq+4iWdFoxMwETAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQDpAI1Hw2T3rBkG6UCxaYwbet0dRPKhO5QKg9UIvgebNgIhANixYNG7JEKnuEApTlrRuhL9C8Mao75b7l2IEroa+pYA")!
     private let leaf = Data(base64Encoded: "MIIBYTCCAQagAwIBAgIEAQIDBDAKBggqhkjOPQQDAjAXMRUwEwYDVQQDEwxGaXh0dXJlIFJvb3QwHhcNMjUwMTAxMDAwMDAwWhcNMjUwNjAxMDAwMDAwWjAYMRYwFAYDVQQDEw1ib29rcy5leGFtcGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErMnRaUuix94HJe1/2mYVeq9wREs9ifK+eriUTU+lp12qDKzGpI2cqX3J+LAy07OvI+4WCO8Vx/+8FufVDpQwuKM/MD0wGAYDVR0RBBEwD4INYm9va3MuZXhhbXBsZTAMBgNVHRMBAf8EAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0kAMEYCIQDJz/yF937ekb/5x6TIdGtNrx3PS0dn3UfrcWbIrZYuAAIhAKGFWI9OukVcQaiJstRw8MSlUMgppfWJqfyGnWuIBDYf")!

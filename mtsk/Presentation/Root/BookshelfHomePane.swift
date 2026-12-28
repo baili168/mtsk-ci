@@ -503,11 +503,10 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         await ReadAloudSessionStore.shared.abandonResume(for: id)
         guard await localLibrary.remove(book) else { return false }
         do {
-            try await container.readAloudProgressRepository.retire(bookID: id)
-            try await container.readAloudProgressRepository.remove(bookID: id)
-            try await container.bookAnnotationRepository.removeBook(bookID: id)
+            try await container.bookshelfRemovalRepository.removeLocalReadingData(bookID: id)
         } catch {
-            localLibrary.errorMessage = "听书进度清理失败：\(error.localizedDescription)"
+            localLibrary.errorMessage = "本地书籍已删除，但书签、笔记和听书进度清理失败：\(error.localizedDescription)"
+            return false
         }
         return true
     }

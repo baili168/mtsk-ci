@@ -332,6 +332,19 @@ protocol LegadoHTTPTransportDiagnosticObserver: AnyObject, Sendable {
     func recordEvent(_ event: LegadoHTTPTransportDiagnosticEvent)
 }
 
+/// OperationQueue.underlyingQueue is unowned. URLSession can retain its
+/// delegate queue after transport deinit while finishing outstanding tasks.
+final class LegadoHTTPCallbackQueue: OperationQueue, @unchecked Sendable {
+    private let callbacks = DispatchQueue(label: "mtsk.legado.http.transport.callbacks", qos: .userInitiated)
+
+    override init() {
+        super.init()
+        name = "mtsk.legado.http.transport"
+        maxConcurrentOperationCount = 1
+        underlyingQueue = callbacks
+    }
+}
+
 /// One low-level HTTP implementation shared by ordinary source requests and
 /// the synchronous JavaScript bridge.
 final class LegadoHTTPTransport: @unchecked Sendable {
@@ -436,10 +449,7 @@ final class LegadoHTTPTransport: @unchecked Sendable {
             // 2 核的 SE 上同步等网络的脚本线程一占满，回调就排不上——SE 实测（10-30）响应早已收齐
             // （state=completed、10232 字节）完成回调却 60 秒没开始，新连接的证书校验回调也排不上，
             // 整个书源的请求连环超时。自建串行队列不受这个上限约束，总能拿到线程；回调都是毫秒级。
-            let queue = OperationQueue()
-            queue.name = "mtsk.legado.http.transport"
-            queue.underlyingQueue = DispatchQueue(label: "mtsk.legado.http.transport.callbacks", qos: .userInitiated)
-            self.callbackQueue = queue
+            self.callbackQueue = LegadoHTTPCallbackQueue()
         }
     }
 
@@ -668,7 +678,7 @@ final class LegadoHTTPTransport: @unchecked Sendable {
                     box.set(.failure(CancellationError()))
                     return
                 }
-                // 完成回调跑在 callbackQueue（最多 4 个线程）上，里面会写 Cookie（锁内整库写 Keychain）。
+                // 完成回调跑在 callbackQueue 上，里面会写 Cookie（锁内整库写 Keychain）。
                 // SE 上回调队列被占满时，新连接的证书校验回调也排不上，握手卡死；这里记下慢的那几次。
                 let callbackStart = Date()
                 do {

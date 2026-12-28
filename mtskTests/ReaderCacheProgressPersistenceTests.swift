@@ -246,6 +246,37 @@ final class ReaderCacheProgressPersistenceTests: XCTestCase {
         XCTAssertEqual(left.map(\.bookID), [target])
     }
 
+    func testLocalDeletionIsScopedAtomicAndDoesNotRestoreBookmarksOnSameFileReimport() async throws {
+        let filename = try databaseFixture("local-remove")
+        let db = Database(filename: filename)
+        let removal = SQLiteBookshelfRemovalRepository(database: db)
+        let local = "local-book::" + String(repeating: "a", count: 64)
+        let online = "online::book"
+        for key in [local, online] {
+            try await db.execute("INSERT INTO bookmarks(id, book_id, chapter_url, created_at, updated_at) VALUES (?1, ?1, 'chapter', 1, 1);", bindings: [.text(key)])
+            try await db.execute("INSERT INTO book_annotations(id, book_id, note_text, created_at, updated_at) VALUES (?1, ?1, 'note', 1, 1);", bindings: [.text(key)])
+        }
+        try await db.execute("CREATE TRIGGER reject_cleanup BEFORE INSERT ON read_aloud_tombstones BEGIN SELECT RAISE(ABORT, 'fixture'); END;")
+        do {
+            try await removal.removeLocalReadingData(bookID: local)
+            XCTFail("All reading data must roll back together")
+        } catch ReaderError.storageFailure { }
+        let prior = try await db.query("SELECT b.book_id FROM bookmarks b JOIN book_annotations a ON a.book_id=b.book_id;")
+        XCTAssertEqual(prior.count, 2)
+        try await db.execute("DROP TRIGGER reject_cleanup;")
+        try await removal.removeLocalReadingData(bookID: local)
+        try await removal.removeLocalReadingData(bookID: local)
+        let reopened = Database(filename: filename)
+        let marks = try await SQLiteBookmarkRepository(database: reopened).fetch(bookID: local)
+        let notes = try await reopened.query("SELECT book_id FROM book_annotations;")
+        let others = try await SQLiteBookmarkRepository(database: reopened).fetch(bookID: online)
+        let retired = try await reopened.query("SELECT book_id FROM read_aloud_tombstones;")
+        XCTAssertTrue(marks.isEmpty)
+        XCTAssertEqual(notes.map { $0.string("book_id") }, [online])
+        XCTAssertEqual(others.count, 1)
+        XCTAssertEqual(retired.map { $0.string("book_id") }, [local])
+    }
+
     func testChapterAndCatalogCachesSurviveDatabaseActorReopenIncludingCatalogState() async throws {
         let filename = try databaseFixture("cache")
         let now = Date(timeIntervalSince1970: 1_700_000_100)

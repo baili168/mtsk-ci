@@ -152,12 +152,8 @@ actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
         self.database = database
     }
 
-    func remove(bookID: String) async throws {
-        // speech-resume P1-3：删除书架记录前先隔离 Session 旧会话写入
-        // （取消 debounce、排空在途保存、同书停播），再在同一事务内删行 + 立墓碑。
-        // 调用方时序：abandon 返回后已无该书在途写入；事务提交后迟到保存被墓碑丢弃。
-        await ReadAloudSessionStore.shared.abandonResume(for: bookID)
-        try await database.executeTransaction([
+    private static func readingDataDeletion(bookID: String) -> [SQLiteStatement] {
+        [
             SQLiteStatement(
                 "DELETE FROM bookmarks WHERE book_id = ?;",
                 bindings: [.text(bookID)]
@@ -167,11 +163,28 @@ actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
                 bindings: [.text(bookID)]
             ),
             SQLiteStatement(
-                "DELETE FROM book_extra WHERE book_id = ?;",
+                "DELETE FROM read_aloud_progress WHERE book_id = ?;",
                 bindings: [.text(bookID)]
             ),
             SQLiteStatement(
-                "DELETE FROM read_aloud_progress WHERE book_id = ?;",
+                "INSERT OR REPLACE INTO read_aloud_tombstones (book_id, created_at) VALUES (?, ?);",
+                bindings: [.text(bookID), .double(Date().timeIntervalSince1970)]
+            )
+        ]
+    }
+
+    /// 本地书文件删除成功后调用；同一文件重导时会得到相同 ID。
+    func removeLocalReadingData(bookID: String) async throws {
+        guard LocalBookReadAloudSource.isLocalBookID(bookID) else { throw ReaderError.invalidRequestInfo }
+        try await database.executeTransaction(Self.readingDataDeletion(bookID: bookID))
+    }
+
+    func remove(bookID: String) async throws {
+        // 先排空同书的在途保存，再在同一事务内删行、立墓碑。
+        await ReadAloudSessionStore.shared.abandonResume(for: bookID)
+        try await database.executeTransaction(Self.readingDataDeletion(bookID: bookID) + [
+            SQLiteStatement(
+                "DELETE FROM book_extra WHERE book_id = ?;",
                 bindings: [.text(bookID)]
             ),
             SQLiteStatement(
@@ -184,13 +197,7 @@ actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
                 "DELETE FROM comic_chapter_manifest WHERE book_id = ?;",
                 bindings: [.text(bookID)]
             ),
-            SQLiteStatement(
-                """
-                INSERT OR REPLACE INTO read_aloud_tombstones (book_id, created_at)
-                VALUES (?, ?);
-                """,
-                bindings: [.text(bookID), .double(Date().timeIntervalSince1970)]
-            ),
+            SQLiteStatement("DELETE FROM bookshelf_catalog_summary WHERE book_id = ?;", bindings: [.text(bookID)]),
             SQLiteStatement(
                 "DELETE FROM reading_progress WHERE id = ? OR book_id = ?;",
                 bindings: [.text(bookID), .text(bookID)]
