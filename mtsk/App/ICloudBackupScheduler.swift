@@ -2,6 +2,22 @@ import Foundation
 import BackgroundTasks
 
 @MainActor
+final class BackgroundTaskCompletionLatch {
+    private var completed = false
+    private let action: @MainActor @Sendable (Bool) -> Void
+
+    init(action: @escaping @MainActor @Sendable (Bool) -> Void) {
+        self.action = action
+    }
+
+    func finish(_ succeeded: Bool) {
+        guard !completed else { return }
+        completed = true
+        action(succeeded)
+    }
+}
+
+@MainActor
 final class ICloudBackupScheduler {
     static let shared = ICloudBackupScheduler()
     static let taskIdentifier = "com.mantou.mtsk.icloud.backup"
@@ -13,11 +29,15 @@ final class ICloudBackupScheduler {
         registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskIdentifier, using: nil) { task in
             Task { @MainActor in
                 self.schedule()
+                let completion = BackgroundTaskCompletionLatch { task.setTaskCompleted(success: $0) }
                 let work = Task { @MainActor in
                     let success = await controller.automaticBackupIfNeeded()
-                    task.setTaskCompleted(success: success && !Task.isCancelled)
+                    completion.finish(success && !Task.isCancelled)
                 }
-                task.expirationHandler = { work.cancel() }
+                task.expirationHandler = {
+                    work.cancel()
+                    Task { @MainActor in completion.finish(false) }
+                }
             }
         }
         schedule()

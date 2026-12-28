@@ -169,6 +169,22 @@ final class CloudSyncRecordMapperTests: XCTestCase {
 
 @MainActor
 final class CloudReadingDeletionOutboxTests: XCTestCase {
+    @MainActor private final class CompletionResults { var values: [Bool] = [] }
+
+    func testBackgroundExpirationCompletesTaskOnceEvenWhenWorkReturnsLater() {
+        let results = CompletionResults()
+        let completion = BackgroundTaskCompletionLatch { results.values.append($0) }
+        completion.finish(false) // system expiration
+        completion.finish(true)  // cooperative work returns after expiration
+        completion.finish(false) // duplicate terminal callback
+        XCTAssertEqual(results.values, [false])
+        let successful = CompletionResults()
+        let finished = BackgroundTaskCompletionLatch { successful.values.append($0) }
+        finished.finish(true) // normal completion wins first
+        finished.finish(false) // a stale expiration callback cannot reverse it
+        XCTAssertEqual(successful.values, [true])
+    }
+
     private func fixture() throws -> (Database, SQLiteProgressRepository, SQLiteBookAnnotationRepository, SQLiteReadingSyncStore) {
         let name = "cloud-delete-\(UUID().uuidString).sqlite"
         let database = Database(filename: name)

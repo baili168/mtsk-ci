@@ -81,6 +81,7 @@ final class WebDAVBackgroundSyncScheduler {
             password: password
         )
 
+        let completion = BackgroundTaskCompletionLatch { refreshTask.setTaskCompleted(success: $0) }
         let syncTask = Task { @MainActor in
             let viewModel = MeViewModel(
                 sourceRepository: container.sourceRepository,
@@ -101,11 +102,12 @@ final class WebDAVBackgroundSyncScheduler {
                 enabled: enabled,
                 intervalHours: intervalHours
             )
-            refreshTask.setTaskCompleted(success: succeeded)
+            completion.finish(succeeded && !Task.isCancelled)
         }
 
         refreshTask.expirationHandler = {
             syncTask.cancel()
+            Task { @MainActor in completion.finish(false) }
         }
     }
     #endif
