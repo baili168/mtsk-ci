@@ -10,6 +10,22 @@ import Foundation
 import BackgroundTasks
 #endif
 
+enum WebDAVAutoSyncPolicy {
+    static let intervalKey = "webdav.autoSyncIntervalHours"
+    static let defaultIntervalHours = 24
+    static let minimumIntervalHours = 1
+    static let maximumIntervalHours = 168
+
+    static func intervalHours(from defaults: UserDefaults) -> Int {
+        normalizedIntervalHours(defaults.object(forKey: intervalKey) as? Int)
+    }
+
+    static func normalizedIntervalHours(_ value: Int?) -> Int {
+        guard let value, value > 0 else { return defaultIntervalHours }
+        return min(maximumIntervalHours, max(minimumIntervalHours, value))
+    }
+}
+
 @MainActor
 final class WebDAVBackgroundSyncScheduler {
     static let shared = WebDAVBackgroundSyncScheduler()
@@ -38,7 +54,7 @@ final class WebDAVBackgroundSyncScheduler {
         #if canImport(BackgroundTasks)
         let defaults = UserDefaults.standard
         let enabled = defaults.bool(forKey: "webdav.autoSync")
-        let intervalHours = max(defaults.integer(forKey: "webdav.autoSyncIntervalHours"), 1)
+        let intervalHours = WebDAVAutoSyncPolicy.intervalHours(from: defaults)
         if enabled {
             schedule(intervalHours: intervalHours)
         } else {
@@ -74,7 +90,7 @@ final class WebDAVBackgroundSyncScheduler {
         let username = defaults.string(forKey: "webdav.username") ?? ""
         let password = WebDAVCredentialStore.password(forEndpoint: endpoint, username: username)
         let enabled = defaults.bool(forKey: "webdav.autoSync")
-        let intervalHours = max(defaults.integer(forKey: "webdav.autoSyncIntervalHours"), 1)
+        let intervalHours = WebDAVAutoSyncPolicy.intervalHours(from: defaults)
         let configuration = WebDAVBackupConfiguration(
             endpoint: endpoint,
             username: username,

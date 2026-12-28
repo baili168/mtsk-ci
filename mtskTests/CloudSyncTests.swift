@@ -367,3 +367,26 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         XCTAssertEqual(outbox, [CloudSyncRecordMapper.progressRecordID(bookID: key)])
     }
 }
+
+final class WebDAVAutoSyncPolicyTests: XCTestCase {
+    func testUnspecifiedOrInvalidIntervalUsesTheShownTwentyFourHourDefault() {
+        let suite = "webdav-policy-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(WebDAVAutoSyncPolicy.intervalHours(from: defaults), 24)
+        defaults.set(0, forKey: WebDAVAutoSyncPolicy.intervalKey)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.intervalHours(from: defaults), 24)
+        defaults.set(Int.max, forKey: WebDAVAutoSyncPolicy.intervalKey)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.intervalHours(from: defaults), 168)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(nil), 24)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(0), 24)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(-4), 24)
+    }
+
+    func testRestoredOutOfRangeIntervalsAreBoundedWithoutIntegerOverflow() {
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(1), 1)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(24), 24)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(168), 168)
+        XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(Int.max), 168)
+    }
+}

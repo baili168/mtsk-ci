@@ -1627,7 +1627,7 @@ final class MeViewModel: ObservableObject {
         guard enabled, configuration.isUsable, !isSyncingBackup else { return true }
         do { try await PremiumBackupAccess.requireExport(using: premiumGate) }
         catch { actionMessage = String(localized: "WebDAV 自动备份未执行：\(error.localizedDescription)"); return true }
-        let interval = TimeInterval(max(intervalHours, 1) * 3600)
+        let interval = TimeInterval(WebDAVAutoSyncPolicy.normalizedIntervalHours(intervalHours)) * 3600
         let lastTimestamp = userDefaults.double(forKey: "webdav.lastAutoSyncAt")
         if lastTimestamp > 0, Date().timeIntervalSince1970 - lastTimestamp < interval {
             return true

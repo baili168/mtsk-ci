@@ -680,7 +680,7 @@ struct CloudBackupPage: View {
     @AppStorage("webdav.endpoint") private var webDAVEndpoint = ""
     @AppStorage("webdav.username") private var webDAVUsername = ""
     @AppStorage("webdav.autoSync") private var webDAVAutoSync = false
-    @AppStorage("webdav.autoSyncIntervalHours") private var webDAVAutoSyncIntervalHours = 24
+    @AppStorage(WebDAVAutoSyncPolicy.intervalKey) private var webDAVAutoSyncIntervalHours = WebDAVAutoSyncPolicy.defaultIntervalHours
     @AppStorage("bookshelf.batchExportFormat") private var batchExportFormatRaw = ReaderExportFormat.txt.rawValue
     @AppStorage("webdav.restoreStrategy") private var webDAVRestoreStrategyRaw = BackupRestoreMergeStrategy.keepNewer.rawValue
     @State private var webDAVPassword = ""
