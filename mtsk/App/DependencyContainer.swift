@@ -629,14 +629,15 @@ final class DependencyContainer: ObservableObject {
         self.cacheRepository = SQLiteCacheRepository(database: database, fileStore: contentFileStore)
         #if SELF_SIGNED_FULL_ACCESS
         let progressChanged = onReadingDataChange
-        self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged)
+        self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged,
+                                                            didRemove: progressChanged)
         #else
         let progressChanged: @MainActor @Sendable () -> Void = {
             onReadingDataChange?()
             readingWidgets?.refresh()
         }
         self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged,
-            didRemove: { readingWidgets?.refresh() })
+                                                            didRemove: progressChanged)
         #endif
         self.readAloudProgressRepository = SQLiteReadAloudProgressRepository(database: database)
         self.comicManifestRepository = SQLiteComicManifestRepository(database: database)
@@ -645,7 +646,7 @@ final class DependencyContainer: ObservableObject {
         self.bookmarkRepository = SQLiteBookmarkRepository(database: database)
         self.bookAnnotationRepository = SQLiteBookAnnotationRepository(database: database, didSave: onReadingDataChange)
         self.readingStatsRepository = SQLiteReadingStatsRepository(database: database)
-        self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(database: database)
+        self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(database: database, didChange: progressChanged)
         self.sourceSwitchMigrationRepository = SQLiteSourceSwitchMigrationRepository(database: database)
         self.validator = SourceValidator(environment: environment)
         self.normalizer = SourceNormalizer()

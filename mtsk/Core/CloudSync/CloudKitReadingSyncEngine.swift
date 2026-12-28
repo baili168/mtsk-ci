@@ -214,6 +214,12 @@ final class CloudKitReadingSyncEngine: ObservableObject {
                     try await store.acknowledge(try result.get().record, account: account, applyingRemote: true)
                     applied = true
                 }
+                for deletion in page.deletions {
+                    try validate(account)
+                    guard [CloudSyncRecordType.readingProgress, CloudSyncRecordType.bookAnnotation].contains(deletion.recordType) else { continue }
+                    try await store.acknowledgeRemoteDeletion(deletion.recordID, account: account)
+                    applied = true
+                }
                 try validate(account)
                 let data = try NSKeyedArchiver.archivedData(withRootObject: page.changeToken, requiringSecureCoding: true)
                 defaults.set(data, forKey: key)
@@ -232,6 +238,22 @@ final class CloudKitReadingSyncEngine: ObservableObject {
         }
         while true {
             try validate(account)
+            let deletions = try await store.pendingDeletions(account: account)
+            if !deletions.isEmpty {
+                try validate(account)
+                let result = try await cloud.modifyRecords(saving: [], deleting: deletions,
+                                                           savePolicy: .ifServerRecordUnchanged, atomically: false)
+                for recordID in deletions {
+                    try validate(account)
+                    guard let itemResult = result.deleteResults[recordID] else {
+                        throw ReaderError.storageFailure(String(localized: "iCloud 未确认阅读记录删除。"))
+                    }
+                    do { try itemResult.get() }
+                    catch let error as CKError where error.code == .unknownItem { /* already absent */ }
+                    try await store.acknowledgeLocalDeletion(recordID, account: account)
+                }
+                continue
+            }
             let pending = try await store.pending(account: account)
             guard !pending.isEmpty else { return }
             try validate(account)

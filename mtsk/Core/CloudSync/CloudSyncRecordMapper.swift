@@ -6,9 +6,9 @@
 //  CKRecord/CKRecordZone.ID 在本地构造不触发任何网络请求，所以这里的编解码可以
 //  完全离线单测——只有真正的 save/fetch（在 CloudKitReadingSyncEngine 里）才会联网。
 //
-//  本 PR 的同步范围是「创建与更新」：本地删除一条划线/一条阅读进度不会在云端跟着删除，
-//  下次拉取时旧记录可能复活。这是已知的范围缩减（删除墓碑同步会把这个 PR 的体量再翻一倍），
-//  留给后续 PR 单独处理；已在上层接入时的提交说明里注明。
+//  Record payload mapping remains pure/offline. Deletion identity and retry
+//  state live in SQLiteReadingSyncStore so large hashed CloudKit record names
+//  can be reversed safely without encoding a second set of payload fields.
 //
 
 import CloudKit

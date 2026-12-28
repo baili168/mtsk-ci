@@ -166,3 +166,176 @@ final class CloudSyncRecordMapperTests: XCTestCase {
         XCTAssertNil(CloudSyncRecordMapper.progressEntry(from: malformed))
     }
 }
+
+@MainActor
+final class CloudReadingDeletionOutboxTests: XCTestCase {
+    private func fixture() throws -> (Database, SQLiteProgressRepository, SQLiteBookAnnotationRepository, SQLiteReadingSyncStore) {
+        let name = "cloud-delete-\(UUID().uuidString).sqlite"
+        let database = Database(filename: name)
+        addTeardownBlock {
+            guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(at: root.appendingPathComponent("mtsk", isDirectory: true).appendingPathComponent(name + suffix))
+            }
+        }
+        return (database, SQLiteProgressRepository(database: database),
+                SQLiteBookAnnotationRepository(database: database), SQLiteReadingSyncStore(database: database))
+    }
+
+    private func progress(_ id: String, updatedAt: Date) -> ReadingProgressEntry {
+        ReadingProgressEntry(bookID: id, bookTitle: "云同步", author: "", coverURL: "", coverLocalPath: "",
+            chapterURL: "chapter", chapterTitle: "第一章", offset: 3, createdAt: .distantPast,
+            updatedAt: updatedAt, isInBookshelf: true)
+    }
+
+    private func annotation(_ id: String, bookID: String, updatedAt: Date) -> BookAnnotationEntry {
+        BookAnnotationEntry(id: id, bookID: bookID, sourceID: "source", chapterID: "chapter",
+            chapterURL: "chapter", chapterTitle: "第一章", chapterIndex: 0, utf16Location: 0,
+            utf16Length: 1, quoteText: "句", prefixContext: "", suffixContext: "", style: .highlight,
+            color: .amber, noteText: nil, createdAt: .distantPast, updatedAt: updatedAt)
+    }
+
+    func testLocalDeletionOfProgressAndNotesQueuesExactCloudRecordsUntilAcknowledged() async throws {
+        let (database, progress, annotations, store) = try fixture()
+        try await store.prepare()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let row = progress(String(repeating: "书", count: 200), updatedAt: now)
+        try await progress.save(row)
+        let note = annotation(String(repeating: "笔", count: 200), bookID: row.bookID, updatedAt: now)
+        try await annotations.save(note)
+        let progressRecord = CloudSyncRecordMapper.record(from: row)
+        let noteRecord = CloudSyncRecordMapper.record(from: note)
+        XCTAssertTrue(progressRecord.recordID.recordName.hasPrefix("progress-sha256-"))
+        XCTAssertTrue(noteRecord.recordID.recordName.hasPrefix("annotation-sha256-"))
+        let account = "account-A"
+        try await store.acknowledge(progressRecord, account: account, applyingRemote: false)
+        try await store.acknowledge(noteRecord, account: account, applyingRemote: false)
+
+        try await progress.remove(bookID: row.bookID)
+        try await annotations.remove(id: note.id)
+        let pending = try await store.pendingDeletions(account: account)
+        XCTAssertEqual(Set(pending), Set([progressRecord.recordID, noteRecord.recordID]))
+        let otherAccount = try await store.pendingDeletions(account: "account-B")
+        XCTAssertTrue(otherAccount.isEmpty)
+        for recordID in pending { try await store.acknowledgeLocalDeletion(recordID, account: account) }
+        for recordID in pending { try await store.acknowledgeLocalDeletion(recordID, account: account) }
+        let remaining = try await store.pendingDeletions(account: account)
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testDeleteWhileInitialUploadIsInFlightQueuesDeletionAfterLateUploadAck() async throws {
+        let (_, progress, _, store) = try fixture()
+        try await store.prepare()
+        let account = "account-A"
+        let row = progress("book::race", updatedAt: Date(timeIntervalSince1970: 30))
+        try await progress.save(row)
+        let snapshot = CloudSyncRecordMapper.record(from: row)
+        // The network request has already captured snapshot, but the user deletes locally first.
+        try await progress.remove(bookID: row.bookID)
+        try await store.acknowledge(snapshot, account: account, applyingRemote: false)
+        let outbox = try await store.pendingDeletions(account: account)
+        XCTAssertEqual(outbox, [snapshot.recordID])
+    }
+
+    func testLocalDeleteWinsOverModificationFetchedBeforeItsZoneTokenAdvance() async throws {
+        let (_, progress, _, store) = try fixture()
+        try await store.prepare()
+        let account = "account-A"
+        let row = progress("book::zone-race", updatedAt: Date(timeIntervalSince1970: 40))
+        try await progress.save(row)
+        let snapshot = CloudSyncRecordMapper.record(from: row)
+        try await store.acknowledge(snapshot, account: account, applyingRemote: false)
+        try await progress.remove(bookID: row.bookID)
+        // CloudKit returns this modification from the same page as the delete
+        // race; the durable local deletion is still the newer user intent.
+        try await store.acknowledge(snapshot, account: account, applyingRemote: true)
+        let local = try await progress.fetch(bookID: row.bookID)
+        let deletions = try await store.pendingDeletions(account: account)
+        XCTAssertNil(local)
+        XCTAssertEqual(deletions, [snapshot.recordID])
+    }
+
+    func testRemoteDeletionRemovesOnlyAcknowledgedVersionAndRequeuesNewerLocalEdit() async throws {
+        let (_, progress, _, store) = try fixture()
+        try await store.prepare()
+        let account = "account-A"
+        let id = "book::remote"
+        let old = progress(id, updatedAt: Date(timeIntervalSince1970: 10))
+        try await progress.save(old)
+        let record = CloudSyncRecordMapper.record(from: old)
+        try await store.acknowledge(record, account: account, applyingRemote: false)
+        try await store.acknowledgeRemoteDeletion(record.recordID, account: account)
+        let removed = try await progress.fetch(bookID: id)
+        XCTAssertNil(removed)
+        let emptyPending = try await store.pending(account: account)
+        XCTAssertTrue(emptyPending.isEmpty)
+
+        let newer = progress(id, updatedAt: Date(timeIntervalSince1970: 11))
+        try await progress.save(newer)
+        try await store.acknowledge(record, account: account, applyingRemote: false)
+        let latest = progress(id, updatedAt: Date(timeIntervalSince1970: 12))
+        try await progress.save(latest)
+        try await store.acknowledgeRemoteDeletion(record.recordID, account: account)
+        let kept = try await progress.fetch(bookID: id)
+        XCTAssertEqual(kept?.updatedAt, Date(timeIntervalSince1970: 12))
+        let pending = try await store.pending(account: account)
+        XCTAssertEqual(pending.map(\.recordID), [record.recordID])
+    }
+
+    func testRemoteApplyingAndZoneResetDoNotEchoOldDeletionOutbox() async throws {
+        let (_, progress, _, store) = try fixture()
+        try await store.prepare()
+        let account = "account-A"
+        let row = progress("hashed::书", updatedAt: Date(timeIntervalSince1970: 20))
+        try await progress.save(row)
+        let record = CloudSyncRecordMapper.record(from: row)
+        try await store.acknowledge(record, account: account, applyingRemote: false)
+        try await store.acknowledgeRemoteDeletion(record.recordID, account: account)
+        try await store.acknowledge(record, account: account, applyingRemote: true)
+        let restored = try await progress.fetch(bookID: row.bookID)
+        XCTAssertNotNil(restored)
+        let deletions = try await store.pendingDeletions(account: account)
+        XCTAssertTrue(deletions.isEmpty)
+        try await store.resetVersions(account: account)
+        let pending = try await store.pending(account: account)
+        XCTAssertFalse(pending.isEmpty)
+    }
+
+    func testPrepareBackfillsRecordIdentityForExistingCloudVersionRows() async throws {
+        let (database, progress, _, store) = try fixture()
+        let key = String(repeating: "旧", count: 180)
+        let item = progress(key, updatedAt: Date(timeIntervalSince1970: 50))
+        try await progress.save(item)
+        try await database.execute("""
+            CREATE TABLE cloud_reading_versions (
+                account TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, updated_at REAL NOT NULL,
+                PRIMARY KEY(account, kind, item_id)
+            );
+            """)
+        try await database.execute("INSERT INTO cloud_reading_versions VALUES (?, ?, ?, ?);",
+                                   bindings: [.text("old-account"), .text(CloudSyncRecordType.readingProgress),
+                                              .text(key), .double(item.updatedAt.timeIntervalSince1970)])
+        try await store.prepare()
+        try await progress.remove(bookID: key)
+        let pending = try await store.pendingDeletions(account: "old-account")
+        XCTAssertEqual(pending, [CloudSyncRecordMapper.progressRecordID(bookID: key)])
+    }
+
+    func testFirstAtomicPreparationQueuesAlreadyMissingPreviouslySyncedRows() async throws {
+        let (database, _, _, store) = try fixture()
+        let key = String(repeating: "旧", count: 180)
+        let recordID = CloudSyncRecordMapper.annotationRecordID(id: key)
+        try await database.execute("""
+            CREATE TABLE cloud_reading_versions (
+                account TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, updated_at REAL NOT NULL,
+                PRIMARY KEY(account, kind, item_id)
+            );
+            """)
+        try await database.execute("INSERT INTO cloud_reading_versions VALUES (?, ?, ?, ?);",
+                                   bindings: [.text("old-account"), .text(CloudSyncRecordType.bookAnnotation),
+                                              .text(key), .double(70)])
+        try await store.prepare()
+        let outbox = try await store.pendingDeletions(account: "old-account")
+        XCTAssertEqual(outbox, [recordID], "Backfill must detect rows deleted before the trigger was installed")
+    }
+}

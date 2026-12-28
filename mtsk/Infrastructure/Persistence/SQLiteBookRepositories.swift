@@ -147,9 +147,11 @@ actor SQLiteBookExtraRepository: BookExtraRepositoryProtocol {
 
 actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
     private let database: Database
+    private let didChange: (@MainActor @Sendable () -> Void)?
 
-    init(database: Database) {
+    init(database: Database, didChange: (@MainActor @Sendable () -> Void)? = nil) {
         self.database = database
+        self.didChange = didChange
     }
 
     private static func readingDataDeletion(bookID: String) -> [SQLiteStatement] {
@@ -177,6 +179,7 @@ actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
     func removeLocalReadingData(bookID: String) async throws {
         guard LocalBookReadAloudSource.isLocalBookID(bookID) else { throw ReaderError.invalidRequestInfo }
         try await database.executeTransaction(Self.readingDataDeletion(bookID: bookID))
+        await didChange?()
     }
 
     func remove(bookID: String) async throws {
@@ -203,6 +206,7 @@ actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
                 bindings: [.text(bookID), .text(bookID)]
             )
         ])
+        await didChange?()
     }
 }
 
@@ -464,6 +468,7 @@ actor SQLiteBookAnnotationRepository: BookAnnotationRepositoryProtocol {
             "DELETE FROM book_annotations WHERE id = ?;",
             bindings: [.text(id)]
         )
+        await didSave?()
     }
 
     func removeBook(bookID: String) async throws {
@@ -471,6 +476,7 @@ actor SQLiteBookAnnotationRepository: BookAnnotationRepositoryProtocol {
             "DELETE FROM book_annotations WHERE book_id = ?;",
             bindings: [.text(bookID)]
         )
+        await didSave?()
     }
 
     nonisolated static func makeEntry(from row: [String: SQLiteValue]) -> BookAnnotationEntry {
