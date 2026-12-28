@@ -338,4 +338,16 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
         let outbox = try await store.pendingDeletions(account: "old-account")
         XCTAssertEqual(outbox, [recordID], "Backfill must detect rows deleted before the trigger was installed")
     }
+
+    func testFirstSyncMapsExistingLongLocalRowsBeforeDeleteOnlyRemoteChanges() async throws {
+        let (_, progress, _, store) = try fixture()
+        let account = "fresh-account"
+        let key = String(repeating: "初", count: 180)
+        try await progress.save(entry(key, updatedAt: Date(timeIntervalSince1970: 80)))
+        // This client has never uploaded or acknowledged this record.
+        try await store.prepare(account: account)
+        try await progress.remove(bookID: key)
+        let outbox = try await store.pendingDeletions(account: account)
+        XCTAssertEqual(outbox, [CloudSyncRecordMapper.progressRecordID(bookID: key)])
+    }
 }

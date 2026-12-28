@@ -5,7 +5,7 @@ import Foundation
 struct SQLiteReadingSyncStore: Sendable {
     let database: Database
 
-    func prepare() async throws {
+    func prepare(account: String? = nil) async throws {
         // Tables, mapping backfill and triggers become visible atomically. A
         // local deletion cannot slip through the first enable/relaunch window.
         try await database.withTransaction { db in
@@ -62,6 +62,35 @@ struct SQLiteReadingSyncStore: Sendable {
                              (SELECT 1 FROM book_annotations a WHERE a.id=m.item_id));
                     """)
                 try db.execute("UPDATE cloud_reading_sync_state SET record_mapping_version=1 WHERE id=1;")
+            }
+            if let account {
+                // A fresh device has no acknowledged-version rows to backfill.
+                // Map its live items before fetching cloud deletions so a
+                // delete-only zone page can identify a long hashed key.
+                let sources: [(table: String, kind: String, recordName: (String) -> String)] = [
+                    ("reading_progress", CloudSyncRecordType.readingProgress,
+                     { CloudSyncRecordMapper.progressRecordID(bookID: $0).recordName }),
+                    ("book_annotations", CloudSyncRecordType.bookAnnotation,
+                     { CloudSyncRecordMapper.annotationRecordID(id: $0).recordName })
+                ]
+                for source in sources {
+                    let rows = try db.query("""
+                        SELECT p.id FROM \(source.table) p
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM cloud_reading_record_ids m
+                            WHERE m.account=? AND m.kind=? AND m.item_id=p.id
+                        );
+                        """, bindings: [.text(account), .text(source.kind)])
+                    for row in rows {
+                        let itemID = row.string("id")
+                        try db.execute("""
+                            INSERT INTO cloud_reading_record_ids(account, kind, item_id, record_name)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(account, kind, item_id) DO NOTHING;
+                            """, bindings: [.text(account), .text(source.kind), .text(itemID),
+                                             .text(source.recordName(itemID))])
+                    }
+                }
             }
             try db.execute("""
                 CREATE TRIGGER IF NOT EXISTS cloud_reading_progress_deleted

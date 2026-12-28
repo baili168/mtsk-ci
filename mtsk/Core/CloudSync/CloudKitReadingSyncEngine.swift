@@ -125,7 +125,7 @@ final class CloudKitReadingSyncEngine: ObservableObject {
                     return
                 }
                 defaults.set(account, forKey: Self.accountKey)
-                try await store.prepare()
+                try await store.prepare(account: account)
                 repeat {
                     requestedAgain = false
                     try await prepareZone(for: account, store: store)
