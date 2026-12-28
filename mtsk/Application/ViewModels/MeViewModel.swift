@@ -980,6 +980,7 @@ final class MeViewModel: ObservableObject {
     /// in diagnostic exports when present.
     private let appLogger: AppLogger?
     private let bookDataStore: BackupBookDataStore?
+    private let localBookLibrary: LocalBookLibrary?
     private let imageCaches: ImageCacheMaintenance?
     private let speechCache: TTSAudioCache
     private let premiumGate: PremiumGate?
@@ -1005,7 +1006,8 @@ final class MeViewModel: ObservableObject {
         imageCaches: ImageCacheMaintenance? = nil,
         premiumGate: PremiumGate? = nil,
         speechCache: TTSAudioCache = .shared,
-        skinStore: AppSkinStore? = nil
+        skinStore: AppSkinStore? = nil,
+        localBookLibrary: LocalBookLibrary? = nil
     ) {
         self.sourceRepository = sourceRepository
         self.backupOperationCoordinator = BackupOperationCoordinator.shared(for: sourceRepository)
@@ -1020,6 +1022,7 @@ final class MeViewModel: ObservableObject {
         self.userDefaults = userDefaults
         self.appLogger = appLogger
         self.bookDataStore = bookDataStore
+        self.localBookLibrary = localBookLibrary
         self.imageCaches = imageCaches
         self.premiumGate = premiumGate
         self.speechCache = speechCache
@@ -1415,7 +1418,8 @@ final class MeViewModel: ObservableObject {
         defer { endBackupOperation(token) }
 
         do {
-            let artifact = try await exportBackupData(operationClaim: token)
+            let localBooks = try await localBookLibrary?.snapshotForBackup() ?? []
+            let artifact = try await exportBackupData(localBooks: localBooks, operationClaim: token)
             let result = try await WebDAVBackupClient().upload(
                 data: artifact.data,
                 suggestedFilename: artifact.suggestedFilename,
@@ -1450,7 +1454,16 @@ final class MeViewModel: ObservableObject {
         do {
             let sourceCount = try await sourceRepository.fetchSummaries().count
             let progressCount = try await progressRepository.count()
-            return sourceCount == 0 && progressCount == 0
+            guard sourceCount == 0, progressCount == 0 else { return false }
+            if let localBookLibrary {
+                let localBooks = try await localBookLibrary.snapshotForBackup()
+                if !localBooks.isEmpty { return false }
+            }
+            if let bookDataStore {
+                let retainedData = try await bookDataStore.exportAllRetainedData(limit: 1)
+                if !retainedData.isEmpty { return false }
+            }
+            return true
         } catch {
             // 读不出本地数据时同样不该自动覆盖云端。
             return true
@@ -1616,7 +1629,10 @@ final class MeViewModel: ObservableObject {
 
         do {
             let data = try await WebDAVBackupClient().download(file: file, configuration: configuration)
-            try await restoreBackupPackage(from: data, strategy: strategy, recordDecisions: webDAVRestoreDecisions)
+            let package = try Self.decodeValidatedBackupPackage(from: data)
+            let localBooks = try await localBookLibrary?.snapshotForBackup() ?? []
+            try await restoreICloudBackup(package: package, localBooks: localBooks, strategy: strategy,
+                                          recordDecisions: webDAVRestoreDecisions, operationClaim: token)
             recordWebDAVHistory(operation: .restore, success: true, message: String(localized: "已恢复 \(file.name)，策略：\(strategy.title)"), fileName: file.name)
             logBackup("backup restore ok: file=\(file.name) size=\(data.count)")
         } catch {
@@ -1751,7 +1767,9 @@ final class MeViewModel: ObservableObject {
                     throw ReaderError.storageFailure(String(localized: "所选文件不是“\(expectedCategory.title)”分类备份。"))
                 }
             }
-            try await restoreValidatedBackupPackage(package, strategy: .keepNewer)
+            let localBooks = try await localBookLibrary?.snapshotForBackup() ?? []
+            try await restoreICloudBackup(package: package, localBooks: localBooks, strategy: .keepNewer,
+                                          operationClaim: token)
         } catch {
             actionMessage = String(localized: "恢复失败：\(error.localizedDescription)")
         }
@@ -1993,17 +2011,6 @@ final class MeViewModel: ObservableObject {
         }
         actionMessage = restored + skipped + String(localized: "。", comment: "Sentence terminator")
         return package
-    }
-
-    private func restoreBackupPackage(
-        from data: Data,
-        strategy: BackupRestoreMergeStrategy,
-        recordDecisions: [String: WebDAVRestoreRecordDecision] = [:]
-    ) async throws {
-        // Validate the complete untrusted package before the first repository mutation.
-        // This prevents a malformed later record from leaving a partially restored database.
-        let package = try Self.decodeValidatedBackupPackage(from: data)
-        try await restoreValidatedBackupPackage(package, strategy: strategy, recordDecisions: recordDecisions)
     }
 
     @discardableResult

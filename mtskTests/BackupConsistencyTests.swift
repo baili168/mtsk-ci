@@ -223,6 +223,34 @@ struct BackupConsistencyTests {
         }
     }
 
+    @Test func fullBackupKeepsLocalTextAnchorsInTheDedicatedRestoreSection() async throws {
+        try await withFixture { db, model, _ in
+            let book = LocalBook(id: String(repeating: "c", count: 64), title: "本地 TXT", author: "",
+                format: .txt, chapters: [], navigation: [], coverPath: nil, importedAt: Date(timeIntervalSince1970: 5))
+            let bookID = LocalBookReadAloudSource.bookID(for: book)
+            let annotation = BookAnnotationEntry(bookID: bookID, chapterURL: "file://chapter/1",
+                chapterTitle: "第一章", utf16Location: 8, utf16Length: 2, quoteText: "本地锚点")
+            let repository = SQLiteBookAnnotationRepository(database: db)
+            try await repository.save(annotation)
+
+            let excluded = try await model.exportBackupData(localBooks: [])
+            let excludedPackage = try model.decodeValidatedICloudBackup(from: excluded.data)
+            #expect(excludedPackage.localBookAnnotations == nil,
+                    "Disabling local book archives must also exclude private TXT note anchors")
+            let artifact = try await model.exportBackupData(localBooks: [book])
+            let package = try model.decodeValidatedICloudBackup(from: artifact.data)
+            let localNoteIDs = package.localBookAnnotations?.map(\.id) ?? []
+            let aggregateNoteIDs = package.bookData?.annotations.map(\.id) ?? []
+            #expect(localNoteIDs == [annotation.id])
+            #expect(!aggregateNoteIDs.contains(annotation.id),
+                    "A local TXT anchor must not fall into the online/general annotation restore path")
+            try await repository.remove(id: annotation.id)
+            try await model.restoreICloudBackup(package: package, localBooks: [book])
+            let restored = try await repository.fetch(bookID: bookID)
+            #expect(restored.map(\.id) == [annotation.id])
+        }
+    }
+
     @Test func restoreMergesGroupIDsAndKeepsLocalNamesAndOrdinaryPreferencesRestore() async throws {
         try await withFixture { _, model, defaults in
             let local = "[{\"id\":\"new-local\",\"name\":\"本机新分组\"},{\"id\":\"shared\",\"name\":\"本机名称\"}]"

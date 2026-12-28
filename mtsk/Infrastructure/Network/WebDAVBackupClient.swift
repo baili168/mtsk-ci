@@ -583,9 +583,19 @@ enum WebDAVCredentialStore {
     static func password(forEndpoint endpoint: String, username: String) -> String {
         let key = credentialKey(endpoint: endpoint, username: username)
         if let value = read(account: key) { return value }
+        // Preserve credentials saved by the previous separator-based format.
+        if let legacyKey = legacyCredentialKey(endpoint: endpoint, username: username),
+           let legacy = read(account: legacyKey) { return legacy }
         // Legacy entries were stored under the endpoint only; read them once so
-        // existing installs keep working until the next save migrates the key.
+        // existing unauthenticated installs keep working. There is no username
+        // metadata in that old item, so never hand it to a named account: doing
+        // so after switching usernames could reuse the previous account's password.
+        guard mayReadUnscopedLegacyPassword(username: username) else { return "" }
         return read(account: normalizedAccount(endpoint)) ?? ""
+    }
+
+    static func mayReadUnscopedLegacyPassword(username: String) -> Bool {
+        normalizedAccount(username).isEmpty
     }
 
     /// Successful auto-sync intervals are destination/account-specific. Do not
@@ -599,6 +609,10 @@ enum WebDAVCredentialStore {
     static func save(password: String, forEndpoint endpoint: String, username: String) {
         let key = credentialKey(endpoint: endpoint, username: username)
         write(password: password, account: key)
+        if let legacyKey = legacyCredentialKey(endpoint: endpoint, username: username),
+           legacyKey != normalizedAccount(endpoint) {
+            SecItemDelete(baseQuery(account: legacyKey) as CFDictionary)
+        }
         // The old endpoint-only entry can no longer be trusted once a scoped
         // value exists: remove it so another account never reads it.
         SecItemDelete(baseQuery(account: normalizedAccount(endpoint)) as CFDictionary)
@@ -615,6 +629,16 @@ enum WebDAVCredentialStore {
     private static func credentialKey(endpoint: String, username: String) -> String {
         let server = normalizedAccount(endpoint)
         let user = normalizedAccount(username)
+        // Length-prefix UTF-8 components instead of joining with a sentinel:
+        // both endpoint and username are user input and may contain that byte.
+        // `server␟user␟privileged` must not alias `server␟user` / `privileged`.
+        return "\(server.utf8.count):\(server)\(user.utf8.count):\(user)"
+    }
+
+    private static func legacyCredentialKey(endpoint: String, username: String) -> String? {
+        let server = normalizedAccount(endpoint)
+        let user = normalizedAccount(username)
+        guard !server.contains("\u{1f}"), !user.contains("\u{1f}") else { return nil }
         return user.isEmpty ? server : "\(server)\u{1f}\(user)"
     }
 

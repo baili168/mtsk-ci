@@ -128,7 +128,9 @@ final class ICloudBackupController: ObservableObject {
         guard !books.contains(where: { $0.pendingArchiveRestore == true }) else {
             throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先重试恢复后再备份。")
         }
-        let artifact = try await snapshotBuilder.build(localBooks: localBooks, forICloud: true,
+        // Keep local-book annotations inside the same user-selected scope as
+        // the archive itself; notes must not escape when originals are excluded.
+        let artifact = try await snapshotBuilder.build(localBooks: books, forICloud: true,
                                                        operationClaim: operationClaim)
         if automatic, artifact.isEmptyForAutomaticICloudBackup, books.isEmpty {
             message = "本机没有书源、书架和待备份的本地书籍，已跳过自动备份。"
