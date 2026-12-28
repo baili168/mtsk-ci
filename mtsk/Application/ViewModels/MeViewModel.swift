@@ -957,6 +957,8 @@ final class MeViewModel: ObservableObject {
     private let speechCache: TTSAudioCache
     private let premiumGate: PremiumGate?
     private let skinStore: AppSkinStore?
+    let backupOperationCoordinator: BackupOperationCoordinator
+    private var backupOperationToken: UUID?
     private var shouldCancelBookshelfBatchExport = false
     private var bookshelfExportBookTask: Task<ReaderExportDocument, Error>?
 
@@ -979,6 +981,7 @@ final class MeViewModel: ObservableObject {
         skinStore: AppSkinStore? = nil
     ) {
         self.sourceRepository = sourceRepository
+        self.backupOperationCoordinator = BackupOperationCoordinator.shared(for: sourceRepository)
         self.cacheRepository = cacheRepository
         self.progressRepository = progressRepository
         self.coverStore = coverStore
@@ -1102,13 +1105,10 @@ final class MeViewModel: ObservableObject {
         operationAlreadyClaimed: Bool = false
     ) async throws -> BackupExportArtifact {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
-        guard operationAlreadyClaimed || !isSyncingBackup else {
+        guard operationAlreadyClaimed || beginBackupOperation() else {
             throw ReaderError.storageFailure(String(localized: "备份任务正在处理中，请稍后再试。"))
         }
-        if !operationAlreadyClaimed {
-            isSyncingBackup = true
-        }
-        defer { if !operationAlreadyClaimed { isSyncingBackup = false } }
+        defer { if !operationAlreadyClaimed { endBackupOperation() } }
 
         let sources = category == nil || category == .sources ? try await sourceRepository.fetchAllForBackup() : []
         // 订阅只属于完整备份；分类备份保持原有内容边界。
@@ -1255,16 +1255,15 @@ final class MeViewModel: ObservableObject {
 
     func exportBookshelfArchiveData(format: ReaderExportFormat) async throws -> BackupExportArtifact {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
-        guard !isSyncingBackup else {
+        guard beginBackupOperation() else {
             throw ReaderError.storageFailure(String(localized: "导出任务正在处理中，请稍后再试。"))
         }
-        isSyncingBackup = true
         shouldCancelBookshelfBatchExport = false
         bookshelfBatchExportFailures = []
         defer {
             bookshelfExportBookTask?.cancel()
             bookshelfExportBookTask = nil
-            isSyncingBackup = false
+            endBackupOperation()
             shouldCancelBookshelfBatchExport = false
             bookshelfBatchExportProgress = .idle
         }
@@ -1358,9 +1357,8 @@ final class MeViewModel: ObservableObject {
 
     @discardableResult
     func uploadBackupToWebDAV(configuration: WebDAVBackupConfiguration) async -> Bool {
-        guard !isSyncingBackup else { return false }
-        isSyncingBackup = true
-        defer { isSyncingBackup = false }
+        guard beginBackupOperation() else { return false }
+        defer { endBackupOperation() }
 
         do {
             let artifact = try await exportBackupData(operationAlreadyClaimed: true)
@@ -1559,9 +1557,8 @@ final class MeViewModel: ObservableObject {
         configuration: WebDAVBackupConfiguration,
         strategy: BackupRestoreMergeStrategy = .keepNewer
     ) async {
-        guard !isSyncingBackup else { return }
-        isSyncingBackup = true
-        defer { isSyncingBackup = false }
+        guard beginBackupOperation() else { return }
+        defer { endBackupOperation() }
 
         do {
             let data = try await WebDAVBackupClient().download(file: file, configuration: configuration)
@@ -1584,9 +1581,8 @@ final class MeViewModel: ObservableObject {
     }
 
     func deleteWebDAVBackup(_ file: WebDAVBackupRemoteFile, configuration: WebDAVBackupConfiguration) async {
-        guard !isSyncingBackup else { return }
-        isSyncingBackup = true
-        defer { isSyncingBackup = false }
+        guard beginBackupOperation() else { return }
+        defer { endBackupOperation() }
 
         do {
             try await WebDAVBackupClient().delete(file: file, configuration: configuration)
@@ -1629,7 +1625,13 @@ final class MeViewModel: ObservableObject {
         enabled: Bool,
         intervalHours: Int
     ) async -> Bool {
-        guard enabled, configuration.isUsable, !isSyncingBackup else { return true }
+        guard enabled else { return true }
+        // Disabled is an intentional skip. Broken configuration and contention
+        // are not success: ask BGTaskScheduler to retry instead of advancing
+        // the auto-sync interval as if a snapshot were uploaded.
+        guard !BackgroundBackupTaskPolicy.shouldRetryWebDAV(automaticEnabled: true,
+                                                            configurationIsUsable: configuration.isUsable,
+                                                            busy: isSyncingBackup) else { return false }
         do { try await PremiumBackupAccess.requireExport(using: premiumGate) }
         catch { actionMessage = String(localized: "WebDAV 自动备份未执行：\(error.localizedDescription)"); return true }
         let interval = TimeInterval(WebDAVAutoSyncPolicy.normalizedIntervalHours(intervalHours)) * 3600
@@ -1657,10 +1659,10 @@ final class MeViewModel: ObservableObject {
 
     func restoreICloudBackup(package: BackupPackage, localBooks: [LocalBook] = [],
                              strategy: BackupRestoreMergeStrategy = .keepNewer,
-                             recordDecisions: [String: WebDAVRestoreRecordDecision] = [:]) async throws {
-        guard !isSyncingBackup else { throw ICloudBackupError.busy }
-        isSyncingBackup = true
-        defer { isSyncingBackup = false }
+                             recordDecisions: [String: WebDAVRestoreRecordDecision] = [:],
+                             operationAlreadyClaimed: Bool = false) async throws {
+        guard operationAlreadyClaimed || beginBackupOperation() else { throw ICloudBackupError.busy }
+        defer { if !operationAlreadyClaimed { endBackupOperation() } }
         let package = try await restoreValidatedBackupPackage(package, strategy: strategy, recordDecisions: recordDecisions)
         // Notes have their own modification dates. A newer reading position must not suppress them.
         if let bookDataStore {
@@ -1676,9 +1678,8 @@ final class MeViewModel: ObservableObject {
     }
 
     func restoreBackup(from data: Data, expectedCategory: BackupContentCategory? = nil) async {
-        guard !isSyncingBackup else { return }
-        isSyncingBackup = true
-        defer { isSyncingBackup = false }
+        guard beginBackupOperation() else { return }
+        defer { endBackupOperation() }
 
         do {
             let package = try Self.decodeValidatedBackupPackage(from: data)
@@ -1695,6 +1696,20 @@ final class MeViewModel: ObservableObject {
 
     func dismissMessage() {
         actionMessage = nil
+    }
+
+    private func beginBackupOperation() -> Bool {
+        guard !isSyncingBackup, let token = backupOperationCoordinator.acquire() else { return false }
+        backupOperationToken = token
+        isSyncingBackup = true
+        return true
+    }
+
+    private func endBackupOperation() {
+        guard let token = backupOperationToken else { return }
+        backupOperationToken = nil
+        isSyncingBackup = false
+        backupOperationCoordinator.release(token)
     }
 
     private func makeRestorePreview(file: WebDAVBackupRemoteFile, data: Data) async throws -> WebDAVRestorePreview {

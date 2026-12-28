@@ -39,6 +39,7 @@ final class LocalBackupController: ObservableObject {
 
     private let library: LocalBookLibrary
     private let makeViewModel: () -> MeViewModel
+    private let backupOperationCoordinator: BackupOperationCoordinator
     private lazy var snapshotBuilder = BackupSnapshotBuilder(makeViewModel: makeViewModel)
     let directory: URL
     private let defaults: UserDefaults
@@ -58,6 +59,7 @@ final class LocalBackupController: ObservableObject {
          annotationRepository: SQLiteBookAnnotationRepository? = nil) {
         self.library = library
         self.makeViewModel = makeViewModel
+        self.backupOperationCoordinator = makeViewModel().backupOperationCoordinator
         self.directory = directory
         self.defaults = defaults
         self.annotationRepository = annotationRepository
@@ -65,15 +67,16 @@ final class LocalBackupController: ObservableObject {
 
     @discardableResult
     func create(includeBooks: Bool) async throws -> LocalBackupRecord {
-        try begin()
-        defer { isWorking = false }
+        let token = try begin()
+        defer { end(token) }
         do {
             let books = try await library.snapshotForBackup()
             let included = includeBooks ? books : []
             guard !included.contains(where: { $0.pendingArchiveRestore == true }) else {
                 throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先完成恢复后再备份。")
             }
-            let artifact = try await snapshotBuilder.build(localBooks: books, forICloud: true)
+            let artifact = try await snapshotBuilder.build(localBooks: books, forICloud: true,
+                                                           operationAlreadyClaimed: true)
             let root = library.rootURL
             let directory = directory
             let record = try await run {
@@ -109,16 +112,16 @@ final class LocalBackupController: ObservableObject {
     }
 
     func refresh() async throws {
-        try begin()
-        defer { isWorking = false }
+        let token = try begin()
+        defer { end(token) }
         let directory = directory
         do { records = try await run { try Self.loadSnapshots(directory) } }
         catch { message = error.localizedDescription; throw error }
     }
 
     func delete(_ record: LocalBackupRecord) async throws {
-        try begin()
-        defer { isWorking = false }
+        let token = try begin()
+        defer { end(token) }
         let directory = directory
         guard records.contains(record) else { throw ICloudBackupError.invalid }
         do {
@@ -136,8 +139,8 @@ final class LocalBackupController: ObservableObject {
 
     @discardableResult
     func prepareRestore(url: URL) async throws -> LocalBackupRestoreSummary {
-        try begin()
-        defer { isWorking = false }
+        let token = try begin()
+        defer { end(token) }
         clearPrepared()
         let ext = url.pathExtension.lowercased()
         guard url.isFileURL, ext == LocalBackupArchive.fileExtension || ext == "mtskbackup" else {
@@ -201,8 +204,8 @@ final class LocalBackupController: ObservableObject {
     }
 
     func confirmRestore() async throws {
-        try begin()
-        defer { isWorking = false }
+        let token = try begin()
+        defer { end(token) }
         guard let prepared else { throw LocalBookArchiveError.invalid("请先选择并校验备份。") }
         do {
             let package = prepared.package
@@ -223,7 +226,8 @@ final class LocalBackupController: ObservableObject {
                 localBookAnnotations: annotations.entries.isEmpty ? nil : annotations.entries,
                 subscriptions: data.subscriptions)
             let model = makeViewModel()
-            try await model.restoreICloudBackup(package: remapped, localBooks: localBooks)
+            try await model.restoreICloudBackup(package: remapped, localBooks: localBooks,
+                                                operationAlreadyClaimed: true)
             if let annotationRepository {
                 for (original, corrected) in zip(data.localBookAnnotations ?? [], annotations.entries) where original != corrected {
                     _ = try await annotationRepository.repairRestoredTXTAnchor(original: original, corrected: corrected)
@@ -253,9 +257,17 @@ final class LocalBackupController: ObservableObject {
         clearPrepared()
     }
 
-    private func begin() throws {
-        guard !isWorking, !library.isImporting else { throw ICloudBackupError.busy }
+    private func begin() throws -> UUID {
+        guard !isWorking, !library.isImporting, let token = backupOperationCoordinator.acquire() else {
+            throw ICloudBackupError.busy
+        }
         isWorking = true
+        return token
+    }
+
+    private func end(_ token: UUID) {
+        isWorking = false
+        backupOperationCoordinator.release(token)
     }
 
     private func clearPrepared() {

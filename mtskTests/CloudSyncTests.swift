@@ -369,6 +369,20 @@ final class CloudReadingDeletionOutboxTests: XCTestCase {
 }
 
 final class WebDAVAutoSyncPolicyTests: XCTestCase {
+    func testSkippedBackupAndTransientContentionHaveDifferentRetrySemantics() {
+        XCTAssertFalse(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: false, busy: true))
+        XCTAssertTrue(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: true, busy: true))
+        XCTAssertFalse(BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: true, busy: false))
+        XCTAssertFalse(BackgroundBackupTaskPolicy.shouldRetryWebDAV(automaticEnabled: false,
+                                                                     configurationIsUsable: false, busy: true))
+        XCTAssertTrue(BackgroundBackupTaskPolicy.shouldRetryWebDAV(automaticEnabled: true,
+                                                                    configurationIsUsable: false, busy: false))
+        XCTAssertTrue(BackgroundBackupTaskPolicy.shouldRetryWebDAV(automaticEnabled: true,
+                                                                    configurationIsUsable: true, busy: true))
+        XCTAssertFalse(BackgroundBackupTaskPolicy.shouldRetryWebDAV(automaticEnabled: true,
+                                                                     configurationIsUsable: true, busy: false))
+    }
+
     func testUnspecifiedOrInvalidIntervalUsesTheShownTwentyFourHourDefault() {
         let suite = "webdav-policy-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -388,5 +402,33 @@ final class WebDAVAutoSyncPolicyTests: XCTestCase {
         XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(24), 24)
         XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(168), 168)
         XCTAssertEqual(WebDAVAutoSyncPolicy.normalizedIntervalHours(Int.max), 168)
+    }
+}
+
+@MainActor
+final class BackupOperationCoordinatorTests: XCTestCase {
+    func testIndependentViewModelsAndControllersCannotRunConcurrentBackups() throws {
+        let names = ["backup-operation-\(UUID().uuidString).sqlite", "backup-operation-other-\(UUID().uuidString).sqlite"]
+        addTeardownBlock {
+            guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+            for name in names {
+                for suffix in ["", "-wal", "-shm"] {
+                    try? FileManager.default.removeItem(at: root.appendingPathComponent("mtsk", isDirectory: true).appendingPathComponent(name + suffix))
+                }
+            }
+        }
+        let database = Database(filename: names[0])
+        let sources = SQLiteSourceRepository(database: database)
+        let otherDatabase = Database(filename: names[1])
+        let firstViewModel = BackupOperationCoordinator.shared(for: sources)
+        let scheduledViewModel = BackupOperationCoordinator.shared(for: SQLiteSourceRepository(database: otherDatabase))
+        let first = try XCTUnwrap(firstViewModel.acquire())
+        XCTAssertNil(scheduledViewModel.acquire(), "A scheduler-created ViewModel shares the foreground backup lease")
+        firstViewModel.release(first)
+        let second = try XCTUnwrap(scheduledViewModel.acquire())
+        firstViewModel.release(first) // stale defer cannot unlock the second operation
+        XCTAssertFalse(firstViewModel.canAcquire)
+        scheduledViewModel.release(second)
+        XCTAssertTrue(firstViewModel.canAcquire)
     }
 }

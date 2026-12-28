@@ -7,7 +7,9 @@ import Foundation
 struct BackupSnapshotBuilder {
     let makeViewModel: () -> MeViewModel
 
-    func build(localBooks: [LocalBook], forICloud: Bool = true) async throws -> BackupExportArtifact {
-        try await makeViewModel().exportBackupData(localBooks: localBooks, forICloud: forICloud)
+    func build(localBooks: [LocalBook], forICloud: Bool = true,
+               operationAlreadyClaimed: Bool = false) async throws -> BackupExportArtifact {
+        try await makeViewModel().exportBackupData(localBooks: localBooks, forICloud: forICloud,
+                                                   operationAlreadyClaimed: operationAlreadyClaimed)
     }
 }

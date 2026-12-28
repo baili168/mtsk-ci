@@ -21,6 +21,7 @@ final class ICloudBackupController: ObservableObject {
     private let gate: PremiumGate
     private let makeViewModel: () -> MeViewModel
     private lazy var snapshotBuilder = BackupSnapshotBuilder(makeViewModel: makeViewModel)
+    private let backupOperationCoordinator: BackupOperationCoordinator
     private let defaults: UserDefaults
 
     init(store: BackupDestinationStore? = nil, library: LocalBookLibrary, gate: PremiumGate,
@@ -34,6 +35,7 @@ final class ICloudBackupController: ObservableObject {
         self.gate = gate
         self.defaults = defaults
         self.makeViewModel = makeViewModel
+        self.backupOperationCoordinator = makeViewModel().backupOperationCoordinator
         defaults.register(defaults: [Self.includeBooksKey: true, Self.intervalKey: 24])
         gate.onChange { [weak self] in
             guard let self, !self.gate.allows(.iCloudBackup) else { return }
@@ -106,8 +108,12 @@ final class ICloudBackupController: ObservableObject {
         if automatic, !defaults.bool(forKey: Self.automaticKey) { return }
         guard let selected = store.accountID else { throw FolderBackupError.chooseFolder }
         #endif
+        guard let token = backupOperationCoordinator.acquire() else { throw ICloudBackupError.busy }
         isWorking = true
-        defer { isWorking = false }
+        defer {
+            isWorking = false
+            backupOperationCoordinator.release(token)
+        }
         try await gate.requireResolved(.iCloudBackup)
         try await store.connect()
         #if SELF_SIGNED_FULL_ACCESS
@@ -122,7 +128,8 @@ final class ICloudBackupController: ObservableObject {
         guard !books.contains(where: { $0.pendingArchiveRestore == true }) else {
             throw LocalBookArchiveError.invalid("本地书库仍有未完成的恢复，请先重试恢复后再备份。")
         }
-        let artifact = try await snapshotBuilder.build(localBooks: localBooks, forICloud: true)
+        let artifact = try await snapshotBuilder.build(localBooks: localBooks, forICloud: true,
+                                                       operationAlreadyClaimed: true)
         if automatic, artifact.isEmptyForAutomaticICloudBackup, books.isEmpty {
             message = "本机没有书源、书架和待备份的本地书籍，已跳过自动备份。"
             return
@@ -193,7 +200,11 @@ final class ICloudBackupController: ObservableObject {
     }
 
     func automaticBackupIfNeeded(now: Date = Date()) async -> Bool {
-        guard defaults.bool(forKey: Self.automaticKey), !isWorking else { return true }
+        guard defaults.bool(forKey: Self.automaticKey) else { return true }
+        // Let BGTaskScheduler retry a due operation skipped because a manual
+        // export/restore is still holding the controller's work slot.
+        guard !BackgroundBackupTaskPolicy.shouldRetryICloud(automaticEnabled: true,
+                                                            busy: isWorking || !backupOperationCoordinator.canAcquire) else { return false }
         #if SELF_SIGNED_FULL_ACCESS
         guard !store.isSearching, store.accountID != nil else { return true }
         #endif
@@ -215,9 +226,14 @@ final class ICloudBackupController: ObservableObject {
     }
 
     func restore(_ record: ICloudBackupRecord) async throws {
-        guard !isWorking, !library.isImporting else { throw ICloudBackupError.busy }
+        guard !isWorking, !library.isImporting, let token = backupOperationCoordinator.acquire() else {
+            throw ICloudBackupError.busy
+        }
         isWorking = true
-        defer { isWorking = false }
+        defer {
+            isWorking = false
+            backupOperationCoordinator.release(token)
+        }
         try await gate.requireResolved(.iCloudBackup)
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("icloud-restore-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
@@ -249,7 +265,8 @@ final class ICloudBackupController: ObservableObject {
         }
         do {
             let localBooks = try await library.snapshotForBackup()
-            try await viewModel.restoreICloudBackup(package: validatedPackage, localBooks: localBooks)
+            try await viewModel.restoreICloudBackup(package: validatedPackage, localBooks: localBooks,
+                                                    operationAlreadyClaimed: true)
         }
         catch {
             message = "普通数据恢复失败；已恢复的本地书籍会保留，可重试：\(error.localizedDescription)"
@@ -266,11 +283,15 @@ final class ICloudBackupController: ObservableObject {
     }
 
     func delete(_ record: ICloudBackupRecord) async throws {
-        guard !isWorking else { throw ICloudBackupError.busy }
+        guard !isWorking, let token = backupOperationCoordinator.acquire() else { throw ICloudBackupError.busy }
         isWorking = true
-        defer { isWorking = false }
+        defer {
+            isWorking = false
+            backupOperationCoordinator.release(token)
+        }
         try await gate.requireResolved(.iCloudBackup)
         try await store.delete(record)
         message = "已删除所选备份。"
     }
+
 }

@@ -4,6 +4,20 @@ import Testing
 
 @MainActor
 struct BackupConsistencyTests {
+    @Test func snapshotBuilderReusesItsOwningControllerLease() async throws {
+        try await withFixture { _, model, _ in
+            let token = try #require(model.backupOperationCoordinator.acquire())
+            defer { model.backupOperationCoordinator.release(token) }
+            let builder = BackupSnapshotBuilder(makeViewModel: { model })
+            do {
+                _ = try await builder.build(localBooks: [], forICloud: true)
+                Issue.record("A nested snapshot that has not inherited the controller's lease must be rejected")
+            } catch ReaderError.storageFailure { }
+            let artifact = try await builder.build(localBooks: [], forICloud: true, operationAlreadyClaimed: true)
+            #expect(!artifact.data.isEmpty)
+        }
+    }
+
     @Test func readingLayoutSettingsRoundTripThroughTheExplicitWhitelist() async throws {
         try await withFixture { _, model, defaults in
             let values: [String: Any] = [

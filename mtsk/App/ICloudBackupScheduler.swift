@@ -17,6 +17,16 @@ final class BackgroundTaskCompletionLatch {
     }
 }
 
+enum BackgroundBackupTaskPolicy {
+    static func shouldRetryICloud(automaticEnabled: Bool, busy: Bool) -> Bool {
+        automaticEnabled && busy
+    }
+
+    static func shouldRetryWebDAV(automaticEnabled: Bool, configurationIsUsable: Bool, busy: Bool) -> Bool {
+        automaticEnabled && (!configurationIsUsable || busy)
+    }
+}
+
 @MainActor
 final class ICloudBackupScheduler {
     static let shared = ICloudBackupScheduler()
