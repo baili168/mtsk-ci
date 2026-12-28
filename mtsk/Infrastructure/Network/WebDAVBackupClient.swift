@@ -261,6 +261,7 @@ struct WebDAVBackupClient {
     static func redactErrorExcerpt(_ data: Data) -> String {
         guard var text = String(data: data, encoding: .utf8) else { return "" }
         let patterns = [
+            #"(?is)<(authorization|cookie|set-cookie|password|passwd|[^<]*token[^<]*|secret|api[_-]?key)\b[^>]*>.*?</\1\s*>"#,
             #"(?i)(authorization|cookie|set-cookie|password|passwd|(?<![a-z0-9_-])[a-z0-9_-]*token|secret|api[_-]?key)[\"']*\s*[:=]\s*[^\r\n]+"#,
             #"(?i)https?://[^\s\"'<>]+"#,
             #"(?i)(?<![a-z0-9.!#$%&'*+/=?^_`{|}~-])[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+"#
