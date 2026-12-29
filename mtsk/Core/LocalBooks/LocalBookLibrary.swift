@@ -465,6 +465,9 @@ final class LocalBookLibrary: ObservableObject {
     }
     func lastReadBook() async throws -> LocalBook? { try await worker.lastReadBook() }
     func snapshotForBackup() async throws -> [LocalBook] { try await worker.load() }
+    func discardIncompleteArchiveRestore(id: String) async throws {
+        books = try await worker.discardIncompleteArchiveRestore(id: id)
+    }
     func exportBackup(to directory: URL, premiumGate: PremiumGate? = nil) async throws -> URL {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
         let books = try await snapshotForBackup()
