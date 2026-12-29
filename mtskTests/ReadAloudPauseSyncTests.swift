@@ -130,6 +130,54 @@ final class ReadAloudPauseSyncTests: XCTestCase {
         }
     }
 
+    func testBackgroundFlushTaskEndsExactlyOnceWhenExpirationRacesCompletion() throws {
+        let taskID = UIBackgroundTaskIdentifier(rawValue: 4242)
+        let endLock = NSLock()
+        var ended: [UIBackgroundTaskIdentifier] = []
+        var expiration: (() -> Void)?
+        let keepAlive = BackgroundPlaybackKeepAlive(isBackground: { true },
+            beginTask: { _, handler in
+                expiration = handler
+                return taskID
+            },
+            endTask: { id in
+                endLock.lock()
+                ended.append(id)
+                endLock.unlock()
+            })
+
+        keepAlive.begin(name: "test.readaloud.flush")
+        let onExpire = try XCTUnwrap(expiration)
+        onExpire()
+        keepAlive.end()
+        onExpire()
+
+        endLock.lock()
+        let completedIDs = ended
+        endLock.unlock()
+        XCTAssertEqual(completedIDs, [taskID])
+        XCTAssertEqual(keepAlive.endCount, 1)
+        XCTAssertFalse(keepAlive.isHolding)
+    }
+
+    func testBackgroundFlushExpirationBeforeBeginReturnsStillEndsRealTaskOnce() {
+        let taskID = UIBackgroundTaskIdentifier(rawValue: 4243)
+        var ended: [UIBackgroundTaskIdentifier] = []
+        let keepAlive = BackgroundPlaybackKeepAlive(isBackground: { true },
+            beginTask: { _, handler in
+                handler() // Expiration may race the handle assignment.
+                return taskID
+            },
+            endTask: { ended.append($0) })
+
+        keepAlive.begin(name: "test.readaloud.flush")
+        keepAlive.end()
+
+        XCTAssertEqual(ended, [taskID])
+        XCTAssertEqual(keepAlive.endCount, 1)
+        XCTAssertFalse(keepAlive.isHolding)
+    }
+
     private var context: ReadAloudBookContext {
         ReadAloudBookContext(bookID: bookID, bookTitle: "Pause test", author: "", coverURL: "")
     }

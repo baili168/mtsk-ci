@@ -920,20 +920,13 @@ final class ReadAloudSessionStore: ObservableObject {
             guard let self else { return }
             // 后台强制保存必须真落盘：申请后台时间并等待 flush 完成，
             // 避免系统在排队任务执行前挂起 App（P1）。
-            // endBackgroundTask 统一经 finish 收口，expiration 与正常完成各调一次不重复（P2）。
-            var bgTask: UIBackgroundTaskIdentifier = .invalid
-            func finishBackgroundTask() {
-                guard bgTask != .invalid else { return }
-                let finished = bgTask
-                bgTask = .invalid
-                UIApplication.shared.endBackgroundTask(finished)
-            }
-            bgTask = UIApplication.shared.beginBackgroundTask(withName: "mtsk.readaloud.flush") {
-                finishBackgroundTask()
-            }
+            // 复用带锁的句柄生命周期；expiration 与 flush completion可并发到达，
+            // 任一先拿走任务ID，另一路看到 invalid即为空操作。
+            let flushTask = BackgroundPlaybackKeepAlive(isBackground: { true })
+            flushTask.begin(name: "mtsk.readaloud.flush")
             Task { @MainActor [weak self] in
                 await self?.persistPositionForBackground()
-                finishBackgroundTask()
+                flushTask.end()
             }
         }
         foregroundResumeObserver = NotificationCenter.default.addObserver(
