@@ -471,6 +471,20 @@ final class LocalBookLibrary: ObservableObject {
     func exportBackup(to directory: URL, premiumGate: PremiumGate? = nil) async throws -> URL {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
         let books = try await snapshotForBackup()
+        // The low-level archive writer omits missing originals so it can be
+        // used for intentionally filtered sets. The whole-library UI export
+        // must fail closed instead of reporting a successful but incomplete ZIP.
+        for book in books {
+            let original = rootURL.appendingPathComponent(book.id, isDirectory: true)
+                .appendingPathComponent(LocalBookArchive.originalName(book))
+            do {
+                guard try ICloudBackupPackage.regularFileSize(original) > 0 else {
+                    throw LocalBookArchiveError.invalid("本地书籍原件为空：\(book.title)")
+                }
+            } catch {
+                throw LocalBookArchiveError.invalid("本地书籍原件不可用，未创建不完整备份：\(book.title)")
+            }
+        }
         let root = rootURL
         let exported = try await Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()

@@ -180,4 +180,33 @@ struct LocalBookArchiveTests {
         #expect(restored.pendingArchiveRestore == nil)
         #expect(FileManager.default.fileExists(atPath: target.rootURL.appendingPathComponent(pendingID).appendingPathComponent("original.txt").path))
     }
+
+    @MainActor
+    @Test func wholeLibraryExportFailsClosedWhenAnIndexedOriginalIsMissing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-missing-\(UUID().uuidString)", isDirectory: true)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-output-\(UUID().uuidString)", isDirectory: true)
+        let input = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-source-\(UUID().uuidString).txt")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: input)
+        }
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try Data("第一章\n正文".utf8).write(to: input)
+        let library = LocalBookLibrary(rootURL: root)
+        try await library.importFile(input)
+        let book = try #require(library.books.first)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(book.id, isDirectory: true)
+            .appendingPathComponent(LocalBookArchive.originalName(book)))
+        let gate = PremiumGate(entitlements: EntitlementStore(client: StoreKitPremiumClient(), buildPolicy: .selfSigned))
+
+        do {
+            _ = try await library.exportBackup(to: output, premiumGate: gate)
+            Issue.record("A whole-library export must not report success after silently omitting an indexed book")
+        } catch LocalBookArchiveError.invalid(let message) {
+            #expect(message.contains(book.title))
+        }
+        let outputFiles = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
+        #expect(outputFiles.isEmpty)
+    }
 }
