@@ -83,6 +83,21 @@ final class MemoryPressureCoordinatorTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         XCTAssertEqual(releasable.releaseCount, 2, "Restart must install one observer, not accumulate duplicates")
     }
+
+    func testMultipleHTMLCachesKeepIndependentMemoryPressureHandlers() throws {
+        let html = "<article><p>unique-memory-pressure-\(UUID().uuidString)</p></article>"
+        let shared = HTMLDocumentCache.shared
+        shared.removeAll()
+        shared.resetStats()
+        _ = try shared.withDocument(html: html, kind: .htmlDocument) { try $0.text() }
+
+        let temporary = HTMLDocumentCache(registerForMemoryPressure: true)
+        _ = try temporary.withDocument(html: "<p>temporary</p>", kind: .htmlDocument) { try $0.text() }
+        MemoryPressureCoordinator.shared.simulateMemoryPressure()
+
+        _ = try shared.withDocument(html: html, kind: .htmlDocument) { try $0.text() }
+        XCTAssertEqual(shared.hitCount, 0, "A temporary HTML cache must not replace the shared cache's pressure handler")
+    }
 }
 
 private final class CountingReleasable: MemoryPressureReleasable, @unchecked Sendable {

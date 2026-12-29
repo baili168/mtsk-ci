@@ -76,6 +76,7 @@ final class HTMLDocumentCache: @unchecked Sendable {
     private let cache = NSCache<CacheKey, CachedEntry>()
     private let lookupLock = NSLock()
     private let maxDocumentBytes: Int
+    private let memoryPressureHandlerKey: String?
     private let statsLock = NSLock()
     private var _hitCount = 0
     private var _missCount = 0
@@ -99,12 +100,21 @@ final class HTMLDocumentCache: @unchecked Sendable {
         registerForMemoryPressure: Bool = false
     ) {
         self.maxDocumentBytes = maxDocumentBytes
+        self.memoryPressureHandlerKey = registerForMemoryPressure
+            ? "HTMLDocumentCache-\(UUID().uuidString)"
+            : nil
         cache.countLimit = countLimit
         cache.totalCostLimit = totalCostLimit
-        if registerForMemoryPressure {
-            MemoryPressureCoordinator.shared.registerHandler(name: "HTMLDocumentCache") { [weak self] in
+        if let memoryPressureHandlerKey {
+            MemoryPressureCoordinator.shared.registerHandler(name: memoryPressureHandlerKey) { [weak self] in
                 self?.removeAll()
             }
+        }
+    }
+
+    deinit {
+        if let memoryPressureHandlerKey {
+            MemoryPressureCoordinator.shared.unregisterHandler(name: memoryPressureHandlerKey)
         }
     }
 
