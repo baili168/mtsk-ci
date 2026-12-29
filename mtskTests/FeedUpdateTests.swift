@@ -192,7 +192,7 @@ final class FeedUpdateTests: XCTestCase {
         XCTAssertNil(vm.importPreview)
     }
 
-    @MainActor func testStaleCombinedReviewDoesNotCountAlreadyAppliedUpdatesAsFailures() async throws {
+    @MainActor func testStaleCombinedReviewWhoseChangesAreAlreadyUnnecessaryIsSuccessful() async throws {
         let fixture = Fixture()
         let vm = model(fixture)
         await vm.importFromURL(address, subscribeAll: true)
@@ -207,20 +207,15 @@ final class FeedUpdateTests: XCTestCase {
         })
         XCTAssertTrue(selections.values.contains { !$0.isEmpty })
 
-        // Simulate another screen applying the same reviewed source changes
-        // after this combined review was built but before its confirm callback.
-        let currentFeed = try XCTUnwrap(vm.subscriptionFeeds.first)
-        let anotherReview = try await vm.checkSubscription(currentFeed)
-        _ = try await vm.applySubscriptionUpdate(anotherReview, feed: currentFeed)
-        XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
+        // The remote feed can change back while the review sheet is open. A
+        // fresh read now says the selected rules are unchanged; confirmation is
+        // an idempotent no-op, not a fabricated failed update.
+        fixture.rows = [("甲", "a"), ("乙", "b")]
 
-        // The original selection is now stale, but its desired state is already
-        // present. Confirming that old review must be an idempotent success,
-        // not a fabricated failure count from an empty changeset.
         let confirmed = await vm.confirmSubscriptionReview(selections)
-        XCTAssertTrue(confirmed)
+        XCTAssertTrue(confirmed, vm.notice?.message ?? "No notice was presented")
         XCTAssertFalse(vm.notice?.message.contains("失败 2 个") == true)
-        XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
+        XCTAssertEqual(Set(vm.sources.map(\.name)), ["甲", "乙"])
     }
 
     @MainActor func testRebindingNeedsUniqueMatchesAndDoesNotApplyRules() async throws {
