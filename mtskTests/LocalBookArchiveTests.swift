@@ -146,6 +146,23 @@ struct LocalBookArchiveTests {
         let pendingID = try #require(target.books.first?.id)
         #expect(target.books.first?.pendingArchiveRestore == true)
 
+        // A bad follow-up archive must not erase the only local copy already
+        // present in the pending entry. Validate the replacement before cleanup.
+        let malformedArchive = base.appendingPathComponent("manifest-only.zip")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let manifest = try encoder.encode(LocalBookArchiveManifest(
+            version: LocalBookArchiveManifest.currentVersion,
+            exportedAt: Date(), books: target.books))
+        var writer = try StoredZipWriter(url: malformedArchive)
+        try writer.add(name: LocalBookArchive.manifestName, data: manifest)
+        try writer.finish()
+        let malformedResult = try await LocalBookArchive.restore(from: malformedArchive, into: target)
+        #expect(malformedResult.failed == [target.books[0].title])
+        #expect(target.books.first?.pendingArchiveRestore == true)
+        #expect(FileManager.default.fileExists(atPath: target.rootURL.appendingPathComponent(pendingID)
+            .appendingPathComponent("original.txt").path))
+
         let result = try await LocalBookArchive.restore(from: archive, into: target)
         #expect(result.restored == 1)
         let restored = try #require(target.books.first { $0.id == pendingID })

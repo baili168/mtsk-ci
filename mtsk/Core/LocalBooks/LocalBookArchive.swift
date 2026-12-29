@@ -130,12 +130,6 @@ enum LocalBookArchive {
             }
             let existing = library.books.first(where: { $0.id == book.id })
             if let existing, existing.pendingArchiveRestore != true { result.skippedExisting += 1; continue }
-            if existing?.pendingArchiveRestore == true {
-                // A prior restore may have left an index entry and partial
-                // directory. Remove only that incomplete local archive entry;
-                // do not touch SQLite notes/bookmarks/reading sidecars.
-                try await library.discardIncompleteArchiveRestore(id: book.id)
-            }
             let bookDirectory = staging.appendingPathComponent("books/\(book.id)", isDirectory: true)
             let original = bookDirectory.appendingPathComponent(originalName(book))
             guard FileManager.default.fileExists(atPath: original.path) else { result.failed.append(book.title); continue }
@@ -150,10 +144,16 @@ enum LocalBookArchive {
                 result.failed.append(book.title)
                 continue
             }
+            if existing?.pendingArchiveRestore == true {
+                // Verify the replacement first, then discard only the earlier
+                // interrupted entry. A missing/corrupt new ZIP must not destroy
+                // the user's only incomplete-but-readable local copy.
+                try await library.discardIncompleteArchiveRestore(id: book.id)
+            }
             do {
                 // 导入用文件名当缺省书名，扩展名决定格式。
                 let named = staging.appendingPathComponent("import-\(book.id).\(book.format.rawValue)")
-                if existing == nil {
+                if existing == nil || existing.pendingArchiveRestore == true {
                     try FileManager.default.moveItem(at: original, to: named)
                     try await library.importFile(named, forBackupRestore: true, consumeTemporaryFile: true)
                 }
