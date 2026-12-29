@@ -65,6 +65,24 @@ actor LocalBookLibraryWorker {
                     try manager.removeItem(at: child)
                 }
             }
+            // Old TXT catalog revisions may still be held by readers in this
+            // process. A freshly-created worker at app startup can safely prune
+            // revisions that the persisted index no longer references; doing it
+            // inline during rebuild could delete a chapter still being paged.
+            for book in books where book.format == .txt {
+                let liveRevisions = Set(book.chapters.compactMap { chapter -> String? in
+                    let revision = chapter.path.split(separator: "/", omittingEmptySubsequences: true).first.map(String.init)
+                    return revision?.hasPrefix("catalog-") == true ? revision : nil
+                })
+                let contents = directory(book.id).appendingPathComponent("contents", isDirectory: true)
+                for child in (try? manager.contentsOfDirectory(at: contents, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] {
+                    let name = child.lastPathComponent
+                    guard name.hasPrefix("catalog-"), !liveRevisions.contains(name) else { continue }
+                    LocalBookCatalogRevisionLeaseRegistry.shared.removeIfUnleased(bookID: book.id, revision: name) {
+                        try? manager.removeItem(at: child)
+                    }
+                }
+            }
             recovered = true
         }
         cachedBooks = books
@@ -350,7 +368,7 @@ actor LocalBookLibraryWorker {
         let revision = "catalog-" + UUID().uuidString
         let generated = root.appendingPathComponent("contents/" + revision, isDirectory: true)
         do {
-            let oldReader = LocalBookPublicationReader(book: book, directoryURL: root)
+            let oldReader = LocalBookPublicationReader(book: book, directoryURL: root, retainCatalogLeases: false)
             let oldIndex = min(max(0, book.chapterIndex), max(0, book.chapters.count - 1))
             let oldText = try await oldReader.chapter(at: oldIndex).text as NSString
             let oldOffset = min(max(book.textOffset ?? Int(Double(oldText.length) * book.progression), 0), oldText.length)
@@ -368,7 +386,7 @@ actor LocalBookLibraryWorker {
             var target = chapters.lastIndex(where: { ($0.sourceUTF16Offset ?? 0) <= absolute }) ?? 0
             var updated = book
             updated.chapters = chapters; updated.navigation = []; updated.txtChapterPattern = pattern
-            let reader = LocalBookPublicationReader(book: updated, directoryURL: root)
+            let reader = LocalBookPublicationReader(book: updated, directoryURL: root, retainCatalogLeases: false)
             var targetText = try await reader.chapter(at: target).text as NSString
             var offset = min(max(absolute - (chapters[target].sourceUTF16Offset ?? 0), 0), targetText.length)
             if !quote.isEmpty {
@@ -399,14 +417,9 @@ actor LocalBookLibraryWorker {
             updated.lastResourcePath = chapters[target].path
             latest[index] = updated
             try save(latest)
-            // The previous catalog is unreachable once the index points at the
-            // new revision; its files would otherwise grow by one book copy per
-            // rebuild. The caller closed the reader and retired read-aloud.
-            let contents = root.appendingPathComponent("contents", isDirectory: true)
-            for stale in (try? manager.contentsOfDirectory(at: contents, includingPropertiesForKeys: nil)) ?? []
-            where stale.lastPathComponent != revision {
-                try? manager.removeItem(at: stale)
-            }
+            // Keep the prior generation for any reader that captured the old
+            // LocalBook snapshot before this index swap. A new worker prunes
+            // unreferenced revisions during its one-time startup recovery.
             return latest
         } catch {
             try? manager.removeItem(at: generated)

@@ -235,6 +235,39 @@ struct LocalBookArchiveTests {
     }
 
     @MainActor
+    @Test func txtCatalogRebuildKeepsFilesUsedByAnAlreadyOpenReader() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-reader-revision-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("revision.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data((1...3).map { "第\($0)章\n" + String(repeating: "正文\($0)。", count: 30) }.joined(separator: "\n").utf8).write(to: source)
+
+        let library = LocalBookLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
+        try await library.importFile(source)
+        let original = try #require(library.books.first)
+        let bookDirectory = library.rootURL.appendingPathComponent(original.id, isDirectory: true)
+        let openReader = LocalBookPublicationReader(book: original, directoryURL: bookDirectory)
+        let oldPath = try #require(original.chapters[1].path)
+
+        try await library.rebuildTXTChapters(id: original.id, pattern: "^第\\d章$", replacement: "新目录")
+        let updated = try #require(library.books.first)
+        #expect(updated.chapters[1].path != oldPath)
+
+        // A separately-created worker can run startup cleanup while this reader
+        // still holds its old snapshot; the revision lease must protect its files.
+        let reloadedLibrary = LocalBookLibrary(rootURL: library.rootURL)
+        await reloadedLibrary.load()
+        #expect(FileManager.default.fileExists(atPath: bookDirectory.appendingPathComponent("contents")
+            .appendingPathComponent(String(oldPath.split(separator: "/").first ?? "")).path))
+
+        // The reader's immutable book snapshot was created before the index swap.
+        // Its next chapter request must still be able to read its old revision.
+        let oldChapter = try await openReader.chapter(at: 1)
+        #expect(oldChapter.path == oldPath)
+        #expect(oldChapter.text.contains("正文2。"))
+    }
+
+    @MainActor
     @Test func wholeLibraryExportFailsClosedWhenAnIndexedOriginalIsMissing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-missing-\(UUID().uuidString)", isDirectory: true)
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-output-\(UUID().uuidString)", isDirectory: true)
