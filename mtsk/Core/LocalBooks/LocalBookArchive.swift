@@ -48,7 +48,8 @@ enum LocalBookArchive {
     // MARK: 导出
 
     /// 在 `directory` 里写出 `mtsk-localbooks-<时间>.zip`，返回其地址。
-    static func export(books: [LocalBook], root: URL = LocalBookFiles.root, to directory: URL) throws -> URL {
+    static func export(books: [LocalBook], root: URL = LocalBookFiles.root, to directory: URL,
+                       requireAllOriginals: Bool = false) throws -> URL {
         let formatter = DateFormatter()
         formatter.dateFormat = BackupConstants.dateFormat
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -59,7 +60,12 @@ enum LocalBookArchive {
         for book in books {
             let bookDirectory = root.appendingPathComponent(book.id, isDirectory: true)
             let original = bookDirectory.appendingPathComponent(originalName(book))
-            guard FileManager.default.fileExists(atPath: original.path) else { continue }
+            guard FileManager.default.fileExists(atPath: original.path) else {
+                if requireAllOriginals {
+                    throw LocalBookArchiveError.invalid("本地书籍原件缺失，未生成不完整备份：\(book.title)")
+                }
+                continue
+            }
             entries.append(("books/\(book.id)/\(originalName(book))", original))
             if let cover = book.customCoverPath, let coverURL = try? LocalBookFiles.resource(cover, in: bookDirectory),
                FileManager.default.fileExists(atPath: coverURL.path) {

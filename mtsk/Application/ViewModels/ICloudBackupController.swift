@@ -168,7 +168,8 @@ final class ICloudBackupController: ObservableObject {
                     _ = try ICloudBackupPackage.regularFileSize(root.appendingPathComponent(book.id).appendingPathComponent((cover as NSString).lastPathComponent))
                 }
             }
-            let archive = books.isEmpty ? nil : try LocalBookArchive.export(books: books, root: root, to: directory)
+            let archive = books.isEmpty ? nil : try LocalBookArchive.export(
+                books: books, root: root, to: directory, requireAllOriginals: true)
             for book in books {
                 let original = root.appendingPathComponent(book.id).appendingPathComponent(LocalBookArchive.originalName(book))
                 _ = try ICloudBackupPackage.regularFileSize(original)

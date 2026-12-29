@@ -86,7 +86,8 @@ final class LocalBackupController: ObservableObject {
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
                 defer { try? FileManager.default.removeItem(at: staging) }
                 try Self.requireOriginals(included, root: root)
-                let bookArchive = included.isEmpty ? nil : try LocalBookArchive.export(books: included, root: root, to: staging)
+                let bookArchive = included.isEmpty ? nil : try LocalBookArchive.export(
+                    books: included, root: root, to: staging, requireAllOriginals: true)
                 try Self.requireOriginals(included, root: root)
                 if let bookArchive {
                     let checked = try Self.validateBooks(bookArchive, in: staging.appendingPathComponent("checked-books"))

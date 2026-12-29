@@ -488,7 +488,7 @@ final class LocalBookLibrary: ObservableObject {
         let root = rootURL
         let exported = try await Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            return try LocalBookArchive.export(books: books, root: root, to: directory)
+            return try LocalBookArchive.export(books: books, root: root, to: directory, requireAllOriginals: true)
         }.value
         do {
             try await PremiumBackupAccess.requireExport(using: premiumGate)

@@ -52,6 +52,18 @@ struct LocalBookArchiveTests {
         #expect(manifest.books.map(\.id) == [id], "没有原文件的书不导出")
         #expect(manifest.books.first?.chapterIndex == 7)
         #expect(manifest.books.first?.txtChapterPattern == "^第.+章$")
+
+        let strictOutput = root.appendingPathComponent("strict-export", isDirectory: true)
+        try FileManager.default.createDirectory(at: strictOutput, withIntermediateDirectories: true)
+        do {
+            _ = try LocalBookArchive.export(books: [book, missing], root: root, to: strictOutput,
+                                            requireAllOriginals: true)
+            Issue.record("A caller exporting an authoritative full library must reject a missing original")
+        } catch LocalBookArchiveError.invalid(let message) {
+            #expect(message.contains(missing.title))
+        }
+        let incompleteArchives = try FileManager.default.contentsOfDirectory(at: strictOutput, includingPropertiesForKeys: nil)
+        #expect(incompleteArchives.isEmpty)
     }
 
     @Test func extractionAcceptsDirectoryAliasesAndRejectsEscapes() throws {
