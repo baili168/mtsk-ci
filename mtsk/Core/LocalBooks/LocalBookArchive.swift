@@ -60,10 +60,11 @@ enum LocalBookArchive {
         for book in books {
             let bookDirectory = root.appendingPathComponent(book.id, isDirectory: true)
             let original = bookDirectory.appendingPathComponent(originalName(book))
-            guard FileManager.default.fileExists(atPath: original.path) else {
-                if requireAllOriginals {
+            if requireAllOriginals {
+                guard let size = try? ICloudBackupPackage.regularFileSize(original), size > 0 else {
                     throw LocalBookArchiveError.invalid("本地书籍原件缺失，未生成不完整备份：\(book.title)")
                 }
+            } else if !FileManager.default.fileExists(atPath: original.path) {
                 continue
             }
             entries.append(("books/\(book.id)/\(originalName(book))", original))

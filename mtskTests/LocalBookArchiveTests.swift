@@ -64,6 +64,20 @@ struct LocalBookArchiveTests {
         }
         let incompleteArchives = try FileManager.default.contentsOfDirectory(at: strictOutput, includingPropertiesForKeys: nil)
         #expect(incompleteArchives.isEmpty)
+
+        let emptyBook = LocalBook(id: String(repeating: "c", count: 64), title: "空原件", author: "", format: .txt,
+                                  chapters: [], navigation: [], coverPath: nil, importedAt: Date())
+        let emptyDirectory = root.appendingPathComponent(emptyBook.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyDirectory, withIntermediateDirectories: true)
+        try Data().write(to: emptyDirectory.appendingPathComponent(LocalBookArchive.originalName(emptyBook)))
+        do {
+            _ = try LocalBookArchive.export(books: [emptyBook], root: root, to: strictOutput,
+                                            requireAllOriginals: true)
+            Issue.record("A full-library archive must reject an empty indexed original")
+        } catch LocalBookArchiveError.invalid(let message) {
+            #expect(message.contains(emptyBook.title))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(at: strictOutput, includingPropertiesForKeys: nil).isEmpty)
     }
 
     @Test func extractionAcceptsDirectoryAliasesAndRejectsEscapes() throws {
