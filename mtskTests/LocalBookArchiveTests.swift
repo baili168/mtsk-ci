@@ -128,4 +128,28 @@ struct LocalBookArchiveTests {
         let again = try await LocalBookArchive.restore(from: zip, into: restoredLibrary)
         #expect(again.skippedExisting == 1, "已在书库里的书保留本地")
     }
+
+    @MainActor
+    @Test func interruptedPendingArchiveEntryIsReplacedOnRetry() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-pending-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let source = base.appendingPathComponent("retry.txt")
+        try Data("第一章\n恢复重试正文".utf8).write(to: source)
+
+        let original = LocalBookLibrary(rootURL: base.appendingPathComponent("A", isDirectory: true))
+        try await original.importFile(source)
+        let archive = try LocalBookArchive.export(books: original.books, root: original.rootURL, to: base)
+
+        let target = LocalBookLibrary(rootURL: base.appendingPathComponent("B", isDirectory: true))
+        try await target.importFile(source, forBackupRestore: true)
+        let pendingID = try #require(target.books.first?.id)
+        #expect(target.books.first?.pendingArchiveRestore == true)
+
+        let result = try await LocalBookArchive.restore(from: archive, into: target)
+        #expect(result.restored == 1)
+        let restored = try #require(target.books.first { $0.id == pendingID })
+        #expect(restored.pendingArchiveRestore == nil)
+        #expect(FileManager.default.fileExists(atPath: target.rootURL.appendingPathComponent(pendingID).appendingPathComponent("original.txt").path))
+    }
 }

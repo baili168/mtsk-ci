@@ -195,6 +195,26 @@ actor LocalBookLibraryWorker {
         return books
     }
 
+    /// Discard an interrupted archive import without touching SQLite sidecars;
+    /// the next archive attempt must be allowed to replace its incomplete file.
+    func discardIncompleteArchiveRestore(id: String) throws -> [LocalBook] {
+        var books = try load()
+        guard let index = books.firstIndex(where: { $0.id == id }),
+              books[index].pendingArchiveRestore == true else { return books }
+        let directory = directory(id)
+        let trash = rootURL.appendingPathComponent(".discard-" + id)
+        let exists = manager.fileExists(atPath: directory.path)
+        if exists { try manager.moveItem(at: directory, to: trash) }
+        books.remove(at: index)
+        do { try save(books) }
+        catch {
+            if exists { try? manager.moveItem(at: trash, to: directory) }
+            throw error
+        }
+        if exists { try? manager.removeItem(at: trash) }
+        return books
+    }
+
     func restoreArchiveProgress(id: String, chapter: Int, progression: Double, resourcePath: String?, textOffset: Int?, comicPageOffset: Double?, savedAt: Date?) throws -> [LocalBook] {
         let books = try load()
         if let localDate = books.first(where: { $0.id == id })?.lastReadAt, localDate > (savedAt ?? .distantPast) {

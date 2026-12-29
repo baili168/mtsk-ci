@@ -293,7 +293,8 @@ struct LocalBackupPage: View {
             fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase, saveSearchHistoryUseCase: container.saveSearchHistoryUseCase,
             fetchBookDetailUseCase: container.fetchBookDetailUseCase, fetchChapterListUseCase: container.fetchChapterListUseCase,
             fetchChapterContentUseCase: container.fetchChapterContentUseCase, appLogger: container.logger,
-            bookDataStore: container.backupBookDataStore, premiumGate: container.premiumGate)
+            bookDataStore: container.backupBookDataStore, premiumGate: container.premiumGate,
+            localBookLibrary: container.localBookLibrary)
     }
 }
 

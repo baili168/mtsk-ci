@@ -130,6 +130,12 @@ enum LocalBookArchive {
             }
             let existing = library.books.first(where: { $0.id == book.id })
             if let existing, existing.pendingArchiveRestore != true { result.skippedExisting += 1; continue }
+            if existing?.pendingArchiveRestore == true {
+                // A prior restore may have left an index entry and partial
+                // directory. Remove only that incomplete local archive entry;
+                // do not touch SQLite notes/bookmarks/reading sidecars.
+                try await library.discardIncompleteArchiveRestore(id: book.id)
+            }
             let bookDirectory = staging.appendingPathComponent("books/\(book.id)", isDirectory: true)
             let original = bookDirectory.appendingPathComponent(originalName(book))
             guard FileManager.default.fileExists(atPath: original.path) else { result.failed.append(book.title); continue }
