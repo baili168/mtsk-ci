@@ -14,6 +14,19 @@ final class WebDAVBackupClientResponseLimitTests: XCTestCase {
         XCTAssertTrue(excerpt.contains("<redacted>"))
     }
 
+    func testTrustPolicyRejectsDeeplyEncodedTraversalAfterFullPathDecoding() throws {
+        let endpoint = try XCTUnwrap(URL(string: "https://dav.example/account/root/"))
+        let policy = try XCTUnwrap(WebDAVURLTrustPolicy(endpoint: endpoint))
+
+        var attackerURL = URLComponents()
+        attackerURL.scheme = "https"
+        attackerURL.host = "dav.example"
+        attackerURL.percentEncodedPath = "/account/root/%252525252e%252525252e/private/backup.json"
+        let attackerHref = try XCTUnwrap(attackerURL.url).absoluteString
+        XCTAssertNil(policy.resolve(href: attackerHref), "Nested dot segments must not escape the trusted DAV root")
+        XCTAssertNotNil(policy.resolve(href: "nested/backup.json"), "Ordinary in-root relative hrefs remain allowed")
+    }
+
     func testChunkedPropfindResponseWithoutContentLengthIsRejectedAtListingCap() async throws {
         let client = WebDAVBackupClient(session: Self.stubSession())
         do {

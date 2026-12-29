@@ -437,11 +437,20 @@ struct WebDAVURLTrustPolicy: Sendable {
 
     private static func normalizedPathSegments(_ percentEncodedPath: String) -> [String]? {
         var decodedPath = percentEncodedPath
-        for _ in 0..<4 {
+        var reachedStablePath = false
+        // Proxies and WebDAV servers do not all agree on how many times they
+        // decode a path. Resolve nested escapes fully (within a small bound)
+        // before checking root confinement; if the bound is exhausted, fail
+        // closed instead of treating a still-encoded dot segment as ordinary.
+        for _ in 0...8 {
             guard let decoded = decodedPath.removingPercentEncoding else { return nil }
-            if decoded == decodedPath { break }
+            if decoded == decodedPath {
+                reachedStablePath = true
+                break
+            }
             decodedPath = decoded
         }
+        guard reachedStablePath else { return nil }
 
         let serverCompatiblePath = decodedPath.replacingOccurrences(of: "\\", with: "/")
         var segments: [String] = []
