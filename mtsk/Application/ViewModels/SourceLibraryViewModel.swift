@@ -1146,8 +1146,14 @@ final class SourceLibraryViewModel: ObservableObject {
                 // batch only owns first-time additions. Mixing them in one
                 // confirm silently skipped rule updates.
                 if !updateSelections.isEmpty {
-                    let refresh = try await inspectSubscription(group.feed)
-                    let result = try await applyCheckedSubscription(refresh, feed: group.feed)
+                    // Another window may have changed the binding revision after
+                    // this review was shown. Re-read current ownership before
+                    // inspecting/applying; feeding the old snapshot to finishCheck
+                    // would reject its stale token even when the newer rules are
+                    // already correct, turning an idempotent confirm into failure.
+                    let currentFeed = try await currentSubscription(group.feed)
+                    let refresh = try await inspectSubscription(currentFeed)
+                    let result = try await applyCheckedSubscription(refresh, feed: currentFeed)
                     updated += result.updated
                     failed += result.failed
                 }

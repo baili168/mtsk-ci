@@ -244,12 +244,16 @@ struct LocalBookArchiveTests {
 
         let library = LocalBookLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
         try await library.importFile(source)
+        let id = try #require(library.books.first?.id)
+        // Import initially writes flat TXT chapter files. First rebuild creates
+        // a catalog generation that a real reader can hold across a later swap.
+        try await library.rebuildTXTChapters(id: id, pattern: "^第\\d章$", replacement: "新目录")
         let original = try #require(library.books.first)
-        let bookDirectory = library.rootURL.appendingPathComponent(original.id, isDirectory: true)
+        let bookDirectory = library.rootURL.appendingPathComponent(id, isDirectory: true)
         let openReader = LocalBookPublicationReader(book: original, directoryURL: bookDirectory)
         let oldPath = try #require(original.chapters[1].path)
 
-        try await library.rebuildTXTChapters(id: original.id, pattern: "^第\\d章$", replacement: "新目录")
+        try await library.rebuildTXTChapters(id: id, pattern: "^第\\d章$", replacement: "最终目录")
         let updated = try #require(library.books.first)
         #expect(updated.chapters[1].path != oldPath)
 
