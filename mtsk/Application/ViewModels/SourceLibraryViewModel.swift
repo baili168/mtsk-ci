@@ -1150,7 +1150,6 @@ final class SourceLibraryViewModel: ObservableObject {
                     let result = try await applyCheckedSubscription(refresh, feed: group.feed)
                     updated += result.updated
                     failed += result.failed
-                    if result.updated == 0 { failed += updateSelections.count }
                 }
                 if !newSelections.isEmpty {
                     let additionBatch = try group.batch.additions(forRefresh: group.feed)
