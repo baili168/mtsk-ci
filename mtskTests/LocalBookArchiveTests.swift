@@ -141,10 +141,21 @@ struct LocalBookArchiveTests {
         try await original.importFile(source)
         let archive = try LocalBookArchive.export(books: original.books, root: original.rootURL, to: base)
 
-        let target = LocalBookLibrary(rootURL: base.appendingPathComponent("B", isDirectory: true))
+        let targetRoot = base.appendingPathComponent("B", isDirectory: true)
+        var target = LocalBookLibrary(rootURL: targetRoot)
         try await target.importFile(source, forBackupRestore: true)
         let pendingID = try #require(target.books.first?.id)
         #expect(target.books.first?.pendingArchiveRestore == true)
+
+        // Simulate termination after the old pending directory is staged for
+        // replacement but before the library index is committed.
+        let pendingDirectory = targetRoot.appendingPathComponent(pendingID, isDirectory: true)
+        let discardDirectory = targetRoot.appendingPathComponent(".discard-" + pendingID, isDirectory: true)
+        try FileManager.default.moveItem(at: pendingDirectory, to: discardDirectory)
+        target = LocalBookLibrary(rootURL: targetRoot)
+        await target.load()
+        #expect(target.books.first?.pendingArchiveRestore == true)
+        #expect(FileManager.default.fileExists(atPath: pendingDirectory.appendingPathComponent("original.txt").path))
 
         // A bad follow-up archive must not erase the only local copy already
         // present in the pending entry. Validate the replacement before cleanup.

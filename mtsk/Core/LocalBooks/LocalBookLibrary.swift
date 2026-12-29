@@ -56,6 +56,11 @@ actor LocalBookLibraryWorker {
                     let original = directory(id)
                     if ids.contains(id), !manager.fileExists(atPath: original.path) { try manager.moveItem(at: child, to: original) }
                     else { try manager.removeItem(at: child) }
+                } else if name.hasPrefix(".discard-") {
+                    let id = String(name.dropFirst(".discard-".count))
+                    let original = directory(id)
+                    if ids.contains(id), !manager.fileExists(atPath: original.path) { try manager.moveItem(at: child, to: original) }
+                    else { try manager.removeItem(at: child) }
                 } else if name.count == 64, name.allSatisfy({ "0123456789abcdef".contains($0) }), !ids.contains(name) {
                     try manager.removeItem(at: child)
                 }
