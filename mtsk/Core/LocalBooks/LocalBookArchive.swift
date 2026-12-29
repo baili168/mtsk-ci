@@ -153,7 +153,7 @@ enum LocalBookArchive {
             do {
                 // 导入用文件名当缺省书名，扩展名决定格式。
                 let named = staging.appendingPathComponent("import-\(book.id).\(book.format.rawValue)")
-                if existing == nil || existing.pendingArchiveRestore == true {
+                if existing == nil || existing?.pendingArchiveRestore == true {
                     try FileManager.default.moveItem(at: original, to: named)
                     try await library.importFile(named, forBackupRestore: true, consumeTemporaryFile: true)
                 }
