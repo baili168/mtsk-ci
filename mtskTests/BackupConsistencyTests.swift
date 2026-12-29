@@ -228,11 +228,14 @@ struct BackupConsistencyTests {
     @Test func autoBackupTreatsSubscriptionOnlyStateAsBackupWorthwhile() async throws {
         try await withFixture { db, model, _ in
             let feedID = UUID().uuidString
-            try await db.execute("INSERT INTO source_feeds(id, address, kind, enabled) VALUES (?, ?, 'direct', 1);",
-                                 bindings: [.text(feedID), .text("https://feeds.example/subscription.json")])
-            try await db.execute("INSERT INTO source_feed_files(id, feed_id, remote_key, address) VALUES (?, ?, 'main', ?);",
-                                 bindings: [.text(UUID().uuidString), .text(feedID),
-                                            .text("https://feeds.example/sources.json")])
+            try await db.withTransaction { db in
+                try db.ensureSourceSubscriptions()
+                try db.execute("INSERT INTO source_feeds(id, address, kind, enabled) VALUES (?, ?, 'direct', 1);",
+                               bindings: [.text(feedID), .text("https://feeds.example/subscription.json")])
+                try db.execute("INSERT INTO source_feed_files(id, feed_id, remote_key, address) VALUES (?, ?, 'main', ?);",
+                               bindings: [.text(UUID().uuidString), .text(feedID),
+                                          .text("https://feeds.example/sources.json")])
+            }
 
             let artifact = try await model.exportBackupData(forICloud: true)
             let package = try model.decodeValidatedICloudBackup(from: artifact.data)
