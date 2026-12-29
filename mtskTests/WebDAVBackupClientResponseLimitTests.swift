@@ -3,6 +3,17 @@ import XCTest
 @testable import mtsk
 
 final class WebDAVBackupClientResponseLimitTests: XCTestCase {
+    func testErrorExcerptRedactsCredentialsURLsAndEmailBeforeHistoryPersistence() {
+        let excerpt = WebDAVBackupClient.redactErrorExcerpt(Data(
+            "Authorization: Bearer Basic c2VjcmV0\npassword=very-secret; contact ops@example.com\n<password>xml-password</password>\nhttps://dav.example/error?token=signed-value".utf8))
+        XCTAssertFalse(excerpt.contains("c2VjcmV0"))
+        XCTAssertFalse(excerpt.contains("very-secret"))
+        XCTAssertFalse(excerpt.contains("xml-password"))
+        XCTAssertFalse(excerpt.contains("ops@example.com"))
+        XCTAssertFalse(excerpt.contains("signed-value"))
+        XCTAssertTrue(excerpt.contains("<redacted>"))
+    }
+
     func testChunkedPropfindResponseWithoutContentLengthIsRejectedAtListingCap() async throws {
         let client = WebDAVBackupClient(session: Self.stubSession())
         do {

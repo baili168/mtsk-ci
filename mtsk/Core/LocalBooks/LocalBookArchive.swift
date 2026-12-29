@@ -144,10 +144,16 @@ enum LocalBookArchive {
                 result.failed.append(book.title)
                 continue
             }
+            if existing?.pendingArchiveRestore == true {
+                // Verify the replacement first, then discard only the earlier
+                // interrupted entry. A missing/corrupt new ZIP must not destroy
+                // the user's only incomplete-but-readable local copy.
+                try await library.discardIncompleteArchiveRestore(id: book.id)
+            }
             do {
                 // 导入用文件名当缺省书名，扩展名决定格式。
                 let named = staging.appendingPathComponent("import-\(book.id).\(book.format.rawValue)")
-                if existing == nil {
+                if existing == nil || existing.pendingArchiveRestore == true {
                     try FileManager.default.moveItem(at: original, to: named)
                     try await library.importFile(named, forBackupRestore: true, consumeTemporaryFile: true)
                 }

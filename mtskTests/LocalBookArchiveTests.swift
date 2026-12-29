@@ -128,4 +128,85 @@ struct LocalBookArchiveTests {
         let again = try await LocalBookArchive.restore(from: zip, into: restoredLibrary)
         #expect(again.skippedExisting == 1, "已在书库里的书保留本地")
     }
+
+    @MainActor
+    @Test func interruptedPendingArchiveEntryIsReplacedOnRetry() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-pending-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let source = base.appendingPathComponent("retry.txt")
+        try Data("第一章\n恢复重试正文".utf8).write(to: source)
+
+        let original = LocalBookLibrary(rootURL: base.appendingPathComponent("A", isDirectory: true))
+        try await original.importFile(source)
+        let archive = try LocalBookArchive.export(books: original.books, root: original.rootURL, to: base)
+
+        let targetRoot = base.appendingPathComponent("B", isDirectory: true)
+        var target = LocalBookLibrary(rootURL: targetRoot)
+        try await target.importFile(source, forBackupRestore: true)
+        let pendingID = try #require(target.books.first?.id)
+        #expect(target.books.first?.pendingArchiveRestore == true)
+
+        // Simulate termination after the old pending directory is staged for
+        // replacement but before the library index is committed.
+        let pendingDirectory = targetRoot.appendingPathComponent(pendingID, isDirectory: true)
+        let discardDirectory = targetRoot.appendingPathComponent(".discard-" + pendingID, isDirectory: true)
+        try FileManager.default.moveItem(at: pendingDirectory, to: discardDirectory)
+        target = LocalBookLibrary(rootURL: targetRoot)
+        await target.load()
+        #expect(target.books.first?.pendingArchiveRestore == true)
+        #expect(FileManager.default.fileExists(atPath: pendingDirectory.appendingPathComponent("original.txt").path))
+
+        // A bad follow-up archive must not erase the only local copy already
+        // present in the pending entry. Validate the replacement before cleanup.
+        let malformedArchive = base.appendingPathComponent("manifest-only.zip")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let manifest = try encoder.encode(LocalBookArchiveManifest(
+            version: LocalBookArchiveManifest.currentVersion,
+            exportedAt: Date(), books: target.books))
+        var writer = try StoredZipWriter(url: malformedArchive)
+        try writer.add(name: LocalBookArchive.manifestName, data: manifest)
+        try writer.finish()
+        let malformedResult = try await LocalBookArchive.restore(from: malformedArchive, into: target)
+        #expect(malformedResult.failed == [target.books[0].title])
+        #expect(target.books.first?.pendingArchiveRestore == true)
+        #expect(FileManager.default.fileExists(atPath: target.rootURL.appendingPathComponent(pendingID)
+            .appendingPathComponent("original.txt").path))
+
+        let result = try await LocalBookArchive.restore(from: archive, into: target)
+        #expect(result.restored == 1)
+        let restored = try #require(target.books.first { $0.id == pendingID })
+        #expect(restored.pendingArchiveRestore == nil)
+        #expect(FileManager.default.fileExists(atPath: target.rootURL.appendingPathComponent(pendingID).appendingPathComponent("original.txt").path))
+    }
+
+    @MainActor
+    @Test func wholeLibraryExportFailsClosedWhenAnIndexedOriginalIsMissing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-missing-\(UUID().uuidString)", isDirectory: true)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-output-\(UUID().uuidString)", isDirectory: true)
+        let input = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-source-\(UUID().uuidString).txt")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: input)
+        }
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try Data("第一章\n正文".utf8).write(to: input)
+        let library = LocalBookLibrary(rootURL: root)
+        try await library.importFile(input)
+        let book = try #require(library.books.first)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(book.id, isDirectory: true)
+            .appendingPathComponent(LocalBookArchive.originalName(book)))
+        let gate = PremiumGate(entitlements: EntitlementStore(client: StoreKitPremiumClient(), buildPolicy: .selfSigned))
+
+        do {
+            _ = try await library.exportBackup(to: output, premiumGate: gate)
+            Issue.record("A whole-library export must not report success after silently omitting an indexed book")
+        } catch LocalBookArchiveError.invalid(let message) {
+            #expect(message.contains(book.title))
+        }
+        let outputFiles = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
+        #expect(outputFiles.isEmpty)
+    }
 }

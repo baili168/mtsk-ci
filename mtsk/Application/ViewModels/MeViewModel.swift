@@ -10,7 +10,7 @@ import Foundation
 struct BackupExportArtifact: Sendable {
     let data: Data
     let suggestedFilename: String
-    /// Whether the exported snapshot contains no sources, bookshelf progress, or local book notes.
+    /// Whether the exported snapshot contains no sources, progress, subscriptions, or retained/local book data.
     /// Computed before JSON encoding so iCloud automatic backup skips empty snapshots without re-decoding.
     let isEmptyForAutomaticICloudBackup: Bool
 
@@ -1249,7 +1249,8 @@ final class MeViewModel: ObservableObject {
         return BackupExportArtifact(
             data: encodedData,
             suggestedFilename: "mtsk\(categoryPrefix)-backup-\(formatter.string(from: package.exportedAt)).mtskbackup",
-            isEmptyForAutomaticICloudBackup: sources.isEmpty && progressEntries.isEmpty && localNotes.isEmpty
+            isEmptyForAutomaticICloudBackup: sources.isEmpty && progressEntries.isEmpty
+                && (bookData?.isEmpty ?? true) && subscriptions.isEmpty && localNotes.isEmpty
         )
     }
 

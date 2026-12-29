@@ -56,6 +56,11 @@ actor LocalBookLibraryWorker {
                     let original = directory(id)
                     if ids.contains(id), !manager.fileExists(atPath: original.path) { try manager.moveItem(at: child, to: original) }
                     else { try manager.removeItem(at: child) }
+                } else if name.hasPrefix(".discard-") {
+                    let id = String(name.dropFirst(".discard-".count))
+                    let original = directory(id)
+                    if ids.contains(id), !manager.fileExists(atPath: original.path) { try manager.moveItem(at: child, to: original) }
+                    else { try manager.removeItem(at: child) }
                 } else if name.count == 64, name.allSatisfy({ "0123456789abcdef".contains($0) }), !ids.contains(name) {
                     try manager.removeItem(at: child)
                 }
@@ -192,6 +197,26 @@ actor LocalBookLibraryWorker {
         guard let index = books.firstIndex(where: { $0.id == id }) else { throw LocalBookImportError.invalid("书籍不存在。") }
         books[index].pendingArchiveRestore = nil
         try save(books)
+        return books
+    }
+
+    /// Discard an interrupted archive import without touching SQLite sidecars;
+    /// the next archive attempt must be allowed to replace its incomplete file.
+    func discardIncompleteArchiveRestore(id: String) throws -> [LocalBook] {
+        var books = try load()
+        guard let index = books.firstIndex(where: { $0.id == id }),
+              books[index].pendingArchiveRestore == true else { return books }
+        let directory = directory(id)
+        let trash = rootURL.appendingPathComponent(".discard-" + id)
+        let exists = manager.fileExists(atPath: directory.path)
+        if exists { try manager.moveItem(at: directory, to: trash) }
+        books.remove(at: index)
+        do { try save(books) }
+        catch {
+            if exists { try? manager.moveItem(at: trash, to: directory) }
+            throw error
+        }
+        if exists { try? manager.removeItem(at: trash) }
         return books
     }
 
@@ -440,9 +465,26 @@ final class LocalBookLibrary: ObservableObject {
     }
     func lastReadBook() async throws -> LocalBook? { try await worker.lastReadBook() }
     func snapshotForBackup() async throws -> [LocalBook] { try await worker.load() }
+    func discardIncompleteArchiveRestore(id: String) async throws {
+        books = try await worker.discardIncompleteArchiveRestore(id: id)
+    }
     func exportBackup(to directory: URL, premiumGate: PremiumGate? = nil) async throws -> URL {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
         let books = try await snapshotForBackup()
+        // The low-level archive writer omits missing originals so it can be
+        // used for intentionally filtered sets. The whole-library UI export
+        // must fail closed instead of reporting a successful but incomplete ZIP.
+        for book in books {
+            let original = rootURL.appendingPathComponent(book.id, isDirectory: true)
+                .appendingPathComponent(LocalBookArchive.originalName(book))
+            do {
+                guard try ICloudBackupPackage.regularFileSize(original) > 0 else {
+                    throw LocalBookArchiveError.invalid("本地书籍原件为空：\(book.title)")
+                }
+            } catch {
+                throw LocalBookArchiveError.invalid("本地书籍原件不可用，未创建不完整备份：\(book.title)")
+            }
+        }
         let root = rootURL
         let exported = try await Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
