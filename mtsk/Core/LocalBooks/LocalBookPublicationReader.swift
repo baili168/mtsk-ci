@@ -4,6 +4,78 @@ import SwiftSoup
 import ImageIO
 import UIKit
 
+/// Tracks TXT catalog generations referenced by immutable reader snapshots.
+/// A reader may still need its previous path after a rebuild swaps the index.
+final class LocalBookCatalogRevisionLeaseRegistry: @unchecked Sendable {
+    static let shared = LocalBookCatalogRevisionLeaseRegistry()
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    private func key(bookID: String, revision: String) -> String { bookID + "\u{0}" + revision }
+
+    func acquire(bookID: String, revision: String) {
+        lock.lock()
+        counts[key(bookID: bookID, revision: revision), default: 0] += 1
+        lock.unlock()
+    }
+
+    func release(bookID: String, revision: String) {
+        lock.lock()
+        let key = key(bookID: bookID, revision: revision)
+        let next = (counts[key] ?? 1) - 1
+        if next <= 0 { counts.removeValue(forKey: key) } else { counts[key] = next }
+        lock.unlock()
+    }
+
+    func isLeased(bookID: String, revision: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return counts[key(bookID: bookID, revision: revision), default: 0] > 0
+    }
+
+    func removeIfUnleased(bookID: String, revision: String, remove: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard counts[key(bookID: bookID, revision: revision), default: 0] == 0 else { return }
+        remove()
+    }
+}
+
+private final class LocalBookCatalogRevisionLease {
+    private let bookID: String
+    private let revision: String
+    private let bookDirectory: URL
+
+    init(bookID: String, revision: String, bookDirectory: URL) {
+        self.bookID = bookID
+        self.revision = revision
+        self.bookDirectory = bookDirectory
+        LocalBookCatalogRevisionLeaseRegistry.shared.acquire(bookID: bookID, revision: revision)
+    }
+
+    deinit {
+        let registry = LocalBookCatalogRevisionLeaseRegistry.shared
+        registry.release(bookID: bookID, revision: revision)
+        guard !registry.isLeased(bookID: bookID, revision: revision) else { return }
+
+        // If the index cannot be read, retain files rather than risking deletion
+        // of the only readable catalog. Otherwise delete only an unreferenced one.
+        let indexURL = bookDirectory.deletingLastPathComponent().appendingPathComponent("library.json")
+        guard let data = try? Data(contentsOf: indexURL),
+              let books = try? JSONDecoder().decode([LocalBook].self, from: data) else { return }
+        let live = Set(books.first(where: { $0.id == bookID })?.chapters.compactMap { chapter -> String? in
+            let component = chapter.path.split(separator: "/", omittingEmptySubsequences: true).first.map(String.init)
+            return component?.hasPrefix("catalog-") == true ? component : nil
+        } ?? [])
+        guard !live.contains(revision) else { return }
+        let stale = bookDirectory.appendingPathComponent("contents", isDirectory: true)
+            .appendingPathComponent(revision, isDirectory: true)
+        registry.removeIfUnleased(bookID: bookID, revision: revision) {
+            try? FileManager.default.removeItem(at: stale)
+        }
+    }
+}
+
 /// A chapter has one UTF-16 coordinate system for pagination, anchors and speech.
 struct LocalBookPublicationChapter: Sendable {
     struct FootnoteData: Identifiable, Equatable, Sendable {
@@ -73,6 +145,7 @@ actor LocalBookPublicationReader {
     }
     private let book: LocalBook
     private let directoryURL: URL
+    private let catalogRevisionLeases: [LocalBookCatalogRevisionLease]
     private var pdf: PDFDocument?
     private var cache: [CacheKey: LocalBookPublicationChapter] = [:]
     private var recent: [CacheKey] = []
@@ -80,9 +153,21 @@ actor LocalBookPublicationReader {
     // downsampled bytes without keeping their full-resolution bitmaps.
     private let rasterThumbnails = NSCache<NSURL, NSData>()
 
-    init(book: LocalBook, directoryURL: URL? = nil) {
+    init(book: LocalBook, directoryURL: URL? = nil, retainCatalogLeases: Bool = true) {
         self.book = book
-        self.directoryURL = directoryURL ?? LocalBookFiles.directory(book.id)
+        let resolvedDirectory = directoryURL ?? LocalBookFiles.directory(book.id)
+        self.directoryURL = resolvedDirectory
+        if retainCatalogLeases, book.format == .txt {
+            let revisions = Set(book.chapters.compactMap { chapter -> String? in
+                let component = chapter.path.split(separator: "/", omittingEmptySubsequences: true).first.map(String.init)
+                return component?.hasPrefix("catalog-") == true ? component : nil
+            })
+            self.catalogRevisionLeases = revisions.map {
+                LocalBookCatalogRevisionLease(bookID: book.id, revision: $0, bookDirectory: resolvedDirectory)
+            }
+        } else {
+            self.catalogRevisionLeases = []
+        }
         rasterThumbnails.totalCostLimit = 16 * 1024 * 1024
         rasterThumbnails.countLimit = 24
     }

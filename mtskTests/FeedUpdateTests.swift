@@ -192,7 +192,7 @@ final class FeedUpdateTests: XCTestCase {
         XCTAssertNil(vm.importPreview)
     }
 
-    @MainActor func testStaleCombinedReviewDoesNotCountAlreadyAppliedUpdatesAsFailures() async throws {
+    @MainActor func testStaleCombinedReviewAfterAnotherWindowAppliesTheSameUpdatesIsSuccessful() async throws {
         let fixture = Fixture()
         let vm = model(fixture)
         await vm.importFromURL(address, subscribeAll: true)
@@ -207,18 +207,16 @@ final class FeedUpdateTests: XCTestCase {
         })
         XCTAssertTrue(selections.values.contains { !$0.isEmpty })
 
-        // Simulate another screen applying the same reviewed source changes
-        // after this combined review was built but before its confirm callback.
+        // Simulate another window applying the same update after this combined
+        // review was displayed. It advances binding revisions; the old review
+        // must re-read that ownership rather than fail its stale token check.
         let currentFeed = try XCTUnwrap(vm.subscriptionFeeds.first)
         let anotherReview = try await vm.checkSubscription(currentFeed)
         _ = try await vm.applySubscriptionUpdate(anotherReview, feed: currentFeed)
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
 
-        // The original selection is now stale, but its desired state is already
-        // present. Confirming that old review must be an idempotent success,
-        // not a fabricated failure count from an empty changeset.
         let confirmed = await vm.confirmSubscriptionReview(selections)
-        XCTAssertTrue(confirmed)
+        XCTAssertTrue(confirmed, vm.notice?.message ?? "No notice was presented")
         XCTAssertFalse(vm.notice?.message.contains("失败 2 个") == true)
         XCTAssertEqual(Set(vm.sources.map(\.name)), ["新版甲", "新版乙"])
     }
