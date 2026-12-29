@@ -17,11 +17,18 @@ struct LocalLibraryBackupSection: View {
     let report: (String) -> Void
     @State private var isWorking = false
     @State private var exportedArchive: ExportedFile?
+    @State private var exportedArchiveDirectory: URL?
     @State private var paywallFeature: PremiumFeature?
 
     private struct ExportedFile: Identifiable {
         let url: URL
+        let directory: URL
         var id: String { url.path }
+    }
+
+    static func temporaryExportDirectory(rootURL: URL = FileManager.default.temporaryDirectory,
+                                          id: UUID = UUID()) -> URL {
+        rootURL.appendingPathComponent("localbooks-export-\(id.uuidString)", isDirectory: true)
     }
 
     var body: some View {
@@ -31,7 +38,7 @@ struct LocalLibraryBackupSection: View {
             } label: {
                 Label("导出本地书库", systemImage: "books.vertical")
             }
-            .disabled(isWorking || library.books.isEmpty)
+            .disabled(isWorking || exportedArchive != nil || library.books.isEmpty)
 
             Button {
                 chooseArchive()
@@ -61,22 +68,25 @@ struct LocalLibraryBackupSection: View {
     private func export() async {
         isWorking = true
         defer { isWorking = false }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-export", isDirectory: true)
+        let directory = Self.temporaryExportDirectory()
         do {
             try await PremiumBackupAccess.requireExport(using: container.premiumGate)
-            try? FileManager.default.removeItem(at: directory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let url = try await library.exportBackup(to: directory, premiumGate: container.premiumGate)
-            exportedArchive = ExportedFile(url: url)
+            exportedArchiveDirectory = directory
+            exportedArchive = ExportedFile(url: url, directory: directory)
         } catch let error as PremiumRequiredError {
+            try? FileManager.default.removeItem(at: directory)
             paywallFeature = error.feature
         } catch {
+            try? FileManager.default.removeItem(at: directory)
             report("本地书库导出失败：\(error.localizedDescription)")
         }
     }
 
     private func removeExportedArchive() {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-export", isDirectory: true)
+        guard let directory = exportedArchiveDirectory else { return }
+        exportedArchiveDirectory = nil
         try? FileManager.default.removeItem(at: directory)
     }
 

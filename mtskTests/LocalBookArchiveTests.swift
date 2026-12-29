@@ -5,6 +5,18 @@ import LibArchiveKit
 
 @Suite("Local library archive and XBS related words")
 struct LocalBookArchiveTests {
+    @MainActor
+    @Test func separateLocalBookExportSheetsNeverShareATemporaryDirectory() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("localbook-export-paths-\(UUID())")
+        let firstID = UUID()
+        let secondID = UUID()
+        let first = LocalLibraryBackupSection.temporaryExportDirectory(rootURL: root, id: firstID)
+        let second = LocalLibraryBackupSection.temporaryExportDirectory(rootURL: root, id: secondID)
+        #expect(first != second)
+        #expect(first.lastPathComponent == "localbooks-export-\(firstID.uuidString)")
+        #expect(second.lastPathComponent == "localbooks-export-\(secondID.uuidString)")
+    }
+
     @Test func crc32MatchesTheStandardCheckValue() {
         #expect(StreamingCRC32.checksum(Data("123456789".utf8)) == 0xCBF43926)
     }
