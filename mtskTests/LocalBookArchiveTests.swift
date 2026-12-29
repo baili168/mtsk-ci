@@ -21,6 +21,21 @@ struct LocalBookArchiveTests {
         #expect(StreamingCRC32.checksum(Data("123456789".utf8)) == 0xCBF43926)
     }
 
+    @Test func archiveWriterRejectsSourceMutationBetweenChecksumAndCopyPasses() throws {
+        let crc = StreamingCRC32.checksum(Data("first".utf8))
+        try StoredZipWriter.verifyStableRead(expectedCRC: crc, expectedSize: 5,
+                                             actualCRC: crc, actualSize: 5)
+        #expect(throws: LocalBookArchiveError.self) {
+            try StoredZipWriter.verifyStableRead(expectedCRC: crc, expectedSize: 5,
+                                                 actualCRC: StreamingCRC32.checksum(Data("other".utf8)),
+                                                 actualSize: 5)
+        }
+        #expect(throws: LocalBookArchiveError.self) {
+            try StoredZipWriter.verifyStableRead(expectedCRC: crc, expectedSize: 5,
+                                                 actualCRC: crc, actualSize: 4)
+        }
+    }
+
     @Test func exportWritesAZipThatLibArchiveReadsBack() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

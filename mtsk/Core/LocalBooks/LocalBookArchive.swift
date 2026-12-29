@@ -227,7 +227,12 @@ struct StoredZipWriter {
 
     mutating func add(name: String, data: Data) throws {
         let handle = self.handle
-        try addEntry(name: name, crc: StreamingCRC32.checksum(data), size: Int64(data.count)) { try handle.write(contentsOf: data) }
+        let crc = StreamingCRC32.checksum(data)
+        let size = Int64(data.count)
+        try addEntry(name: name, crc: crc, size: size) {
+            try handle.write(contentsOf: data)
+            return (crc, size)
+        }
     }
 
     mutating func add(name: String, file: URL) throws {
@@ -248,19 +253,32 @@ struct StoredZipWriter {
         try reader.seek(toOffset: 0)
         let handle = self.handle
         try addEntry(name: name, crc: crc.value, size: size) {
+            var writtenCRC = StreamingCRC32()
+            var writtenSize: Int64 = 0
             while true {
                 try Task.checkCancellation()
                 let wrote: Bool = try autoreleasepool {
                     guard let chunk = try reader.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
                     try handle.write(contentsOf: chunk)
+                    writtenCRC.update(chunk)
+                    writtenSize += Int64(chunk.count)
                     return true
                 }
                 guard wrote else { break }
             }
+            return (writtenCRC.value, writtenSize)
         }
     }
 
-    private mutating func addEntry(name: String, crc: UInt32, size: Int64, body: () throws -> Void) throws {
+    static func verifyStableRead(expectedCRC: UInt32, expectedSize: Int64,
+                                 actualCRC: UInt32, actualSize: Int64) throws {
+        guard expectedCRC == actualCRC, expectedSize == actualSize else {
+            throw LocalBookArchiveError.invalid("本地书籍原件在导出期间发生变化，未生成不完整备份。")
+        }
+    }
+
+    private mutating func addEntry(name: String, crc: UInt32, size: Int64,
+                                   body: () throws -> (crc: UInt32, size: Int64)) throws {
         let nameData = Data(name.utf8)
         let headerOffset = offset
         guard size <= Int64(UInt32.max), offset + 30 + Int64(nameData.count) + size < LocalBookArchive.maximumArchiveBytes else {
@@ -273,7 +291,9 @@ struct StoredZipWriter {
         local.append(le16: UInt16(nameData.count)); local.append(le16: 0)
         local.append(nameData)
         try handle.write(contentsOf: local)
-        try body()
+        let actual = try body()
+        try Self.verifyStableRead(expectedCRC: crc, expectedSize: size,
+                                  actualCRC: actual.crc, actualSize: actual.size)
         offset += Int64(local.count) + size
 
         central.append(le32: 0x02014b50); central.append(le16: 20); central.append(le16: 20); central.append(le16: 0x0800)
