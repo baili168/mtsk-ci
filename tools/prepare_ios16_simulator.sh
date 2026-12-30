@@ -19,27 +19,40 @@ run_with_timeout() {
   done
   wait "$pid"
 }
+list_runtimes() {
+  local json
+  if ! json=$(run_with_timeout 30 xcrun simctl list runtimes -j); then
+    echo "xcrun simctl list runtimes timed out or failed" >&2
+    exit 45
+  fi
+  printf '%s\n' "$json" | tee build/simctl-runtimes.json
+}
+has_runtime() {
+  jq -e --arg id "$1" 'any(.runtimes[]; .identifier == $id and .isAvailable)' build/simctl-runtimes.json >/dev/null
+}
 runtime=com.apple.CoreSimulator.SimRuntime.iOS-16-2
 name='MTSK, iPhone 14'
 echo "Xcode:"
 xcodebuild -version
 echo "Available runtimes before setup:"
-xcrun simctl list runtimes -j | jq -r '.runtimes[] | [.identifier, .isAvailable, .platform] | @tsv' || true
-if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" 'any(.runtimes[]; .identifier == $id and .isAvailable)' >/dev/null; then
+list_runtimes
+if ! has_runtime "$runtime"; then
   echo "iOS 16.2 runtime is missing; running first-launch setup with a deadline"
   run_with_timeout 120 sudo xcodebuild -runFirstLaunch || { echo "xcodebuild -runFirstLaunch failed or timed out" >&2; exit 41; }
+  list_runtimes
 fi
-if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" 'any(.runtimes[]; .identifier == $id and .isAvailable)' >/dev/null; then
+if ! has_runtime "$runtime"; then
   echo "Downloading iOS 16.2 runtime with a 180-second deadline"
   if ! run_with_timeout 180 xcodebuild -downloadPlatform iOS -buildVersion 16.2; then
     echo "iOS 16.2 runtime download failed or timed out" >&2
-    xcrun simctl list runtimes -j || true
+    list_runtimes || true
     exit 42
   fi
+  list_runtimes
 fi
-if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" 'any(.runtimes[]; .identifier == $id and .isAvailable)' >/dev/null; then
+if ! has_runtime "$runtime"; then
   echo "iOS 16.2 runtime is still unavailable after setup/download" >&2
-  xcrun simctl list runtimes -j || true
+  list_runtimes || true
   exit 43
 fi
 device=$(run_with_timeout 60 xcrun simctl create "$name" com.apple.CoreSimulator.SimDeviceType.iPhone-14 "$runtime")
