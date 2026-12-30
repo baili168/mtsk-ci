@@ -109,6 +109,7 @@ struct OfficialReaderSpeechGatewayTests {
             return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         var settings = SpeechRoleAISettings()
+        settings.useOfficialGateway = true
         settings.consentFingerprint = settings.fingerprint
         let line = SpeechDialogue(id: 7, range: NSRange(location: 0, length: 1), text: "问")
         let result = try await SpeechRoleAIAnalyzer.suggest(text: "问", dialogues: [line], settings: settings, apiKey: "personal", gateway: gateway)
@@ -172,6 +173,7 @@ struct OfficialReaderSpeechGatewayTests {
             return (response, HTTPURLResponse(url: config.rolesEndpoint, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         var settings = SpeechRoleAISettings()
+        settings.useOfficialGateway = true
         settings.consentFingerprint = settings.fingerprint
         if voice == "苏打" {
             let cast = try await SpeechRoleAIAnalyzer.recommendVoices(text: "范舉人拜见周進。", roles: [fan, zhou], settings: settings, gateway: gateway)
@@ -203,6 +205,7 @@ struct OfficialReaderSpeechGatewayTests {
             return (reply, HTTPURLResponse(url: config.rolesEndpoint, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         var settings = SpeechRoleAISettings()
+        settings.useOfficialGateway = true
         settings.consentFingerprint = settings.fingerprint
         let lines = zip([7, 18, 42], ["范進", "周進", "胡屠戶"]).map { id, name in
             SpeechDialogue(id: id, range: NSRange(location: id, length: 2), text: name)
