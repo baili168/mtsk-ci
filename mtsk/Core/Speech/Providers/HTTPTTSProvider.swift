@@ -92,6 +92,28 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
             lock.unlock()
             continuation?.resume(with: result)
         }
+
+        static func run(on queue: DispatchQueue, onEnqueued: () -> Void = {},
+                        work: @escaping () throws -> Value) async throws -> Value {
+            try Task.checkCancellation()
+            let completion = Self()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    completion.install(continuation)
+                    queue.async {
+                        guard completion.begin() else { return }
+                        do {
+                            completion.finish(.success(try work()))
+                        } catch {
+                            completion.finish(.failure(error))
+                        }
+                    }
+                    onEnqueued()
+                }
+            } onCancel: {
+                completion.cancel()
+            }
+        }
     }
 
     private final class RetryCapture: @unchecked Sendable {
@@ -305,23 +327,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     /// Runs synchronous Legado JS evaluation and `performSyncHTTP` waits on a dedicated GCD queue
     /// so blocking semaphores never occupy Swift Concurrency's cooperative thread pool.
     private func runOffCooperativePool<T>(_ work: @escaping () throws -> T) async throws -> T {
-        try Task.checkCancellation()
-        let completion = QueuedWorkCompletion<T>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                completion.install(continuation)
-                syncWorkQueue.async {
-                    guard completion.begin() else { return }
-                    do {
-                        completion.finish(.success(try work()))
-                    } catch {
-                        completion.finish(.failure(error))
-                    }
-                }
-            }
-        } onCancel: {
-            completion.cancel()
-        }
+        try await QueuedWorkCompletion<T>.run(on: syncWorkQueue, work: work)
     }
 
     // MARK: - Legado Runtime Setup
