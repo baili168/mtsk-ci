@@ -44,6 +44,56 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         attributes: .concurrent
     )
 
+    /// Cancellation can remove work that is still queued, but cannot preempt
+    /// synchronous JavaScript once it has entered JavaScriptCore. The caller
+    /// still resumes promptly on cancellation; late results are discarded.
+    final class QueuedWorkCompletion<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Value, Error>?
+        private var cancelled = false
+        private var finished = false
+
+        func install(_ continuation: CheckedContinuation<Value, Error>) {
+            lock.lock()
+            if cancelled {
+                finished = true
+                lock.unlock()
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func begin() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !cancelled, !finished else { return false }
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(throwing: CancellationError())
+        }
+
+        func finish(_ result: Result<Value, Error>) {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(with: result)
+        }
+    }
+
     private final class RetryCapture: @unchecked Sendable {
         var response: HTTPURLResponse?
         var data: Data?
@@ -256,15 +306,21 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     /// so blocking semaphores never occupy Swift Concurrency's cooperative thread pool.
     private func runOffCooperativePool<T>(_ work: @escaping () throws -> T) async throws -> T {
         try Task.checkCancellation()
-        return try await withCheckedThrowingContinuation { continuation in
-            syncWorkQueue.async {
-                do {
-                    let result = try work()
-                    continuation.resume(returning: result)
-                } catch {
-                    continuation.resume(throwing: error)
+        let completion = QueuedWorkCompletion<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                completion.install(continuation)
+                syncWorkQueue.async {
+                    guard completion.begin() else { return }
+                    do {
+                        completion.finish(.success(try work()))
+                    } catch {
+                        completion.finish(.failure(error))
+                    }
                 }
             }
+        } onCancel: {
+            completion.cancel()
         }
     }
 
