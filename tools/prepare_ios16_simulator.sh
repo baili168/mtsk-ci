@@ -42,8 +42,8 @@ if ! has_runtime "$runtime"; then
   list_runtimes
 fi
 if ! has_runtime "$runtime"; then
-  echo "Downloading iOS 16.2 runtime with a 180-second deadline"
-  if ! run_with_timeout 180 xcodebuild -downloadPlatform iOS -buildVersion 16.2; then
+  echo "Downloading iOS 16.2 runtime with a 900-second deadline"
+  if ! run_with_timeout 900 xcodebuild -downloadPlatform iOS -buildVersion 16.2; then
     echo "iOS 16.2 runtime download failed or timed out" >&2
     list_runtimes || true
     exit 42
